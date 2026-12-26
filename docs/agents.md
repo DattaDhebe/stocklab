@@ -1,0 +1,108 @@
+# Connect an agent to Stock Pick Lab
+
+The local MCP server gives an agent four research tools. An optional project rule or skill tells it when to call them. You can use the tools without changing any project instructions.
+
+## 1. Prepare a synthetic snapshot
+
+From a trusted clone of [Stock Pick Lab](https://github.com/DattaDhebe/stock-pick-lab), activate a Python 3.11+ virtual environment and run the following commands.
+
+```sh
+python -m pip install ".[mcp]"
+stock-pick-lab demo --market us --output demo.csv
+```
+
+The US demo uses invented prices and a fictional benchmark through **2025-12-31**. The dates follow a weekday schedule that ignores exchange holidays.
+
+To try another region, generate a separate file and change the server arguments and example ticker together.
+
+| Demo | Generator option | Server arguments | Example ticker |
+| --- | --- | --- | --- |
+| United States | `--market us` | `--exchange XNAS --benchmark INDEX:DEMO_US` | `XNAS:ALPHA` |
+| United Kingdom | `--market uk` | `--exchange XLON --benchmark INDEX:DEMO_UK` | `XLON:ALPHA` |
+| Japan | `--market japan` | `--exchange XTKS --benchmark INDEX:DEMO_JP` | `XTKS:ALPHA` |
+| India | `--market india` (default) | `--exchange NSE --benchmark INDEX:NIFTY50` | `NSE:ALPHA` |
+
+For real research, keep each exchange with its own calendar, quote units and benchmark. Use the last completed local session as the cutoff. A shared date can cover different trading hours. Set realistic costs for each market. The example 20 basis points is a test input.
+
+## 2. Register the local server
+
+Choose **one** client. Replace both example paths with absolute paths on your machine. Find the executable with `command -v stock-pick-lab` in a Unix shell or `(Get-Command stock-pick-lab).Source` in PowerShell. On Windows the virtual environment typically contains `Scripts\stock-pick-lab.exe`. Quote paths containing spaces.
+
+### [Codex CLI](https://developers.openai.com/codex/mcp/)
+
+```sh
+codex mcp add stock-pick-lab -- "/absolute/path/.venv/bin/stock-pick-lab" serve --data "/absolute/path/demo.csv" --as-of 2025-12-31 --exchange XNAS --benchmark INDEX:DEMO_US
+codex mcp list
+```
+
+### [Claude Code](https://code.claude.com/docs/en/mcp)
+
+Run this in the project where you want to use the tools.
+
+```sh
+claude mcp add --transport stdio --scope local stock-pick-lab -- "/absolute/path/.venv/bin/stock-pick-lab" serve --data "/absolute/path/demo.csv" --as-of 2025-12-31 --exchange XNAS --benchmark INDEX:DEMO_US
+claude mcp list
+```
+
+### Other clients that support stdio
+
+Set the command to the absolute path of the executable. For clients accepting an `mcpServers` map, merge this entry into the existing configuration.
+
+```json
+{
+  "mcpServers": {
+    "stock-pick-lab": {
+      "command": "/absolute/path/.venv/bin/stock-pick-lab",
+      "args": ["serve", "--data", "/absolute/path/demo.csv", "--as-of", "2025-12-31", "--exchange", "XNAS", "--benchmark", "INDEX:DEMO_US"]
+    }
+  }
+}
+```
+
+The client starts the process. No public endpoint or broker login is required. Your agent may send tool outputs to its model provider. Check your data permissions before replacing the demo with [your own CSV](data.md). Set the exchange, cutoff and benchmark to match the new snapshot, then restart the connection.
+
+## 3. Check the connection
+
+Start a fresh session and use `/mcp` in Codex or Claude Code to check the server. Try this request.
+
+> Use Stock Pick Lab on the synthetic demo. Show the date and breadth of the sample. Screen up to five stocks, explain XNAS:ALPHA and test the top three over five sessions at 20 basis points. Compare net results with the baseline and identify any missing evidence.
+
+| Tool | Evidence to check |
+| --- | --- |
+| `market_overview()` | Snapshot date and market coverage |
+| `screen_stocks(limit=5)` | Ranked candidates and exclusions |
+| `analyze_stock(ticker="XNAS:ALPHA")` | Reasons and any hypothetical risk levels |
+| `backtest_picks(limit=3, horizon=5, cost_bps=20.0)` | Historical sample, costs and comparisons |
+
+The demo should report a 2025-12-31 cutoff. If the agent cannot call the tools, check its MCP status, executable path, CSV path and installed MCP extra. If the shortlist is empty, ask why the candidates failed the checks. A ranking score does not measure future success.
+
+## Optional project instructions
+
+Preview from the project where you want the rule. Add `--project PATH` to target another existing directory. Only `--apply` changes files.
+
+```sh
+stock-pick-lab setup --agent codex
+stock-pick-lab setup --agent codex --apply
+```
+
+| Agent | Project file |
+| --- | --- |
+| `codex` or `cursor` | `AGENTS.md` |
+| `claude` | `CLAUDE.md` |
+| `gemini` | `GEMINI.md` |
+| `copilot` | `.github/copilot-instructions.md` |
+
+Setup appends a single marked paragraph to a UTF-8 file. Codex and Cursor share one paragraph. Repeating setup leaves it in place. Review the change and start a new session with project instructions enabled.
+
+For an on-demand skill instead, copy the [stock-pick-lab folder](../skills/stock-pick-lab/) into [`.agents/skills/`](https://developers.openai.com/codex/skills) for Codex or [`.claude/skills/`](https://code.claude.com/docs/en/skills) for Claude Code in your project. Keep the folder name and its `SKILL.md` file together. Neither option registers the MCP connection.
+
+## Remove the integration
+
+Preview removal, then apply it with the same agent and project. Undo preserves unrelated text and refuses to remove an edited or duplicated block. If it refuses, inspect the marked paragraph manually.
+
+```sh
+stock-pick-lab setup --agent codex --undo
+stock-pick-lab setup --agent codex --undo --apply
+```
+
+If you copied the skill, remove that copy separately. To disconnect the tools, run `codex mcp remove stock-pick-lab` or `claude mcp remove stock-pick-lab --scope local` in the corresponding client project, or remove the server entry you added manually.

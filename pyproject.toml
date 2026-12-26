@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "stock-pick-lab"
+version = "0.1.0"
+description = "Local global equity research, explainable stock screening and historical replay for AI agents"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+authors = [{name = "Datta Dhebe"}]
+dependencies = []
+
+[project.optional-dependencies]
+mcp = ["mcp>=1.12,<2"]
+
+[project.scripts]
+stock-pick-lab = "stock_pick_lab.__main__:main"
+
+[project.urls]
+Repository = "https://github.com/DattaDhebe/stock-pick-lab"
+Documentation = "https://github.com/DattaDhebe/stock-pick-lab/tree/main/docs"
+
+[tool.setuptools]
+packages = ["stock_pick_lab"]
