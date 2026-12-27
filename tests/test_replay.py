@@ -34,6 +34,15 @@ class Tape:
 
 
 class ReplayTest(unittest.TestCase):
+    def test_partial_signal_coverage_does_not_erase_a_valid_pick(self):
+        tape = Tape(5)
+        original = tape.candidates
+        tape.candidates = lambda i: [*original(i), {"status": "NO_TRADE", "reasons": ["history_gap"]}]
+        result = backtest(tape)
+        self.assertEqual(result["decision_coverage"]["dates_with_picks_and_gaps"], 1)
+        self.assertEqual(result["decision_coverage"]["dates_by_reason"], {"history_gap": 1})
+        self.assertEqual(result["picks"]["outcomes"], {"time": 1})
+
     def test_next_open_time_exit_costs_no_overlap_and_unused_tail(self):
         tape = Tape(5)
         tape.bar(0, opening=105, high=106, close=103)

@@ -9,11 +9,13 @@ from pathlib import Path
 from . import __version__
 from .data import collect, read_bars
 from .demo import DEMO_MARKETS, write_demo
+from .economics import compare_strategies, paper_plan
+from .evidence import load_evidence
 from .replay import backtest
 from .research import Market
 from .server import serve
+from .setup import AGENTS, setup, setup_skill
 from .snapshot import capture, evaluate
-from .setup import AGENTS, setup
 
 
 def parser():
@@ -23,26 +25,58 @@ def parser():
     demo = commands.add_parser("demo", help="Generate synthetic daily bars")
     demo.add_argument("--output", type=Path, required=True)
     demo.add_argument("--market", choices=DEMO_MARKETS, default="india")
+    demo.add_argument("--format", choices=("csv", "evidence"), default="csv")
     importer = commands.add_parser("collect", help="Normalize local CSV exports")
     importer.add_argument("inputs", type=Path, nargs="+")
     importer.add_argument("--output", type=Path, required=True)
     importer.add_argument("--ticker", help="Assign EXCHANGE:SYMBOL to single-instrument files")
+    importer.add_argument("--reuse", action="store_true", help="Accept an identical existing output")
+    extend = commands.add_parser("extend-evidence", help="Combine overlapping or incremental local evidence")
+    extend.add_argument("--base", type=Path, required=True)
+    extend.add_argument("--batch", type=Path, required=True)
+    extend.add_argument("--output", type=Path, required=True)
+    exposure = commands.add_parser("exposure", help="Value issuer exposure across venues at one cutoff")
+    exposure.add_argument("--manifest", required=True, type=Path)
+    exposure.add_argument("--evidence", required=True, type=Path, nargs="+")
+    exposure.add_argument("--as-of", required=True, help="Common valuation instant with UTC offset")
+    direction = commands.add_parser("review-direction", help="Evaluate five-session price forecasts")
+    direction.add_argument("--manifest", required=True, type=Path)
+    direction.add_argument("--recent-errors", action="store_true",
+                           help="Check delayed forecast corrections without changing rankings")
+    trial = commands.add_parser("review-trial", help="Check frozen forecasts and label maturity")
+    trial.add_argument("--manifest", required=True, type=Path)
+    trial.add_argument("--checkpoint", required=True, type=Path)
+    ordering = commands.add_parser("review-ranking", help="Audit same-date ordering and missing sales")
+    ordering.add_argument("--manifest", required=True, type=Path)
     install = commands.add_parser("setup", help="Preview or apply an agent project rule")
     install.add_argument("--agent", required=True, choices=AGENTS)
     install.add_argument("--project", type=Path, default=Path.cwd())
     install.add_argument("--apply", action="store_true")
     install.add_argument("--undo", action="store_true")
+    install.add_argument("--skill", action="store_true", help="Install the Codex or Claude skill alone")
     for name, help_text in (
         ("overview", "Report coverage and market breadth"),
+        ("data-health", "Audit the configured data and coverage"),
+        ("explain-rejection", "Inspect a listing and its eligibility checks"),
+        ("paper-plan", "Estimate a conditional five-session research position"),
+        ("compare-strategies", "Compare controls, shared capital and cost stress"),
+        ("review-notices", "Compare two delayed issuer reviews with the original funded simulation"),
         ("screen", "Rank stocks and explain exclusions"),
         ("analyze", "Explain one listing in detail"),
         ("backtest", "Evaluate historical decisions"),
         ("capture", "Record the complete candidate set for a later comparison"),
         ("evaluate", "Score a recorded screen against subsequent bars"),
+        ("review-archive", "Compare multiple saved five-session screens"),
+        ("prepare-study", "Freeze a prospective calendar and top-three study settings"),
+        ("review-study", "Check a complete schedule against external witness receipts"),
         ("serve", "Expose the configured data to an MCP client over stdio"),
     ):
         sub = commands.add_parser(name, help=help_text)
-        sub.add_argument("--data", required=True, type=Path, help="Local daily OHLCV CSV")
+        source = sub.add_mutually_exclusive_group(required=True)
+        if name not in {"prepare-study", "review-study", "review-notices"}:
+            source.add_argument("--data", type=Path, help="Local daily OHLCV CSV")
+        source.add_argument("--evidence", type=Path, help="Versioned local evidence JSON")
+        sub.add_argument("--selector", choices=("legacy", "full"), default="legacy")
         sub.add_argument("--as-of", required=True, type=date.fromisoformat,
                          help="Completed session date YYYY-MM-DD in exchange time")
         sub.add_argument("--exchange", help="One venue, required for mixed files")
@@ -51,34 +85,108 @@ def parser():
                          help="Minimum 20-day average close times volume in file units")
         if name == "capture":
             sub.add_argument("--output", required=True, type=Path)
-        if name == "evaluate":
-            sub.add_argument("--snapshot", required=True, type=Path)
-        if name == "analyze":
+            sub.add_argument("--policy", choices=("target", "economic"),
+                             help="Defaults to target for CSV and economic for evidence")
+        if name == "review-notices":
+            sub.add_argument("--notices", required=True, type=Path)
+        if name == "paper-plan":
+            sub.add_argument("--gross-move-pct", type=float,
+                             help="Hypothetical percentage move from raw open to sale for a cost comparison")
+        if name in {"evaluate", "serve"}:
+            sub.add_argument("--snapshot", required=name == "evaluate", type=Path)
+        if name == "prepare-study":
+            sub.add_argument("--windows", required=True, type=int)
+            sub.add_argument("--capital", type=float, default=100000.0)
+            sub.add_argument("--output", required=True, type=Path)
+        if name == "review-study":
+            sub.add_argument("--study", required=True, type=Path)
+            sub.add_argument("--study-id", required=True)
+            sub.add_argument("--receipts", required=True, type=Path)
+            sub.add_argument("--witness-key", required=True, help="Pinned public key as lowercase hex")
+        if name in {"review-archive", "review-study"}:
+            sub.add_argument("--snapshots", required=True, nargs="+", type=Path)
+        if name in {"analyze", "explain-rejection", "paper-plan"}:
             sub.add_argument("--ticker", required=True, help="EXCHANGE:SYMBOL")
         if name in {"screen", "backtest", "capture"}:
             sub.add_argument("--limit", type=int, default=5 if name == "screen" else 3)
         if name in {"backtest", "capture"}:
             sub.add_argument("--horizon", type=int, default=5)
-            sub.add_argument("--cost-bps", type=float, default=20.0,
-                             help="Total assumed round-trip cost in basis points")
+        if name in {"capture", "compare-strategies", "paper-plan", "review-notices"}:
+            sub.add_argument("--capital", type=float, help="Research budget in local currency")
+        if name in {"backtest", "capture", "compare-strategies", "paper-plan", "review-notices"}:
+            sub.add_argument("--cost-bps", type=float, default=20.0 if name == "backtest" else None,
+                             help="Round-trip basis points, plus slippage for the economic policy")
     return root
 
 
 def run(args):
     if args.command == "demo":
+        if args.format == "evidence":
+            from .demo import write_evidence_demo
+            return write_evidence_demo(args.output, args.market)
         return write_demo(args.output, args.market)
     if args.command == "collect":
-        return collect(args.inputs, args.output, args.ticker)
+        return collect(args.inputs, args.output, args.ticker, reuse=args.reuse)
+    if args.command == "extend-evidence":
+        from .collection import extend_evidence
+        return extend_evidence(args.base, args.batch, args.output)
+    if args.command == "exposure":
+        from .exposure import portfolio_exposure
+        return portfolio_exposure(args.manifest, args.evidence, args.as_of)
+    if args.command == "review-direction":
+        from .direction import review_direction
+        return review_direction(args.manifest, recent_errors=args.recent_errors)
+    if args.command == "review-trial":
+        from .validation import review_file
+        return review_file(args.manifest, args.checkpoint)
+    if args.command == "review-ranking":
+        from .ranking import review_ranking
+        return review_ranking(args.manifest)
     if args.command == "setup":
-        return setup(args.project, args.agent, args.apply, args.undo)
-    market = Market(read_bars(args.data), args.as_of, args.benchmark, args.exchange,
-                    args.min_turnover)
+        action = setup_skill if args.skill else setup
+        return action(args.project, args.agent, args.apply, args.undo)
+    if args.evidence:
+        evidence = load_evidence(args.evidence, args.as_of)
+        for flag, expected in (("exchange", evidence.exchange), ("benchmark", evidence.benchmark)):
+            actual = getattr(args, flag)
+            if actual is not None and actual.strip().upper() != expected:
+                raise ValueError(f"--{flag} disagrees with evidence")
+        market = evidence.market(args.min_turnover, selector=args.selector)
+    else:
+        market = Market(read_bars(args.data), args.as_of, args.benchmark, args.exchange,
+                        args.min_turnover, selector=args.selector)
+    capital = 100000.0 if getattr(args, "capital", None) is None else args.capital
+    if args.command == "data-health":
+        return market.health()
+    if args.command == "explain-rejection":
+        return market.explain(args.ticker)
+    if args.command == "paper-plan":
+        return paper_plan(market, args.ticker, args.cost_bps, capital, gross_move_pct=args.gross_move_pct)
+    if args.command == "compare-strategies":
+        return compare_strategies(market, args.cost_bps, capital)
+    if args.command == "review-notices":
+        from .notices import review_notices
+        return review_notices(market, args.notices, args.cost_bps, capital)
     if args.command == "capture":
-        return capture(market, args.output, args.limit, args.horizon, args.cost_bps)
+        economic = args.policy == "economic" or (args.policy is None and bool(args.evidence))
+        if not economic and args.capital is not None:
+            raise ValueError("Use --policy economic to specify capital")
+        return capture(market, args.output, args.limit, args.horizon, args.cost_bps,
+                       economic=economic, capital=capital)
     if args.command == "evaluate":
         return evaluate(market, args.snapshot)
+    if args.command == "review-archive":
+        from .archive import review_archive
+        return review_archive(market, args.snapshots)
+    if args.command == "prepare-study":
+        from .study import prepare_study
+        return prepare_study(market, args.output, args.windows, args.capital)
+    if args.command == "review-study":
+        from .study import review_study
+        return review_study(market, args.study, args.receipts, args.snapshots,
+                            args.study_id, args.witness_key)
     if args.command == "serve":
-        return serve(market)
+        return serve(market, evaluate(market, args.snapshot) if args.snapshot else None)
     if args.command == "overview":
         return market.overview()
     if args.command == "screen":

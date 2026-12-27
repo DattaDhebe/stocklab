@@ -3,10 +3,36 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from stock_pick_lab.setup import AGENTS, RULE, setup
+from stock_pick_lab.setup import AGENTS, RULE, setup, setup_skill
 
 
 class SetupTests(unittest.TestCase):
+    def test_packaged_skill_preview_verify_and_undo(self):
+        for agent, parent in (("codex", ".agents"), ("claude", ".claude")):
+            dest = self.root / parent / "skills" / "stock-pick-lab" / "SKILL.md"
+            self.assertFalse(setup_skill(self.root, agent)["verified"])
+            self.assertFalse(dest.exists())
+            self.assertTrue(setup_skill(self.root, agent, apply=True)["verified"])
+            self.assertTrue(dest.is_file())
+            self.assertEqual(setup_skill(self.root, agent)["action"], "unchanged")
+            self.assertTrue(setup_skill(self.root, agent, apply=True, undo=True)["verified"])
+            self.assertFalse(dest.exists())
+            dest.write_text("User changes")
+            for undo in (True, False):
+                with self.assertRaises(ValueError):
+                    setup_skill(self.root, agent, apply=True, undo=undo)
+                self.assertEqual(dest.read_text(), "User changes")
+
+    def test_non_regular_file_rejected_without_symlink_privileges(self):
+        from stat import FILE_ATTRIBUTE_REPARSE_POINT
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        from stock_pick_lab.setup import _read
+        info = SimpleNamespace(st_mode=0o100600, st_file_attributes=FILE_ATTRIBUTE_REPARSE_POINT)
+        with patch.object(Path, "lstat", return_value=info), self.assertRaises(ValueError):
+            _read(self.path)
+
     def setUp(self):
         workspace = tempfile.TemporaryDirectory()
         self.addCleanup(workspace.cleanup)
@@ -81,9 +107,16 @@ class SetupTests(unittest.TestCase):
             self.path.symlink_to(sentinel)
             (self.root / ".github").symlink_to(outside, target_is_directory=True)
         except OSError as exc:
-            self.skipTest(f"Cannot create symlinks on this system: {exc}")
+            if getattr(exc, "winerror", None) != 1314:
+                self.skipTest(f"Cannot create symlinks on this system: {exc}")
+            # Windows without Developer Mode still supports directory junctions.
+            # Exercise actual reparse points both at the destination and in a parent.
+            import _winapi
+            if not self.path.is_symlink():
+                _winapi.CreateJunction(str(outside), str(self.path))
+            _winapi.CreateJunction(str(outside), str(self.root / ".github"))
         for agent in ("codex", "copilot"):
-            with self.assertRaises(ValueError):
+            with self.assertRaisesRegex(ValueError, "linked path"):
                 setup(self.root, agent, apply=True)
         self.assertEqual(sentinel.read_text(), "Keep")
         self.assertEqual(list(outside.iterdir()), [sentinel])

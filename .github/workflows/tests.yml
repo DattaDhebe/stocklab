@@ -15,10 +15,17 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
-      - run: python -m pip install ".[mcp]"
+      - run: python -m pip install ".[mcp,witness]"
       - run: python -m unittest discover -s tests -v
       - name: Check the installed command outside the source tree
         working-directory: ${{ runner.temp }}
         run: |
           stock-pick-lab demo --market us --output demo.csv
           stock-pick-lab overview --data demo.csv --as-of 2025-12-31 --exchange XNAS --benchmark INDEX:DEMO_US
+          stock-pick-lab demo --market uk --format evidence --output demo.evidence.json
+          stock-pick-lab data-health --evidence demo.evidence.json --as-of 2025-12-31
+          stock-pick-lab extend-evidence --base demo.evidence.json --batch demo.evidence.json --output next.evidence.json
+          stock-pick-lab prepare-study --evidence next.evidence.json --as-of 2025-12-15 --selector full --windows 2 --output pilot.study.json
+          stock-pick-lab compare-strategies --evidence demo.evidence.json --selector full --as-of 2025-12-31
+          stock-pick-lab setup --agent codex --skill --apply
+          stock-pick-lab setup --agent codex --skill --undo --apply

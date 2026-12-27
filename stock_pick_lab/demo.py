@@ -1,12 +1,14 @@
 """Fictional daily prices for exercising the whole workflow without a data feed."""
 
 import csv
+import json
 from collections.abc import Iterator
-from datetime import date, timedelta
+from datetime import date, datetime, time, timedelta
 from itertools import islice
 from math import exp, sin, tau
 from pathlib import Path
 from random import Random
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .data import Bar
 
@@ -22,6 +24,13 @@ _PROFILES = {
     "us": ("XNAS", 20251232),
     "uk": ("XLON", 20251233),
     "japan": ("XTKS", 20251234),
+}
+# Fictional clocks, price units, lots and round-trip fee assumptions for illustration only.
+_TERMS = {
+    "us": ("America/New_York", time(9, 30), time(16), "USD", 1, 1, 12),
+    "uk": ("Europe/London", time(8), time(16, 30), "GBP", .01, 1, 35),
+    "japan": ("Asia/Tokyo", time(9), time(15), "JPY", 1, 100, 16),
+    "india": ("Asia/Kolkata", time(9, 15), time(15, 30), "INR", 1, 1, 22),
 }
 
 # Symbol, starting scale, daily log drift, cycle amplitude, phase, noise, typical volume.
@@ -82,6 +91,10 @@ def write_demo(output: Path, market: str = "india") -> dict:
             prices = [f"{x:.2f}" for x in (b.open, b.high, b.low, b.close)]
             writer.writerow([b.date, b.exchange, b.symbol, *prices, b.volume])
 
+    return _summary(output, market)
+
+
+def _summary(output, market):
     return {
         "synthetic": True,
         "market": market,
@@ -94,3 +107,74 @@ def write_demo(output: Path, market: str = "india") -> dict:
         "last_date": _DAYS[-1].isoformat(),
         "output": str(output),
     }
+
+
+def write_evidence_demo(output: Path, market: str) -> dict:
+    """Wrap the same raw demo panel in a fictional receipt and disclosure history."""
+    if market not in DEMO_MARKETS:
+        raise ValueError(f"unknown demo market, choose from {', '.join(DEMO_MARKETS)}")
+    timezone, opening, closing, currency, scale, lot, costs = _TERMS[market]
+    try:
+        zone = ZoneInfo(timezone)
+    except ZoneInfoNotFoundError:
+        raise ValueError("Missing time zone database. Install tzdata.") from None
+    venue = _PROFILES[market][0]
+    sessions, bars, listings, filings, sentiment = [], [], [], [], []
+    receipts = {}
+    for day in _DAYS:
+        start = datetime.combine(day, opening, zone)
+        end = datetime.combine(day, closing, zone)
+        if day == date(2025, 12, 24):
+            end = start + timedelta(hours=3)
+        receipts[day] = (end + timedelta(minutes=1)).isoformat()
+        sessions.append({
+            "date": day.isoformat(), "open": start.isoformat(), "close": end.isoformat(),
+            "actions_reviewed_at": (end + timedelta(minutes=2)).isoformat(),
+            "decision": (end + timedelta(minutes=5)).isoformat(),
+        })
+    for bar in _generate(market):
+        identity = {"ticker": bar.key, "issuer": f"demo-{market}-{bar.symbol}"}
+        bars.append({
+            **identity, "date": bar.date.isoformat(), "received_at": receipts[bar.date],
+            "open": bar.open, "high": bar.high, "low": bar.low, "close": bar.close,
+            "volume": bar.volume,
+        })
+        if bar.date != _DAYS[0] or bar.exchange == "INDEX":
+            continue
+        i = len(listings)
+        listings.append({
+            **identity, "from": sessions[0]["date"], "known_at": sessions[0]["open"],
+            "eligible": True, "sector": ("utilities", "materials", "technology")[i % 3],
+        })
+        for year in (2024, 2025):
+            published = datetime(year, 10, 10, 10, tzinfo=zone)
+            filings.append({
+                **identity, "period": "quarter", "period_end": f"{year}-09-30",
+                "scope": "group", "currency": currency, "basis": "demo",
+                "published_at": published.isoformat(),
+                "received_at": (published + timedelta(minutes=5)).isoformat(),
+                "reviewed_at": (published + timedelta(days=1)).isoformat(),
+                "revenue": 1000 + 80 * i + (year - 2024) * (120 - 30 * i),
+                "net_profit": 90 - 15 * i + (year - 2024) * 8,
+                "operating_cash_flow": 120 - 12 * i, "total_debt": 200 + 20 * i,
+                "cash_and_equivalents": 60 + 4 * i, "total_equity": 500 + 10 * i,
+            })
+        for index, score in ((-7, .35), (-3, -.15)):
+            sentiment.append({
+                **identity, "id": f"event-{i}-{abs(index)}",
+                "published_at": sessions[index]["close"],
+                "received_at": sessions[index + 1]["open"], "score": score * (-1)**i,
+            })
+    evidence = {
+        "version": 1, "source_id": f"demo-{market}-v1", "synthetic": True,
+        "exchange": venue, "timezone": timezone, "calendar_id": "fictional-weekdays-v1",
+        "currency": currency, "unit_scale": scale, "lot_size": lot, "cost_bps": costs,
+        "price_basis": "raw", "benchmark": DEMO_MARKETS[market],
+        "sessions": sessions, "listings": listings, "bars": bars, "actions": [],
+        "filings": filings, "sentiment": sentiment,
+    }
+    with Path(output).open("x", encoding="utf-8", newline="\n") as file:
+        json.dump(evidence, file, indent=2, allow_nan=False)
+        file.write("\n")
+    return {**_summary(output, market), "format": "evidence", "currency": currency,
+            "unit_scale": scale, "lot_size": lot, "cost_bps": costs}

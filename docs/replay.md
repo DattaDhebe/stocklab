@@ -1,6 +1,13 @@
 # How to read a replay
 
+This guide covers the CSV target experiment. For a manifest, shared cash or the fixed five-session stop and time exit use [compare-strategies](economics.md). Selection and exit policies are separate. Both selectors work with the CSV replay.
+
 Ask the agent to run `backtest_picks(limit=3, horizon=5, cost_bps=20)`. Start with `windows`, `picks.resolved_trades`, `picks.skips` and `picks.unresolved`. These counts show how much of the ranking you could actually test. The five most recent selections appear in `recent_picks`, including skipped and unresolved outcomes.
+
+Check `decision_coverage.gaps` for missing listings or benchmark history visible in
+the supplied data. An incomplete watchlist can leave money in cash or change the
+top picks even when every selected trade has a known outcome. CSV cannot detect a
+listing or session missing from the entire file.
 
 ## What one window measures
 

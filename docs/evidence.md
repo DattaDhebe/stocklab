@@ -1,0 +1,280 @@
+# Replay what was known at a local close
+
+Use `--evidence` when a [daily CSV](data.md) would lose receipt times, issuer
+links or corporate actions. Each JSON file describes one venue, one price
+unit and a sequence of completed daily sessions. The reader opens just that
+file. A provider adapter can write it from authorized exports without giving
+the toolkit provider credentials.
+
+## Try a complete fictional history
+
+Generate a file, inspect a known disclosure and freeze the full candidate
+pool on December 24. Evaluate the same record with four and then five more
+sessions. Use new filenames when repeating this example.
+
+```sh
+stock-pick-lab demo --market us --format evidence --output demo.evidence.json
+stock-pick-lab data-health --evidence demo.evidence.json --as-of 2025-12-24
+stock-pick-lab analyze --evidence demo.evidence.json --as-of 2025-12-24 --ticker XNAS:ALPHA
+stock-pick-lab capture --evidence demo.evidence.json --as-of 2025-12-24 --selector full --capital 1000000 --output demo.snapshot.json
+stock-pick-lab evaluate --evidence demo.evidence.json --as-of 2025-12-30 --selector full --snapshot demo.snapshot.json
+stock-pick-lab evaluate --evidence demo.evidence.json --as-of 2025-12-31 --selector full --snapshot demo.snapshot.json
+```
+
+The first evaluation should report `pending` with one session needed.
+The second should report `evaluated`. Check the status of each choice.
+A skipped or unfilled choice has no realized return. These dates come from
+an offline simulation, so `verified_forward` stays false.
+
+| `--market` | Example venue | Currency per quoted unit | Lot | Round-trip basis points |
+| --- | --- | --- | --- | --- |
+| `us` | XNAS | 1 USD | 1 | 12 |
+| `uk` | XLON | 0.01 GBP | 1 | 35 |
+| `japan` | XTKS | 1 JPY | 100 | 16 |
+| `india` | NSE | 1 INR | 1 | 22 |
+
+Each profile uses the CSV demo's eight stocks and one benchmark over 450
+weekdays. The clocks, costs, lots, issuers and disclosures are fictional.
+The calendar includes holidays and shortens December 24 to three hours.
+Bars arrive one minute after close. An inventory review two minutes after
+close records no actions, and the decision follows at five minutes.
+Two quarterly reports per company illustrate year-over-year comparisons.
+Scored events appear at the next session's open, after publication.
+No live data, verified exchange rules or actual payouts are included.
+
+## Check a small example
+
+Save this fictional input as `private/market.json` in a local directory.
+The example uses a shortened session and a quote worth 0.01 currency units.
+The times and costs are illustrative.
+
+```json
+{
+  "version": 1,
+  "source_id": "sample-v1",
+  "synthetic": true,
+  "exchange": "XLON",
+  "timezone": "Europe/London",
+  "calendar_id": "fictional-days-v1",
+  "currency": "GBP",
+  "unit_scale": 0.01,
+  "lot_size": 1,
+  "cost_bps": 18,
+  "price_basis": "raw",
+  "sessions": [
+    {
+      "date": "2025-12-24",
+      "open": "2025-12-24T08:00:00Z",
+      "close": "2025-12-24T12:30:00Z",
+      "decision": "2025-12-24T12:40:00Z",
+      "calendar_received_at": "2025-12-22T10:00:00Z",
+      "calendar_known_at": "2025-12-22T10:15:00Z",
+      "calendar_expires_at": "2025-12-25T00:00:00Z",
+      "actions_reviewed_at": "2025-12-24T12:32:00Z"
+    }
+  ],
+  "listings": [
+    {
+      "ticker": "XLON:007.A",
+      "issuer": "COMPANY7",
+      "known_at": "2025-12-22T13:00:00Z",
+      "from": "2025-12-24",
+      "eligible": true,
+      "sector": "utilities"
+    }
+  ],
+  "bars": [
+    {
+      "date": "2025-12-24",
+      "ticker": "XLON:007.A",
+      "issuer": "COMPANY7",
+      "open": 224,
+      "high": 228,
+      "low": 223,
+      "close": 225,
+      "volume": 9000,
+      "received_at": "2025-12-24T12:31:00Z"
+    }
+  ],
+  "actions": []
+}
+```
+
+```sh
+stock-pick-lab data-health --evidence private/market.json --as-of 2025-12-24
+stock-pick-lab analyze --evidence private/market.json --as-of 2025-12-24 --ticker XLON:007.A
+```
+
+Expect one accepted observation and `NO_TRADE` with `short_history`. The
+legacy screen needs 200 sessions. `--selector full` needs 253. With enough
+history, use `compare-strategies` for the [five-session policy](economics.md)
+and `capture` followed by `evaluate` for a [frozen screen](snapshots.md).
+Keep predictions, model evaluations and later outcomes separate from this
+market file. The CSV target replay does not handle these action records.
+
+## Build a version 1 file
+
+Fields in the example are required except `sector`, `cost_bps`,
+`calendar_received_at`, `calendar_known_at`, `calendar_expires_at`,
+`actions_reviewed_at` and `actions`. Other optional fields appear below.
+Use UTF-8, JSON numbers, ISO dates and timestamps with seconds, up to six
+fraction digits and an explicit offset such as `+05:30` or `Z`. The loader
+rejects unknown and repeated object keys. Supply only finite prices and
+whole-share volume. All records must be structurally valid, even those
+after the requested date.
+
+* **Provenance.** Use stable, opaque `source_id` and `calendar_id` labels.
+  Both appear in health output and may reach an agent's model provider.
+  Keep names, paths, URLs, tokens and sensitive identifiers out of all
+  labels. Source and calendar IDs are 1–96 characters, start with an
+  ASCII letter or digit and may also contain dots, underscores and
+  hyphens. Other labels can also use ampersands and colons. Preserve the
+  original rights, receipts and approvals locally. The reader always reports
+  `feed_verified: false`. Set `synthetic` if any observation is fictional.
+* **Market.** Use the [CSV identifier rules](data.md), a three-letter
+  uppercase currency and an IANA time zone. Use the exact same venue code
+  for all stocks. Additional venues work through configuration. `unit_scale`
+  converts one price unit to currency. `lot_size` is the default positive
+  whole-share lot. `cost_bps` is the assumed round-trip rate before slippage.
+  Set `buy_tax_bps` and `sell_tax_bps` for additional proportional charges
+  on the corresponding sides. Each defaults to zero. All three rates
+  accept 0 to 1,000 basis points. Keep taxes out of the round-trip fee
+  when specifying them separately. A fee override leaves these taxes in place.
+  For per-side fixed amounts, minimum fees or rounded taxes, supply
+  [itemized charges](charges.md) and omit the three proportional profile rates.
+  Verify the fee schedule independently. Split files when units, local
+  charges or venue conventions change. No cross-market FX conversion runs.
+* **Calendar.** List every expected trading day in strictly increasing
+  order. Include exceptional opens, omit holidays and supply actual early
+  closes. Use UTC or the valid exchange offset on that date for open,
+  close and decision. These clocks must resolve to that local date, with
+  open before close and decision at or after close. No weekdays are
+  inferred. Omit a bar if missing and retain its session. Absent cutoff
+  dates and gaps withhold affected candidates. An omitted day in the
+  calendar itself cannot be detected without a second calendar.
+  Check `first_missing` in data health for the earliest expected observation
+  requiring investigation per listing.
+* **Calendar receipts.** Use `calendar_known_at` for the first instant the
+  reviewed schedule was available and `calendar_expires_at` for the end of
+  that review's validity. Supply both or omit both if unknown. When these
+  fields are present, optionally include `calendar_received_at`, the first
+  receipt of the source schedule. A receipt later than its review invalidates
+  the file even if both timestamps precede today's replay. Preserve the
+  original records and resolve inconsistencies at the source.
+* **Review timing.** Validity includes the start and excludes the end.
+  Each session in the selected lookback must pass its own decision-time
+  check. An expired or unavailable earlier review yields `calendar_history_gap`
+  until that session leaves the lookback. A simulated fill additionally
+  requires a valid review at that day's open. Without a declared interval
+  the toolkit retains the supplied schedule and reports review status as
+  unknown. Data health counts sessions with visible `calendar_receipts`,
+  lists the number of `invalid_calendar_sessions` and names the earliest
+  affected date in `first_invalid_calendar_session`. Receipts and review
+  terms enter the input digest only when known.
+* **Inventory.** `actions_reviewed_at` records the time a complete action
+  inventory for the venue and session became available, even on a day with
+  no actions. Omit it when unknown. A missing or late review within the
+  lookback prevents ranking. A review must be at or after the session open.
+* **Listings.** Supply an issuer identifier for every listing, a first
+  effective date, optional inclusive `through`, optional `lot_size` override
+  and the first time the mapping and eligibility were known. Multiple
+  visible mapping rows for a ticker are ambiguous. Resolve reissued symbols
+  upstream using separate histories. For multiple passing share classes of
+  one issuer the first ticker in lexical order remains eligible. Other
+  classes receive `duplicate_issuer` before final ranking.
+* **Reassigned symbols in historical outcomes.** A later assignment can
+  leave an earlier five-session result intact when the original listing
+  has an explicit `through` and the new listing starts strictly after both
+  that date and the window end. An overlap or a second assignment within
+  the window leaves the identity unresolved. Independent fills and their
+  benchmark use prices dated through the window end, including revisions
+  and withdrawals received by the evaluation cutoff. An earlier dividend
+  can settle later. The benchmark must have one issuer throughout that
+  price history. These rules also apply to archived comparisons. Signals
+  keep their original decision clocks, and funded cash remains subject to
+  the evidence available at the end of each window.
+* **Prices.** Use raw OHLC and volume with an actual receipt at or after
+  close. Optionally include both `limit_down` and `limit_up` in quoted
+  units. The entire bar must be inside the supplied limits. Declare a
+  market-wide `benchmark` or a listing's `sector_index` as `INDEX:SYMBOL`
+  and supply its bars with a stable identifier in `issuer`. Use price indices
+  with the same session schedule. Relative strength uses 64 aligned closes,
+  comparing split-only stock growth with index growth over 63 sessions.
+  Missing sector history leaves that comparison empty.
+* **Revisions.** Append changed bars with `revision` starting at zero by
+  default, then 1, 2 and so on with strictly later receipts. Identical
+  duplicates keep the earliest receipt. A gap, a tied revision clock or a
+  disagreement within a revision leaves the group unresolved. Counts in
+  `evidence.rows` reconcile visible source rows to accepted observations,
+  excluded rows including superseded versions, duplicates and unresolved
+  rows. Future receipts are outside the count.
+* **Withdrawals.** If a source withdraws a published observation, append
+  the original OHLCV with `withdrawn: true`, the next revision and the actual
+  withdrawal receipt. From that instant the bar is unresolved and cannot
+  supply a simulated fill. Append a later reviewed revision with its actual
+  receipt to restore the observation. Keep the source's original review
+  evidence separately. Competing claims for one revision remain unresolved
+  even if another revision is present.
+
+## Optional events and disclosures
+
+The arrays below use the same `ticker` and `issuer` as the listing.
+Receipts on or before the decision are eligible. Use the latest of
+publication, receipt and any required review for `known_at`.
+
+| Array | Additional fields | Effect |
+| --- | --- | --- |
+| `actions` for a split | `kind` of `split`, `ex_date`, `known_at`, positive integer `numerator` and `denominator` | A 2 for 1 split divides earlier signal prices by two and doubles historical shares. |
+| `actions` for cash | `kind` of `dividend`, `ex_date`, `known_at`, positive `amount` per share in quote units | Earlier signal prices scale by (previous close − amount) / previous close. To recognize payment supply `pay_date` and an actual `settled_at` receipt on or after that local date. |
+| `filings` | `period_end`, `period` of `annual`, `half_year` or `quarter`, `scope`, `currency`, `basis`, `published_at`, `received_at`, `reviewed_at` | The latest reviewed period supplies financial ratios. Conflicting or stale results remain unknown. |
+| `sentiment` | Event `id`, `published_at`, `received_at`, numeric `score` from −1 to 1 | Mean and count of distinct supplied scores published in the trailing 168 hours. Missing evidence yields null. |
+
+Only one action per listing and ex-date is supported. A known future
+action has no effect until its ex-date is a completed session. Raw execution
+quotes, turnover and relative volume stay in reported units. Filings and
+sentiment are descriptive and have no ranking weight. Use consistent
+currency units for optional filing amounts `revenue`, `net_profit`,
+`operating_cash_flow`, `total_debt`, `cash_and_equivalents` and `total_equity`.
+Margins, leverage and cash conversion need positive denominators. Yearly
+comparisons require the same prior-year end date, period, currency, scope
+and accounting basis. Profit change uses the absolute prior profit as
+denominator. Maximum period ages are 550, 380 and 200 days respectively
+for annual, half-year and quarterly filings. The same contiguous `revision`
+rule applies by filing period end and by sentiment event ID.
+
+## Reproducibility
+
+`data-health` counts complete histories per listing. At least one listing
+must cover the selector's entire warmup for `history_sufficient` to be true.
+This check uses consecutive prices, action reviews and calendar validity.
+The full selector also requires active volume for all 253 sessions.
+Eligibility, benchmark alignment, freshness and the trend checks are separate.
+Use `explain-rejection` to find the last break, its cause and the shortfall
+within the required window. An observation received late may repair a gap.
+The shortfall measures the current window and cannot predict the date of
+eligibility. The 200-session mean uses the last 200 closes even on the
+first qualifying full window. Keep the original warmup prices in the file.
+
+Keep the profile, calendar and prior rows immutable and append new
+evidence. The input digest binds the visible prefix, including ordering,
+unresolved claims and local decision time. A later receipt cannot rewrite
+an earlier decision. Changing a historical input can invalidate a saved
+screen. A matching digest alone cannot establish when the data was
+actually collected. For a reproducible capture use the session's configured
+decision time.
+
+```python
+from datetime import date
+from stock_pick_lab.evidence import load_evidence
+
+evidence = load_evidence("private/market.json", date(2025, 12, 24))
+market = evidence.market(selector="full")
+print(market.health())
+print(market.candidates(0))
+```
+
+An optional timezone-aware `cutoff` argument to `load_evidence` can
+inspect a different same-day clock after the close. Historical sessions
+still use their configured clocks. The loader works in memory. For large
+archives, export a bounded research period with its full warmup and
+retain delisted and rejected listings.

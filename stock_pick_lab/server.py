@@ -1,20 +1,22 @@
 """Small, fixed-snapshot MCP surface. No file or network tools."""
 
-from typing import Any
-
+from . import economics
 from .replay import backtest
 from .research import Market
 
 
-def serve(market: Market) -> None:
+def serve(market: Market, forward: dict | None = None) -> None:
     try:
         from mcp.server.fastmcp import FastMCP
         from mcp.types import ToolAnnotations
+        from pydantic import StrictFloat, StrictInt
+
+        from . import tool_results as schema
     except ImportError as error:
         raise ValueError('Install the server extra with python -m pip install ".[mcp]"') from error
 
     server = FastMCP("Stock Pick Lab", log_level="WARNING", instructions=(
-        "Use market_overview first. Quote the data date, scope and limitations. "
+        "Use data_health and market_overview first. Quote the data date, scope and limitations. "
         "Ranks are not probabilities. Only report historical simulated results. "
         "Never place orders or treat synthetic data as market history."
     ))
@@ -22,23 +24,58 @@ def serve(market: Market) -> None:
                                idempotentHint=True, openWorldHint=False)
 
     @server.tool(annotations=readonly)
-    def market_overview() -> dict[str, Any]:
+    def data_health() -> schema.Health:
+        """Report input provenance, completeness and missing session coverage."""
+        return schema.Health.model_validate(market.health())
+
+    @server.tool(annotations=readonly)
+    def explain_rejection(ticker: str) -> schema.Explanation:
+        """Explain why a qualified listing was excluded or remains eligible."""
+        return schema.Explanation.model_validate(market.explain(ticker))
+
+    @server.tool(annotations=readonly)
+    def paper_plan(ticker: str, cost_bps: StrictFloat | None = None,
+                   capital: StrictFloat = 100000.0, gross_move_pct: StrictFloat | None = None) -> schema.Plan:
+        """Size a hypothetical plan. Optionally test a stated percentage move against both cost scenarios."""
+        return schema.Plan.model_validate(
+            economics.paper_plan(market, ticker, cost_bps, capital, gross_move_pct=gross_move_pct)
+        )
+
+    @server.tool(annotations=readonly)
+    def compare_strategies(cost_bps: StrictFloat | None = None,
+                           capital: StrictFloat = 100000.0) -> schema.Comparison:
+        """Replay top picks, controls, shared cash and doubled costs over five sessions."""
+        return schema.Comparison.model_validate(economics.compare_strategies(market, cost_bps, capital))
+
+    @server.tool(annotations=readonly)
+    def evaluate_forward() -> schema.Forward:
+        """Inspect the saved screen configured at startup. No client file access."""
+        return schema.Forward.model_validate(forward if forward is not None else {
+            "context": market.context(), "status": "unavailable",
+            "reason": "No saved screen configured at startup.", "verified_forward": False,
+        })
+
+    @server.tool(annotations=readonly)
+    def market_overview() -> schema.Overview:
         """Describe the configured exchange, data quality and market breadth at the last close."""
-        return market.overview()
+        return schema.Overview.model_validate(market.overview())
 
     @server.tool(annotations=readonly)
-    def screen_stocks(limit: int = 5) -> dict[str, Any]:
+    def screen_stocks(limit: StrictInt = 5) -> schema.Screen:
         """Rank eligible listings, show up to 1–50 WATCH rows and summarize exclusions."""
-        return market.screen(limit)
+        return schema.Screen.model_validate(market.screen(limit))
 
     @server.tool(annotations=readonly)
-    def analyze_stock(ticker: str) -> dict[str, Any]:
+    def analyze_stock(ticker: str) -> schema.Analysis:
         """Explain an EXCHANGE:SYMBOL, including rejection reasons or hypothetical stop and target."""
-        return market.analyze(ticker)
+        return schema.Analysis.model_validate(market.analyze(ticker))
 
     @server.tool(annotations=readonly)
-    def backtest_picks(limit: int = 3, horizon: int = 5, cost_bps: float = 20.0) -> dict[str, Any]:
+    def backtest_picks(limit: StrictInt = 3, horizon: StrictInt = 5,
+                       cost_bps: StrictFloat = 20.0) -> schema.Backtest:
         """Replay 1–50 picks over 1–252 sessions with round-trip costs in basis points."""
-        return {"context": market.context(), **backtest(market, limit, horizon, cost_bps)}
+        return schema.Backtest.model_validate({
+            "context": market.context(), **backtest(market, limit, horizon, cost_bps)
+        })
 
     server.run(transport="stdio")

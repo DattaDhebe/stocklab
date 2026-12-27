@@ -1,0 +1,88 @@
+# Compare two issuer notice timings
+
+An announcement can arrive too late to change a screen and still affect an open position.
+Use `review-notices` to test both possibilities on the same historical offers. This is a
+local simulation. It does not change the selector or the saved forward archive.
+
+## Try a fictional notice
+
+Generate a [dated example](evidence.md) in a new directory.
+
+```sh
+stock-pick-lab demo --format evidence --market us --output us.evidence.json
+```
+
+Save the following JSON as `us.notices.json` in the same directory.
+
+```json
+{
+  "format": 1,
+  "exchange": "XNAS",
+  "source_id": "demo-us-v1",
+  "calendar_id": "fictional-weekdays-v1",
+  "notices": [
+    {
+      "id": "demo-review",
+      "ticker": "XNAS:ALPHA",
+      "issuer": "demo-us-ALPHA",
+      "published_at": "2025-04-18T15:00:00-04:00",
+      "received_at": "2025-04-18T16:15:00-04:00",
+      "through": "2025-04-24"
+    }
+  ]
+}
+```
+
+```sh
+stock-pick-lab review-notices --evidence us.evidence.json --notices us.notices.json --selector full --as-of 2025-12-31
+```
+
+The fictional calendar gives 39 windows and 57 original offers. The first review on
+April 21 withdraws one offer. The second review on April 22 comes after entry, so
+it triggers an exit at the next open. In both cases a separate thinly traded stock
+later lacks a usable exit. The report leaves `ending_cash` and `net_difference` null.
+
+## Supply an inventory
+
+Match `exchange`, `source_id` and `calendar_id` to one evidence file. Use a unique
+notice ID, an exact qualified ticker and its issuer. The interval must belong to
+one unambiguous listing. Keep a dated copy of every relevant notice, including
+those that had no effect. Preserve both timestamps with explicit UTC offsets.
+Enter the last applicable local date as `through` using information available
+when the notice was received. Choosing expiry dates or warnings after seeing
+losses invalidates an independent test.
+
+- The first and second review clocks use the first and second supplied sessions
+  **after** the exchange-local publication date. A same-day release never counts.
+- Each review waits until the notice and mapping are available at a valid close.
+  A late receipt can push both reviews to the same close. No review applies after
+  the inclusive end date. Future receipts stay outside the report.
+- The input limit is 16 MB, 10,000 visible notices and one million applicable
+  notice dates across both schedules. Supply at most 10,000 complete windows.
+- Keep the notice list local. The report echoes visible event identifiers,
+  timestamps and affected listings. The MCP server accepts no client file paths.
+
+## Read the comparison
+
+Check `decision_coverage` before the account results. The simulation freezes up
+to three offers per [five-session window](economics.md). No fourth stock can take
+a withdrawn slot. Each account starts with the same capital. Reservations, fees,
+drawdown limits and later cash balances are applied separately.
+
+| Field | Interpretation |
+| --- | --- |
+| `control` | Original shared-cash account for the same cost assumption |
+| `flagged_offers` | Offers under a warning at the signal, including those already blocked |
+| `withdrawn` | Offers declined specifically because of the review, after sizing and admission checks |
+| `retained_offers` | Other offers, including skips and unfilled openings |
+| `exit_attempts` | Positions scheduled for sale at the next open, including unresolved exits |
+| `first_review_effect` | First effective withdrawal or close that scheduled a sale |
+| `completed_after_review` and `lost_coverage` | Whether the review gained or lost an observable account balance |
+| `net_difference` | Reviewed ending cash minus control ending cash in local currency, only when both are known |
+| `paired` | Date-block comparison of window returns for settled paths, subject to sample requirements |
+
+An earlier stop or scheduled fifth close takes priority over a new end-of-day
+review. A blocked exit stays unresolved. A review that avoids an unknown exit
+cannot reveal what the original account earned. Check both `normal` and
+`doubled`, the count of completed fills, the first halt and drawdown. Neither
+a checksum nor a hypothetical schedule authenticates a receipt or verifies accuracy.

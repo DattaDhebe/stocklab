@@ -1,5 +1,6 @@
 """Exercise the installed MCP SDK against a real Stock Pick Lab stdio process."""
 
+import asyncio
 import json
 import subprocess
 import sys
@@ -32,29 +33,44 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
     async def test_tools_over_stdio(self):
         params = StdioServerParameters(command=CLI[0], args=[*CLI[1:], "serve", *self.snapshot])
         valid = {
+            "data_health": {},
+            "explain_rejection": {"ticker": "NSE:SPL_FALL"},
+            "compare_strategies": {"cost_bps": 20, "capital": 100000},
+            "paper_plan": {"ticker": "NSE:ALPHA", "cost_bps": 20, "capital": 100000,
+                           "gross_move_pct": 0.4},
+            "evaluate_forward": {},
             "market_overview": {},
             "screen_stocks": {"limit": 3},
             "analyze_stock": {"ticker": "NSE:ALPHA"},
             "backtest_picks": {"limit": 3, "horizon": 5, "cost_bps": 20.0},
         }
         invalid = [
+            ("screen_stocks", {"limit": True}),
+            ("compare_strategies", {"cost_bps": False}),
+            ("paper_plan", {"ticker": "NSE:ALPHA", "capital": True}),
+            ("paper_plan", {"ticker": "NSE:ALPHA", "gross_move_pct": True}),
+            ("paper_plan", {"ticker": "NSE:ALPHA", "gross_move_pct": -100}),
             ("screen_stocks", {"limit": 0}),
             ("analyze_stock", {}),
             ("analyze_stock", {"ticker": "XNAS:ALPHA"}),
             ("backtest_picks", {"horizon": 0}),
             ("backtest_picks", {"cost_bps": -1}),
         ]
-        async with stdio_client(params) as (reader, writer):
-            async with ClientSession(reader, writer, read_timeout_seconds=timedelta(seconds=30)) as client:
-                await client.initialize()
-                listing = await client.list_tools()
-                errors = [await client.call_tool(name, args) for name, args in invalid]
-                # A malformed call should leave the session usable.
-                replies = {name: await client.call_tool(name, args) for name, args in valid.items()}
+        async with (
+            stdio_client(params) as streams,
+            ClientSession(*streams, read_timeout_seconds=timedelta(seconds=30)) as client,
+        ):
+            await client.initialize()
+            listing = await client.list_tools()
+            errors = [await client.call_tool(name, args) for name, args in invalid]
+            # A malformed call should leave the session usable.
+            replies = {name: await client.call_tool(name, args) for name, args in valid.items()}
 
         self.assertCountEqual([tool.name for tool in listing.tools], valid)
         for tool in listing.tools:
             self.assertEqual(set(tool.inputSchema["properties"]), set(valid[tool.name]))
+            self.assertIn("context", tool.outputSchema["required"])
+            self.assertGreaterEqual(len(tool.outputSchema["required"]), 2)
             self.assertTrue(tool.annotations.readOnlyHint)
             self.assertFalse(tool.annotations.openWorldHint)
         for call, result in zip(invalid, errors, strict=True):
@@ -68,8 +84,68 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(payload, reply.structuredContent)
             decoded[name] = payload
         self.assertEqual(decoded["screen_stocks"], self.expected)
+        self.assertEqual(decoded["evaluate_forward"]["status"], "unavailable")
+        self.assertTrue(decoded["explain_rejection"]["rejected"])
+        self.assertFalse(decoded["compare_strategies"]["verified_accuracy"])
+        self.assertEqual(decoded["compare_strategies"]["decision_coverage"]["dates_with_gaps"], 0)
+        self.assertIn("cost_sensitivity", decoded["paper_plan"])
+        self.assertFalse(decoded["data_health"]["feed_verified"])
+        for name, args in valid.items():
+            if name in {"compare_strategies", "paper_plan", "data_health", "explain_rejection"}:
+                flags = [x for k, v in args.items() for x in (f"--{k.replace('_', '-')}", str(v))]
+                cli = [*CLI, name.replace("_", "-"), *self.snapshot, *flags]
+                raw = await asyncio.to_thread(subprocess.check_output, cli, timeout=30)
+                self.assertEqual(decoded[name], json.loads(raw))
         self.assertEqual(decoded["market_overview"]["context"]["data_kind"], "synthetic_or_mixed")
         self.assertEqual(decoded["market_overview"]["watch"], self.expected["watch_count"])
         self.assertEqual(decoded["analyze_stock"]["ticker"], "NSE:ALPHA")
         self.assertGreater(decoded["backtest_picks"]["windows"], 0)
         self.assertEqual(decoded["backtest_picks"]["benchmark"]["ticker"], "INDEX:NIFTY50")
+
+    async def test_forward_is_bound_before_clients_connect(self):
+        path = Path(self.snapshot[1]).with_suffix(".snapshot.json")
+        earlier = [*self.snapshot]
+        earlier[3] = "2025-12-24"
+        await asyncio.to_thread(subprocess.check_output, [
+            *CLI, "capture", *earlier, "--policy", "economic", "--output", str(path)
+        ], timeout=30)
+        fixed = [*self.snapshot, "--snapshot", str(path)]
+        expected = json.loads(await asyncio.to_thread(
+            subprocess.check_output, [*CLI, "evaluate", *fixed], timeout=30))
+        params = StdioServerParameters(command=CLI[0], args=[*CLI[1:], "serve", *fixed])
+        async with stdio_client(params) as streams, ClientSession(*streams) as client:
+            await client.initialize()
+            path.write_text("replacement after startup")
+            reply = await client.call_tool("evaluate_forward", {})
+            self.assertEqual(reply.structuredContent, expected)
+            self.assertFalse(expected["verified_forward"])
+
+    async def test_dated_manifest_tools_preserve_venue_and_policy(self):
+        manifest = Path(self.snapshot[1]).with_suffix(".evidence.json")
+        await asyncio.to_thread(subprocess.check_output, [
+            *CLI, "demo", "--format", "evidence", "--market", "uk", "--output", str(manifest)
+        ], timeout=30)
+        data = json.loads(manifest.read_bytes())
+        del data["cost_bps"]
+        data["charges"] = {"version": 1, "buy": [{"name": "commission", "increment": 0.01,
+                                                  "bps": 5, "minimum": 1}], "sell": []}
+        manifest.write_text(json.dumps(data), encoding="utf-8")
+        view = ["--evidence", str(manifest), "--selector", "full", "--as-of", "2025-12-31"]
+        params = StdioServerParameters(command=CLI[0], args=[*CLI[1:], "serve", *view])
+        async with stdio_client(params) as streams, ClientSession(*streams) as client:
+            await client.initialize()
+            health = (await client.call_tool("data_health", {})).structuredContent
+            self.assertEqual(health["context"]["currency"], "GBP")
+            self.assertEqual(health["context"]["charges"], data["charges"])
+            self.assertGreater(health["complete_histories"], 0)
+            explanation = await client.call_tool("explain_rejection", {"ticker": "XLON:ALPHA"})
+            self.assertEqual(explanation.structuredContent["history"]["usable_tail"], 253)
+            reply = await client.call_tool("analyze_stock", {"ticker": "XLON:ALPHA"})
+            self.assertIsNotNone(reply.structuredContent["facts"]["filing"])
+            self.assertTrue((await client.call_tool("backtest_picks", {})).isError)
+            compare = (await client.call_tool("compare_strategies", {})).structuredContent
+            self.assertEqual(compare["context"], health["context"])
+            self.assertEqual(compare["windows"], 39)
+            self.assertEqual(compare["doubled"]["charge_multiplier"], 2)
+            self.assertFalse(compare["normal"]["top_3"]["opening_proxy"]["receipt_verified"])
+            self.assertTrue((await client.call_tool("compare_strategies", {"cost_bps": 10})).isError)

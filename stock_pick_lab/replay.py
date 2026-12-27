@@ -9,6 +9,7 @@ from math import isfinite, sqrt
 from statistics import fmean
 from typing import TYPE_CHECKING
 
+from .coverage import decision_coverage, decision_gap
 from .research import LOOKBACK
 
 if TYPE_CHECKING:
@@ -155,6 +156,9 @@ def backtest(market: Market, limit: int = 3, horizon: int = 5, cost_bps: float =
     if type(cost_bps) not in (int, float) or not 0 <= cost_bps <= 1000:
         raise ValueError("cost_bps must be a number from 0 to 1000")
 
+    if hasattr(market, "evidence"):
+        raise ValueError("Use compare-strategies for evidence with actions and venue costs")
+    lookback = getattr(market, "lookback", LOOKBACK)
     fee = cost_bps / 10_000
     dates = market.sessions
     picks, pool = _Book(), _Book()
@@ -162,9 +166,13 @@ def backtest(market: Market, limit: int = 3, horizon: int = 5, cost_bps: float =
     benchmark_returns = []
     recent = deque(maxlen=5)
     empty = 0
-    for i in range(LOOKBACK - 1, len(dates) - horizon, horizon):
+    gaps = []
+    for i in range(lookback - 1, len(dates) - horizon, horizon):
         period = dates[i + 1 : i + 1 + horizon]
-        watch = [r for r in market.candidates(i) if r["status"] == "WATCH"]
+        candidates = market.candidates(i)
+        watch = [r for r in candidates if r["status"] == "WATCH"]
+        if gap := decision_gap(market, i, candidates, min(limit, len(watch))):
+            gaps.append(gap)
         empty += not watch
         outcomes = [_trade(market.series[r["ticker"]], period, r, fee) for r in watch]
         picks.add(outcomes[:limit], limit)
@@ -183,23 +191,26 @@ def backtest(market: Market, limit: int = 3, horizon: int = 5, cost_bps: float =
 
     warnings = [
         "Hypothetical daily fills. Price limits, liquidity, taxes and slippage can change outcomes.",
-        "Hit rate counts profitable resolved trades. The Wilson interval assumes independent "
-        "trades and can understate uncertainty for correlated picks.",
+        ("Hit rate counts profitable resolved trades. The Wilson interval assumes independent "
+         "trades and can understate uncertainty for correlated picks."),
     ]
     windows = len(picks.windows)
     if not windows:
-        warnings.append(f"Need at least {LOOKBACK + horizon} observed sessions for one window.")
+        warnings.append(f"Need at least {lookback + horizon} observed sessions for one window.")
     elif not picks.resolved:
         warnings.append("No resolved picks. A cash return cannot establish selection skill.")
     if None in pool.windows or None in benchmark_returns:
         warnings.append("Incomplete outcomes. Affected totals are unavailable. Matched means and "
                         "resolved-trade statistics may be biased by missing data.")
+    if gaps:
+        warnings.append("Missing decision inputs may change the watchlist. See decision_coverage.")
     return {
         "limit": limit, "horizon_sessions": horizon, "round_trip_cost_bps": cost_bps,
         "windows": windows, "windows_without_watch": empty,
-        "first_signal": dates[LOOKBACK - 1].isoformat() if windows else None,
-        "last_window_end": dates[LOOKBACK - 1 + windows * horizon].isoformat() if windows else None,
-        "unused_sessions_after_warmup": max(0, len(dates) - LOOKBACK - windows * horizon),
+        "decision_coverage": decision_coverage(windows, gaps),
+        "first_signal": dates[lookback - 1].isoformat() if windows else None,
+        "last_window_end": dates[lookback - 1 + windows * horizon].isoformat() if windows else None,
+        "unused_sessions_after_warmup": max(0, len(dates) - lookback - windows * horizon),
         "picks": picks.report(), "watch_pool": pool.report(),
         "benchmark": ({"ticker": market.benchmark, **_path(benchmark_returns)}
                       if market.benchmark else None),

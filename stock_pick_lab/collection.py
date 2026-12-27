@@ -1,0 +1,201 @@
+"""Extend a local evidence manifest without revising already observable history."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+from zoneinfo import ZoneInfoNotFoundError
+
+from .evidence import (
+    _FIELDS,
+    Evidence,
+    _calendar,
+    _clock,
+    _Manifest,
+    _require,
+    _unique,
+    _validate_structure,
+)
+
+_LIMIT = 64 * 1024 * 1024
+
+
+def _canonical(data):
+    return json.dumps(data, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+
+
+def _read(path):
+    with Path(path).open("rb") as source:
+        raw = source.read(_LIMIT + 1)
+    _require(len(raw) <= _LIMIT, "Use a bounded evidence file up to 64 MiB")
+    obj = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=_unique)
+    _validate_structure(obj)
+    return obj, hashlib.sha256(raw).hexdigest()
+
+
+def _profile(data):
+    return _canonical({k: v for k, v in data.items() if k not in _FIELDS})
+
+
+def _publish(output, content):
+    """Link a finished file without replacing a previous writer's result."""
+    output = Path(output)
+    with NamedTemporaryFile(dir=output.parent, delete=False) as tmp:
+        name = tmp.name
+        try:
+            tmp.write(content)
+            tmp.flush()
+            os.fsync(tmp.fileno())
+        except BaseException:
+            tmp.close()
+            os.unlink(name)
+            raise
+    try:
+        os.link(name, output)
+        return True
+    except FileExistsError:
+        _require(not output.is_symlink() and output.is_file(),
+                 "Retry output must be an existing regular file")
+        with output.open("rb") as existing:
+            _require(existing.read(len(content) + 1) == content,
+                     "Output contains different evidence. Choose a new file.")
+        return False
+    finally:
+        os.unlink(name)
+
+
+def _claim(group, row):
+    """Compare equal instants across offsets while preserving the original record on disk."""
+    return _canonical({
+        key: _clock(value).isoformat()
+        if key.endswith("_at") or (group == "sessions" and key in {"open", "close", "decision"})
+        else value
+        for key, value in row.items()
+    })
+
+
+def _identity(group, row):
+    if group == "sessions":
+        return row["date"]
+    if group == "actions":
+        return row["ticker"].upper(), row["ex_date"]
+    return _claim(group, row)
+
+
+def _supplement(group, prior, row):
+    """Only previously missing action reviews and dividend settlements may arrive later."""
+    if group == "sessions":
+        fields = {"actions_reviewed_at"}
+    elif group == "actions" and prior["kind"] == "dividend" and row["kind"] == "dividend":
+        fields = {"pay_date", "settled_at"}
+    else:
+        fields = set()
+    changed = prior.keys() ^ row.keys()
+    common = prior.keys() & row.keys()
+    existing = _claim(group, {k: prior[k] for k in common})
+    _require(changed <= fields and existing == _claim(group, {k: row[k] for k in common}),
+             f"Conflicting {group} evidence")
+    if row.keys() <= prior.keys():
+        return False
+    if group == "actions":
+        _require("settled_at" in row, "Supply a dated action settlement")
+    prior.update({key: row[key] for key in row.keys() - prior.keys()})
+    return True
+
+
+def _extend(data, batch, zone):
+    _require(_profile(data) == _profile(batch), "Batch profile differs from the base profile")
+    # A pending ex-date can conceal duplicate actions until a later replay reaches it.
+    actions = data.get("actions", [])
+    _require(len({_identity("actions", row) for row in actions}) == len(actions),
+             "Ambiguous actions in the base history")
+    for row in batch.get("actions", []):
+        _require("settled_at" not in row or "pay_date" in row, "A settlement requires its payment date")
+    previous = None
+    for row in batch.get("sessions", []):
+        # Validate local clock offsets even if this row would collapse into an earlier one.
+        day = next(iter(_calendar([row], zone)))
+        _require(previous is None or previous <= day, "Batch sessions must be in date order")
+        previous = day
+    groups = {}
+    updates = 0
+    for key in _FIELDS:
+        incoming = batch.get(key, [])
+        if not incoming:
+            continue
+        rows = data.setdefault(key, [])
+        seen = {_identity(key, row): row for row in rows}
+        new = repeated = amended = 0
+        for row in incoming:
+            identity = _identity(key, row)
+            if identity not in seen:
+                row = row.copy()
+                seen[identity] = row
+                rows.append(row)
+                new += 1
+            elif key in ("sessions", "actions") and _supplement(key, seen[identity], row):
+                amended += 1
+            else:
+                repeated += 1
+        groups[key] = {"received": len(incoming), "new": new, "repeated": repeated}
+        if amended:
+            groups[key]["supplemented"] = amended
+            updates += amended
+    return groups, updates
+
+
+def _gaps(evidence):
+    indices = {evidence.benchmark, *evidence.sector_indices.values()} - {None}
+    gaps = {}
+    for key in sorted(indices | evidence.first.keys()):
+        start = evidence.first.get(key, evidence.sessions[0])
+        end = evidence._end.get(key, evidence.as_of)
+        seen = evidence.received.get(key, {})
+        groups = []
+        previous = None
+        for i, day in enumerate(evidence.sessions):
+            if not start <= day <= end or day in seen:
+                continue
+            if previous != i - 1:
+                groups.append({"first": day.isoformat(), "sessions": 0})
+            groups[-1].update(last=day.isoformat(), sessions=groups[-1]["sessions"] + 1)
+            previous = i
+        if groups:
+            gaps[key] = groups
+    return gaps
+
+
+def _latest(source):
+    _require(source.calendar, "Supply completed sessions")
+    return Evidence(source, next(reversed(source.calendar)), None)
+
+
+def extend_evidence(base: Path, batch: Path, output: Path) -> dict:
+    """Accept an overlapping or incremental local export with the same profile."""
+    try:
+        data, base_id = _read(base)
+        incoming, batch_id = _read(batch)
+        before = _latest(_Manifest(data))
+        previous = before.input_id
+        groups, updates = _extend(data, incoming, before._source.zone)
+        source = _Manifest(data)
+        _require(Evidence(source, before.as_of, None).input_id == previous,
+                 "Batch would change an earlier decision. Check receipt times or fork the study.")
+        latest = _latest(source)
+        content = _canonical(data) + b"\n"
+        _require(len(content) <= _LIMIT, "Combined evidence exceeds 64 MiB")
+        report = {"format": 1, "base_id": base_id, "batch_id": batch_id,
+                  "output_id": hashlib.sha256(content).hexdigest(), "groups": groups,
+                  "previous_cutoff": before.cutoff.isoformat(), "previous_input_id": previous,
+                  "health": latest.health(), "gaps": _gaps(latest)}
+    except ZoneInfoNotFoundError:
+        raise ValueError("Unknown timezone or missing IANA database. Install tzdata.") from None
+    except (KeyError, TypeError, AttributeError, OverflowError, RecursionError):
+        raise ValueError("Invalid evidence field or date outside the calendar") from None
+    written = _publish(output, content)
+    return {**report, "written": written,
+            "added": sum(g["new"] for g in groups.values()) if written else 0,
+            "updated": updates if written else 0}

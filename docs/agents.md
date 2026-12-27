@@ -1,6 +1,6 @@
 # Connect an agent to Stock Pick Lab
 
-The local MCP server gives an agent four research tools. An optional project rule or skill tells it when to call them. You can use the tools without changing any project instructions.
+The local MCP server gives an agent nine read-only research tools. An optional project rule or skill tells it when to call them. You can use the tools without changing any project instructions.
 
 ## 1. Prepare a synthetic snapshot
 
@@ -23,6 +23,13 @@ To try another region, generate a separate file and change the server arguments 
 | India | `--market india` (default) | `--exchange NSE --benchmark INDEX:NIFTY50` | `NSE:ALPHA` |
 
 For real research, keep each exchange with its own calendar, quote units and benchmark. Use the last completed local session as the cutoff. A shared date can cover different trading hours. Set realistic costs for each market. The example 20 basis points is a test input.
+
+Check `context.charges` before discussing costs. A zero percentage can coexist
+with fixed commissions or per-side taxes. Leave the optional fee override
+unset when using an itemized schedule. For multi-venue issuer concentration,
+the [local exposure command](exposure.md) needs the separate venue files,
+dated issuer links, quantities and currency rates. It runs outside the
+single-venue MCP server.
 
 ## 2. Register the local server
 
@@ -73,6 +80,17 @@ Start a fresh session and use `/mcp` in Codex or Claude Code to check the server
 | `screen_stocks(limit=5)` | Ranked candidates and exclusions |
 | `analyze_stock(ticker="XNAS:ALPHA")` | Reasons and any hypothetical risk levels |
 | `backtest_picks(limit=3, horizon=5, cost_bps=20.0)` | Historical sample, costs and comparisons |
+| `data_health()` | Input ID, venue, number of listings with complete history, coverage and limitations |
+| `explain_rejection(ticker="XNAS:SPL_FALL")` | Rejected criteria, latest break in the history and available measurements |
+| `paper_plan(ticker="XNAS:ALPHA", gross_move_pct=0.4)` | Conditional entry limits, stop, size and optional cost comparison for a hypothetical 0.4% move |
+| `compare_strategies()` | Five-session controls, shared cash and doubled-cost scenarios |
+| `evaluate_forward()` | One local screen supplied at startup or a reason it is unavailable |
+
+For a dated study, replace `--data /path/demo.csv` with `--evidence /path/demo.evidence.json`, supply the correct local date and use `--selector full`. Add `--snapshot /path/signal.snapshot.json` to evaluate a prior capture. Restart for each change. The CSV target experiment uses `backtest_picks`. Use `compare_strategies` with manifests. Try asking the agent the following.
+
+> Check whether the latest close is usable. Explain the first rejection and why a WATCH candidate still might not fill. Show the units, cost assumptions and any evidence that arrived too late.
+
+> Compare the top three to their eligible pool and benchmark. Count missed entries, unresolved sales and profitable fills. What changed when costs doubled? Keep the funded account separate.
 
 The demo should report a 2025-12-31 cutoff. If the agent cannot call the tools, check its MCP status, executable path, CSV path and installed MCP extra. If the shortlist is empty, ask why the candidates failed the checks. A ranking score does not measure future success.
 
@@ -94,7 +112,15 @@ stock-pick-lab setup --agent codex --apply
 
 Setup appends a single marked paragraph to a UTF-8 file. Codex and Cursor share one paragraph. Repeating setup leaves it in place. Review the change and start a new session with project instructions enabled.
 
-For an on-demand skill instead, copy the [stock-pick-lab folder](../skills/stock-pick-lab/) into [`.agents/skills/`](https://developers.openai.com/codex/skills) for Codex or [`.claude/skills/`](https://code.claude.com/docs/en/skills) for Claude Code in your project. Keep the folder name and its `SKILL.md` file together. Neither option registers the MCP connection.
+To use the packaged [skill](../skills/stock-pick-lab/) alone, preview and then install it. Choose `codex` for [`.agents/skills/`](https://developers.openai.com/codex/skills) or `claude` for [`.claude/skills/`](https://code.claude.com/docs/en/skills). Both commands work with the installed wheel. Neither registers the MCP connection.
+
+```sh
+stock-pick-lab setup --agent codex --skill
+stock-pick-lab setup --agent codex --skill --apply
+stock-pick-lab setup --agent codex --skill
+```
+
+After application, expect `verified: true` and an `unchanged` action on the last preview. The installer refuses to overwrite different instructions. For removal, use the same commands with `--undo`. Only apply the removal after reviewing its preview.
 
 ## Remove the integration
 

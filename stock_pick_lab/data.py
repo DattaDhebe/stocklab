@@ -122,9 +122,9 @@ def _load(
                     else:
                         day, venue, symbol, *numbers = [row[col] for col in columns]
                     bar = _bar(day, venue, symbol, numbers)
-                    if udiff and (isin := row.get("isin", "").upper()):
-                        if identities.setdefault(bar.key, isin) != isin:
-                            raise ValueError(f"ISIN changed for {bar.key}, review history first")
+                    if (udiff and (isin := row.get("isin", "").upper())
+                            and identities.setdefault(bar.key, isin) != isin):
+                        raise ValueError(f"ISIN changed for {bar.key}, review history first")
                     bars.append(bar)
                 if len(bars) == start:
                     raise ValueError("no matching daily bars")
@@ -143,21 +143,32 @@ def read_bars(path: str | Path) -> list[Bar]:
     return _load([Path(path)], allow_udiff=False)[0]
 
 
-def collect(inputs: list[Path], output: Path, ticker: str | None = None) -> dict:
+def collect(inputs: list[Path], output: Path, ticker: str | None = None, *,
+            reuse: bool = False) -> dict:
     """Merge canonical and UDiFF files or assign a ticker to single-listing exports."""
     if not inputs:
         raise ValueError("supply at least one input CSV")
     bars, skipped = _load([Path(p) for p in inputs], allow_udiff=True, ticker=ticker)
     output = Path(output)
-    with output.open("x", encoding="utf-8", newline="") as dest:
-        writer = csv.writer(dest, lineterminator="\n")
-        writer.writerow(_COLUMNS)
-        writer.writerows(
-            (b.date, b.exchange, b.symbol, b.open, b.high, b.low, b.close, b.volume)
-            for b in bars
-        )
+    existing = reuse and output.exists()
+    if existing:
+        if read_bars(output) != bars:
+            raise ValueError("Existing output differs. Keep both versions and review corrections.")
+    else:
+        with output.open("x", encoding="utf-8", newline="") as dest:
+            writer = csv.writer(dest, lineterminator="\n")
+            writer.writerow(_COLUMNS)
+            writer.writerows(
+                (b.date, b.exchange, b.symbol, b.open, b.high, b.low, b.close, b.volume)
+                for b in bars
+            )
     return {
         "input_files": len(inputs),
+        "source_rows": len(bars) + skipped,
+        "added": 0 if existing else len(bars),
+        "duplicates": len(bars) if existing else 0,
+        "unresolved": 0,
+        "limitations": ["Daily CSV omits receipt times, identity evidence, calendars, actions and costs."],
         "rows": len(bars),
         "skipped_rows": skipped,
         "listings": len({b.key for b in bars if b.exchange != "INDEX"}),

@@ -18,3 +18,13 @@ data/
 private/
 .DS_Store
 *.snapshot.json
+*.evidence.json
+*.ranking.json
+*.trial.json
+*.checkpoint.json
+*.study.json
+*.receipts.json
+*.direction.json
+*.exposure.json
+*.notices.json
+.ruff_cache/

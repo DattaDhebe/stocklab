@@ -3,11 +3,13 @@
 import hashlib
 import json
 import os
+import re
 from datetime import UTC, date, datetime
 from pathlib import Path
 
+from .economics import capture_choices, evaluate_choices
 from .replay import _Book, _matched, _pct, _trade
-from .research import POLICY, Market
+from .research import Market
 
 _NOTICE = ("Local timestamps and checksums cannot prove that a screen preceded its outcomes. "
            "This is a hypothetical replay, with no verified prediction accuracy.")
@@ -17,37 +19,38 @@ def _encode(value: object) -> bytes:
     return json.dumps(value, allow_nan=False, sort_keys=True, separators=(",", ":")).encode()
 
 
-def _prefix(market: Market, cutoff: date) -> str:
-    digest = hashlib.sha256()
-    for key, series in sorted(market.series.items()):
-        for day in sorted(d for d in series if d <= cutoff):
-            b = series[day]
-            prices = [float(x) for x in (b.open, b.high, b.low, b.close)]
-            digest.update(_encode([key, day.isoformat(), *prices, b.volume]) + b"\n")
-    return digest.hexdigest()
-
-
 def _record(market: Market, cutoff: date, stamp: str, limit: int, horizon: int,
-            cost_bps: float) -> dict:
+            cost_bps: float | None, *, economic=False, capital=100000.0) -> dict:
     if type(limit) is not int or not 1 <= limit <= 50:
         raise ValueError("limit must be an integer from 1 to 50")
     if type(horizon) is not int or not 1 <= horizon <= 252:
         raise ValueError("horizon must be an integer from 1 to 252")
-    if type(cost_bps) not in (int, float) or not 0 <= cost_bps <= 1000:
+    if economic and horizon != 5:
+        raise ValueError("Economic captures require exactly five sessions")
+    if not economic and hasattr(market, "evidence"):
+        raise ValueError("Choose --policy economic for a dated evidence manifest")
+    if not economic and (type(cost_bps) not in (int, float) or not 0 <= cost_bps <= 1000):
         raise ValueError("cost_bps must be a number from 0 to 1000")
     if cutoff not in market.sessions:
         raise ValueError("The saved cutoff must be an observed exchange session in this dataset")
     rows = market.candidates(market.sessions.index(cutoff))
     watch = [r["ticker"] for r in rows if r["status"] == "WATCH"]
     record = {
-        "format": 1, "policy": POLICY, "cutoff": cutoff.isoformat(), "captured_utc": stamp,
+        "format": 2 if economic else 1, "policy": market.policy,
+        "cutoff": cutoff.isoformat(), "captured_utc": stamp,
         "settings": {"exchange": market.exchange, "benchmark": market.benchmark,
                      "min_turnover": float(market.min_turnover), "limit": limit,
-                     "horizon": horizon, "cost_bps": float(cost_bps)},
-        "input_sha256": _prefix(market, cutoff), "selected": watch[:limit],
+                     "horizon": horizon, "cost_bps": cost_bps},
+        "input_sha256": market.input_digest(cutoff), "selected": watch[:limit],
         "watch_count": len(watch), "excluded_count": len(rows) - len(watch),
         "candidates": rows, "notice": _NOTICE,
     }
+    if economic:
+        record["choices"] = capture_choices(market, limit, cost_bps, capital,
+                                            index=market.sessions.index(cutoff))
+        record["settings"].update(capital=capital, cost_bps=record["choices"]["cost_bps"])
+    else:
+        record["settings"]["cost_bps"] = float(cost_bps)
     record["record_sha256"] = hashlib.sha256(_encode(record)).hexdigest()
     return record
 
@@ -58,9 +61,19 @@ def _summary(market: Market, record: dict) -> dict:
 
 
 def capture(market: Market, output: Path, limit: int = 3, horizon: int = 5,
-            cost_bps: float = 20.0) -> dict:
+            cost_bps: float | None = None, *, economic=False, capital=100000.0) -> dict:
     """Write a new private file. Never overwrite a previous screen."""
-    record = _record(market, market.as_of, datetime.now(UTC).isoformat(), limit, horizon, cost_bps)
+    captured = datetime.now(UTC)
+    if hasattr(market, "evidence"):
+        evidence = market.evidence
+        if evidence.cutoff != evidence.standard_decision:
+            raise ValueError("Capture requires the recorded calendar decision time")
+        if captured < evidence.cutoff:
+            raise ValueError("Capture clock precedes the calendar decision")
+    if not economic and cost_bps is None:
+        cost_bps = 20.0
+    record = _record(market, market.as_of, captured.isoformat(), limit, horizon, cost_bps,
+                     economic=economic, capital=capital)
     text = json.dumps(record, indent=2, allow_nan=False) + "\n"
     with open(output, "x", encoding="utf-8", opener=lambda p, f: os.open(p, f, 0o600)) as file:
         file.write(text)
@@ -81,12 +94,19 @@ def evaluate(market: Market, snapshot: Path) -> dict:
         settings = saved["settings"]
         cutoff = date.fromisoformat(saved["cutoff"])
         stamp = saved["captured_utc"]
-        if datetime.fromisoformat(stamp).tzinfo != UTC:
+        if (not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?\+00:00", stamp)
+                or datetime.fromisoformat(stamp).tzinfo != UTC):
             raise ValueError("Expected a UTC timestamp")
+        captured = datetime.fromisoformat(stamp)
+        if captured > datetime.now(UTC):
+            raise ValueError("Evaluation clock precedes capture")
+        if hasattr(market, "evidence") and captured < market.at(market.sessions.index(cutoff)).cutoff:
+            raise ValueError("Capture clock precedes the calendar decision")
         expected = _record(market, cutoff, stamp, settings["limit"], settings["horizon"],
-                           settings["cost_bps"])
+                           settings["cost_bps"], economic=saved["format"] == 2,
+                           capital=settings.get("capital", 100000.0))
         matches = _encode(expected) == _encode(saved)
-    except (KeyError, TypeError, ValueError, RecursionError) as exc:
+    except (KeyError, TypeError, ValueError, RecursionError, OverflowError, AttributeError) as exc:
         raise ValueError(f"Invalid snapshot or missing cutoff: {exc}") from None
     if not matches:
         raise ValueError("Snapshot, input history, policy or settings changed. Use the original inputs.")
@@ -94,7 +114,10 @@ def evaluate(market: Market, snapshot: Path) -> dict:
     limit, horizon = settings["limit"], settings["horizon"]
     start = market.sessions.index(cutoff) + 1
     period = market.sessions[start:start + horizon]
-    result = _summary(market, expected)
+    result = {**_summary(market, expected), "verified_forward": False,
+              "evidence_kind": "local_snapshot_replay"}
+    if expected["format"] == 2:
+        return {**result, **evaluate_choices(market, expected["choices"])}
     if len(period) < horizon:
         return {**result, "status": "pending", "sessions_needed": horizon - len(period)}
 

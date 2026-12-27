@@ -1,5 +1,6 @@
 """Preview, add or remove one project-local research instruction."""
 
+import sysconfig
 from pathlib import Path
 from stat import FILE_ATTRIBUTE_REPARSE_POINT, S_IMODE, S_ISLNK, S_ISREG
 from tempfile import NamedTemporaryFile
@@ -72,17 +73,21 @@ def _read(path: Path) -> str | None:
 
 
 def _write(path: Path, before: str | None, after: str | None) -> None:
-    path.parent.mkdir(exist_ok=True)
+    path.parent.mkdir(exist_ok=True, parents=True)
     if after is None:
         if _read(path) != before:
             raise ValueError("Instructions changed during setup. Preview again.")
         path.unlink()
         return
-    stream = NamedTemporaryFile(dir=path.parent, delete=False)
-    temp = Path(stream.name)
-    try:
-        with stream:
+    with NamedTemporaryFile(dir=path.parent, delete=False) as stream:
+        temp = Path(stream.name)
+        try:
             stream.write(after.encode("utf-8"))
+        except BaseException:
+            stream.close()
+            temp.unlink(missing_ok=True)
+            raise
+    try:
         if _read(path) != before:
             raise ValueError("Instructions changed during setup. Preview again.")
         if before is not None:
@@ -112,5 +117,28 @@ def setup(project: Path, agent: str, apply: bool = False, undo: bool = False) ->
         "path": str(path),
         "action": action,
         "applied": apply and changed,
+        "verified": _read(path) == after,
         "rule": RULE,
     }
+
+
+def setup_skill(project: Path, agent: str, apply: bool = False, undo: bool = False) -> dict:
+    """Install the packaged instructions alone, refusing any conflicting local edit."""
+    if agent not in {"codex", "claude"} or not project.is_dir():
+        raise ValueError("Choose codex or claude and an existing project directory")
+    relative = Path("skills", "stock-pick-lab", "SKILL.md")
+    source = Path(__file__).resolve().parents[1] / relative
+    if not source.is_file():
+        source = Path(sysconfig.get_path("data"), "share", "stock-pick-lab") / relative
+    content = source.read_bytes().decode("utf-8")
+    path = project.absolute() / (".agents" if agent == "codex" else ".claude") / relative
+    before = _read(path)
+    if before is not None and before != content:
+        raise ValueError("Skill differs from this package. Review it manually.")
+    after = None if undo else content
+    changed = before != after
+    if apply and changed:
+        _write(path, before, after)
+    return {"agent": agent, "path": str(path), "action": ("remove" if undo else "add")
+            if changed else "unchanged", "applied": apply and changed,
+            "verified": _read(path) == after, "skill": content}

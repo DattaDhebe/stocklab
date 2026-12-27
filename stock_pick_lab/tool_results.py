@@ -1,0 +1,104 @@
+"""Stable fields for discovery by MCP clients. Preserve adapter-specific diagnostics."""
+
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict
+
+
+class _Fields(BaseModel):
+    model_config = ConfigDict(extra="allow", strict=True, allow_inf_nan=False)
+
+
+class Context(_Fields):
+    schema_version: Literal[1]
+    policy: str
+    input_id: str
+    as_of: str
+    exchange: str
+    benchmark: str | None
+    data_kind: str
+    warnings: list[str]
+    probability_available: Literal[False]
+
+
+class _Report(_Fields):
+    context: Context
+
+
+class Health(_Report):
+    feed_verified: Literal[False]
+    latest_session_matches_cutoff: bool
+    history_sufficient: bool
+    complete_histories: int
+
+
+class Overview(_Report):
+    watch: int
+    breadth_at_last_session: dict
+    missing_or_short: int
+    regime: dict
+
+
+class Listing(_Fields):
+    ticker: str
+    status: Literal["WATCH", "NO_TRADE"]
+    reasons: list[str]
+    score: float | None
+    features: dict
+    components: dict
+    close: float | None
+    stop: float | None
+    target: float | None
+
+
+class Screen(_Report):
+    watch_count: int
+    excluded_count: int
+    rejection_counts: dict[str, int]
+    watchlist: list[Listing]
+    excluded_examples: list[dict]
+
+
+class Analysis(_Report, Listing):
+    hypothetical_entry: str | None
+
+
+class Explanation(_Report):
+    ticker: str
+    rejected: bool
+    status: Literal["WATCH", "NO_TRADE"]
+    reasons: list[str]
+    features: dict
+    history: dict
+
+
+class Plan(_Report):
+    policy: str
+    status: Literal["WATCH", "NO_TRADE"]
+    ticker: str
+    quantity: int
+    reason: str
+    horizon_sessions: Literal[5]
+
+
+class Comparison(_Report):
+    policy: str
+    windows: int
+    decision_coverage: dict
+    normal: dict
+    doubled: dict
+    verified_accuracy: Literal[False]
+
+
+class Backtest(_Report):
+    horizon_sessions: int
+    windows: int
+    decision_coverage: dict
+    picks: dict
+    watch_pool: dict
+    benchmark: dict | None
+
+
+class Forward(_Report):
+    status: Literal["unavailable", "pending", "evaluated"]
+    verified_forward: Literal[False]

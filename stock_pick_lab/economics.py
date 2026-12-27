@@ -1,0 +1,857 @@
+"""Five-session, long-only research with immutable selections and uncertain fills."""
+
+from __future__ import annotations
+
+from collections import Counter
+from dataclasses import dataclass, field, replace
+from datetime import date, datetime
+from decimal import Decimal, localcontext
+from hashlib import sha256
+from itertools import pairwise
+from statistics import StatisticsError, correlation, fmean
+
+from .charges import ChargeBill, ChargeSchedule
+from .coverage import decision_coverage, decision_gap
+from .replay import _matched, _path, _pct, _wilson
+from .research import LOOKBACK, Market
+from .validation import paired_uncertainty
+
+POLICY = "open-stop-five-v1"
+FUNDED_POLICY = "reserved-stop-five-v2"
+HORIZON = 5
+_GAP = Decimal("0.005")
+
+
+def _decimal(x):
+    return Decimal(str(x))
+
+
+def _outcome_view(market: Market, end: date) -> Market:
+    return market._outcome_market(end) if hasattr(market, "_outcome_market") else market
+
+
+@dataclass(frozen=True)
+class _Terms:
+    bps: float | None
+    scale: Decimal
+    lot_size: int
+    buy_tax_bps: float
+    sell_tax_bps: float
+    multiple: int = 1
+    charges: ChargeSchedule | None = None
+    benchmark_gross: Decimal | None = None
+
+    @property
+    def buy_cost(self) -> Decimal:
+        return (_decimal(self.bps) / 2 + _decimal(self.buy_tax_bps)) * self.multiple / 10_000
+
+    @property
+    def sell_cost(self) -> Decimal:
+        return (_decimal(self.bps) / 2 + _decimal(self.sell_tax_bps)) * self.multiple / 10_000
+
+    @property
+    def slip(self) -> Decimal:
+        return Decimal("0.0005") * self.multiple
+
+    def report(self) -> dict:
+        report = {
+            "fee_bps_round_trip": self.bps * self.multiple if self.bps is not None else None,
+            "buy_tax_bps": self.buy_tax_bps * self.multiple,
+            "sell_tax_bps": self.sell_tax_bps * self.multiple,
+            "slippage_bps_each_side": 5 * self.multiple,
+        }
+        if self.charges:
+            report.update(charges=self.charges.profile(), charge_multiplier=self.multiple,
+                          benchmark_gross_notional=float(self.benchmark_gross))
+        return report
+
+    def benchmark_return(self, market, period) -> float | None:
+        market = _outcome_view(market, period[-1])
+        bars = market.series.get(market.benchmark, {})
+        if self.bps is None or any(day not in bars for day in period):
+            return None
+        if hasattr(market, "evidence") and not all(
+                market.evidence.calendar_allows_fill(day) for day in period):
+            return None
+        cost = _decimal(bars[period[0]].open) * (1 + self.slip) * (1 + self.buy_cost)
+        proceeds = _decimal(bars[period[-1]].close) * (1 - self.slip) * (1 - self.sell_cost)
+        if self.charges:
+            # A fractional index position needs a reference notional for fixed or rounded fees.
+            gross = self.benchmark_gross
+            proceeds = gross * proceeds / cost
+            cost = gross + self.charges.assess("buy", gross, self.multiple).total
+            proceeds -= self.charges.assess("sell", proceeds, self.multiple).total
+            if proceeds < 0:
+                return None
+        return float(proceeds / cost - 1)
+
+    def check(self, market, cost_bps, capital):
+        """A data adapter must not move sizing assumptions during a calculation."""
+        if self != _terms(market, cost_bps, capital, self.multiple):
+            raise ValueError("Venue costs, lot size or quote units changed during review")
+
+
+def _lot(value):
+    if type(value) is not int or not 1 <= value <= 10**9:
+        raise ValueError("Expected a positive whole lot size up to one billion")
+    return value
+
+
+def _terms(market, cost_bps, capital, multiple=1):
+    if type(capital) not in (int, float) or not .01 <= capital <= 1e15:
+        raise ValueError("capital must be between 0.01 and 1e15 in local currency")
+    profile = getattr(market, "charges", None)
+    evidence = getattr(market, "evidence", None)
+    source = getattr(evidence, "_source", None)
+    if source is not None and (profile != evidence.charges or profile != source.profile.get("charges")):
+        raise ValueError("Charges changed since the manifest was loaded")
+    charges = ChargeSchedule.compile(profile) if profile is not None else None
+    default_fee = getattr(market, "cost_bps", 0 if charges else 20.0)
+    if cost_bps is None:
+        cost_bps = default_fee
+    if cost_bps is not None and (
+            type(cost_bps) not in (int, float) or not 0 <= cost_bps <= 1_000):
+        raise ValueError("cost_bps must be between 0 and 1000")
+    taxes = {k: getattr(market, k, 0) for k in ("buy_tax_bps", "sell_tax_bps")}
+    for name, value in taxes.items():
+        if type(value) not in (int, float) or not 0 <= value <= 1_000:
+            raise ValueError(f"{name} must be between 0 and 1000")
+    if charges:
+        if default_fee not in (None, 0) or cost_bps not in (None, 0) or any(taxes.values()):
+            raise ValueError("Itemized charges require zero or omitted cost_bps and tax rates")
+        cost_bps = 0
+    scale = getattr(market, "unit_scale", 1)
+    if type(scale) not in (int, float) or not 1e-9 <= scale <= 1e9:
+        raise ValueError("unit_scale must be between 1e-9 and 1e9")
+    lot = _lot(getattr(market, "lot_size", 1))
+    return _Terms(cost_bps, _decimal(scale), lot, **taxes, multiple=multiple, charges=charges,
+                  benchmark_gross=_decimal(capital) / 10 if charges else None)
+
+
+def _charged_lots(terms, price, budget, capacity, lot, stop=None, risk_limit=None):
+    """Find the largest affordable lot count under nondecreasing per-fill charges."""
+    low, high = 0, min(capacity, 2**31 - 1) // lot
+    best = (0, Decimal(0), Decimal(0))
+    while low < high:
+        mid = (low + high + 1) // 2
+        qty = mid * lot
+        gross = price * qty * terms.scale
+        debit = gross + terms.charges.assess("buy", gross, terms.multiple).total
+        risk = Decimal(0)
+        if stop is not None:
+            sale = stop * (1 - terms.slip) * qty * terms.scale
+            risk = debit - sale + terms.charges.assess("sell", sale, terms.multiple).total
+        if debit <= budget and (risk_limit is None or risk <= risk_limit):
+            low = mid
+            best = qty, debit, risk
+        else:
+            high = mid - 1
+    return best
+
+
+def _size(market, row, day, terms, budget, risk_limit=None):
+    """Budget the independent label or reserve an exact quantity for shared cash."""
+    ticker = row["ticker"]
+    volume = row.get("volume")
+    if volume is None:
+        volume = market.series[ticker][day].volume
+    lot = _lot(row.get("lot_size", terms.lot_size))
+    plan = {"ticker": ticker, "issuer": row.get("issuer"), "close": row["close"], "stop": row["stop"],
+            "lot_size": lot, "volume": volume, "quantity": 0, "status": "NO_TRADE"}
+    if terms.bps is None:
+        return dict(plan, reason="costs_unknown")
+    price, stop = _decimal(row["close"]), _decimal(row["stop"])
+    if not 0 < stop < price or stop < price * Decimal("0.90"):
+        return dict(plan, reason="invalid_stop")
+    ceiling = price * (1 + _GAP)
+    if terms.charges:
+        qty, reserve, loss = _charged_lots(terms, ceiling, budget, volume // 100,
+                                           lot, stop, risk_limit)
+    else:
+        debit = ceiling * (1 + terms.buy_cost) * terms.scale
+        risk = debit - stop * (1 - terms.slip) * (1 - terms.sell_cost) * terms.scale
+        units = min(int(budget / debit), volume // 100, 2**31 - 1)
+        if risk_limit is not None:
+            units = min(units, int(risk_limit / risk))
+        qty = units // lot * lot
+        reserve, loss = qty * debit, qty * risk
+    if risk_limit is None:
+        plan.update(budget=budget, quantity_basis="preview_at_maximum_fill")
+    if not qty and risk_limit is not None:
+        return dict(plan, reason="size_below_lot")
+    return dict(plan, status="WATCH", reason="conditional_open", quantity=qty,
+                maximum_fill=float(ceiling), minimum_fill=float(price * (1 - _GAP)),
+                reserved=reserve, planned_stop_loss=loss)
+
+
+def _public_plan(plan):
+    return {k: float(v) if isinstance(v, Decimal) else v for k, v in plan.items()}
+
+
+def _sensitivity_bill(terms, side, gross):
+    if terms.charges:
+        return terms.charges.assess(side, gross, terms.multiple)
+    rate = terms.buy_cost if side == "buy" else terms.sell_cost
+    total = gross * rate
+    fee = gross * _decimal(terms.bps) * terms.multiple / 20_000
+    return ChargeBill((("fee", fee), ("tax", total - fee)), total)
+
+
+def _sensitivity_case(terms, plan, opening, sale):
+    qty = plan.get("quantity", 0)
+    result = {
+        "status": "unresolved" if plan["reason"] == "costs_unknown" else "refused",
+        "reason": plan["reason"], "reserved_quantity": qty, "quantity": 0,
+        "slippage_bps_each_side": 5 * terms.multiple, "charge_multiplier": terms.multiple,
+        "net_pnl": None, "net_pct": None, "covers_costs": None,
+    }
+    if not qty:
+        return result
+    entry = opening * (1 + terms.slip)
+    stop = _decimal(plan["stop"])
+    if opening <= stop or stop < entry * Decimal("0.90"):
+        return dict(result, reason="entry_risk")
+    exit_price = sale * (1 - terms.slip)
+    buy, sell = entry * qty * terms.scale, exit_price * qty * terms.scale
+    purchase = _sensitivity_bill(terms, "buy", buy)
+    disposal = _sensitivity_bill(terms, "sell", sell)
+    outlay, proceeds = buy + purchase.total, sell - disposal.total
+    result.update(quantity=qty, entry=float(entry), exit=float(exit_price),
+                  buy_charges=purchase.report(), sell_charges=disposal.report(), outlay=float(outlay))
+    if proceeds < 0:
+        return dict(result, status="unresolved", reason="charges_exceed_proceeds")
+    net = proceeds - outlay
+    return dict(result, status="illustration", reason="assumed_prices", proceeds=float(proceeds),
+                net_pnl=float(net), net_pct=float(100 * net / outlay), covers_costs=net >= 0)
+
+
+def _cost_sensitivity(market, plan, terms, cash, move):
+    """Reprice a fixed hypothetical move without looking up a future bar or changing the plan."""
+    stress = replace(terms, multiple=2)
+    stressed_plan = plan
+    opening = sale = None
+    # Reuse the original, frozen quote, lot and volume for the stressed reservation.
+    if "volume" in plan:
+        stressed_plan = _size(market, plan, market.as_of, stress, cash / 10, cash / 200)
+    with localcontext() as context:
+        context.prec = 80
+        if plan.get("quantity") or stressed_plan.get("quantity"):
+            opening = _decimal(plan["close"]) * (1 - _GAP)
+            sale = opening * (1 + _decimal(move) / 100)
+        return {
+            "kind": "hypothetical_cost_sensitivity", "gross_move_pct": move,
+            "raw_open": float(opening) if opening is not None else None,
+            "raw_sale": float(sale) if sale is not None else None,
+            "unit_scale": float(terms.scale), "lot_size": plan.get("lot_size"),
+            "normal": _sensitivity_case(terms, plan, opening, sale),
+            "doubled": _sensitivity_case(stress, stressed_plan, opening, sale),
+            "limitations": "Assumed prices only. No forecast, execution check, stop path or trade permission.",
+        }
+
+
+def paper_plan(market: Market, ticker: str, cost_bps: float | None = None,
+               capital: float = 100000.0, *, gross_move_pct: float | None = None) -> dict:
+    """Size a single hypothetical listing subject to a 0.5% stop-risk budget."""
+    if gross_move_pct is not None and (
+            type(gross_move_pct) not in (int, float) or not -100 < gross_move_pct <= 1000):
+        raise ValueError("gross_move_pct must be greater than -100 and at most 1000")
+    terms = _terms(market, cost_bps, capital)
+    row = market.analyze(ticker)
+    result = {
+        "policy": FUNDED_POLICY, "context": market.context(), "ticker": row["ticker"],
+        "status": "NO_TRADE", "quantity": 0, "capital": capital,
+        **terms.report(),
+        "horizon_sessions": HORIZON, "target": None,
+        "entry": "Next open only. Open and slipped price must be within 0.5% of the signal close.",
+        "exit": "First stop touch at the worse of open and stop, otherwise fifth close. Apply slippage.",
+        "limitations": "Illustrative costs. A gap can exceed planned loss. No fill is guaranteed.",
+    }
+    terms.check(market, cost_bps, capital)
+    cash = _decimal(capital)
+    if market.as_of != market.sessions[-1]:
+        plan = {"reason": "cutoff_missing"}
+    elif row["status"] != "WATCH":
+        plan = {"reason": "screen_rejected", "reasons": row["reasons"]}
+    else:
+        plan = _size(market, row, market.as_of, terms, cash / 10, cash / 200)
+    if gross_move_pct is not None:
+        result["cost_sensitivity"] = _cost_sensitivity(market, plan, terms, cash, gross_move_pct)
+    terms.check(market, cost_bps, capital)
+    return {**result, **_public_plan(plan)}
+
+
+def capture_choices(market: Market, limit: int = 3, cost_bps: float | None = None,
+                    capital: float = 100000.0, *, index: int | None = None) -> dict:
+    """Freeze each reference budget, volume and stop. Quantity is an opening preview."""
+    if type(limit) is not int or not 1 <= limit <= 50:
+        raise ValueError("limit must be an integer from 1 to 50")
+    if index is None:
+        if market.as_of != market.sessions[-1]:
+            raise ValueError("Choose a completed signal session")
+        index = len(market.sessions) - 1
+    if type(index) is not int or not 0 <= index < len(market.sessions):
+        raise ValueError("Signal outside market history")
+    terms = _terms(market, cost_bps, capital)
+    day = market.sessions[index]
+    rows = market.candidates(index)
+    watch = [r for r in rows if r["status"] == "WATCH"]
+    # A missing field keeps pre-tax snapshots reproducible with the zero-rate default.
+    taxes = {k: v for k, v in terms.report().items() if k.endswith("_tax_bps") and v}
+    choices = [_public_plan(_size(market, r, day, terms, _decimal(capital) / 10))
+               for r in watch[:limit]]
+    terms.check(market, cost_bps, capital)
+    return {
+        "policy": POLICY, "signal_date": day.isoformat(), "exchange": market.exchange,
+        "capital": capital, "cost_bps": terms.bps, "limit": limit, **taxes,
+        **({"charges": terms.charges.profile()} if terms.charges else {}),
+        "unit_scale": float(terms.scale), "eligible": len(watch), "excluded": len(rows) - len(watch),
+        "choices": choices,
+    }
+
+
+@dataclass
+class _Fill:
+    ticker: str
+    status: str
+    reason: str
+    day: date
+    quantity: int = 0
+    entry: Decimal | None = None
+    exit: Decimal | None = None
+    outlay: Decimal = Decimal(0)
+    profit: Decimal | None = None
+    turnover: Decimal = Decimal(0)
+    label_available_at: datetime | None = None
+    buy_charges: ChargeBill | None = None
+    sell_charges: ChargeBill | None = None
+    proxy_quantity: int | None = None
+    entry_blocker: str | None = None
+    notice_reviewed_on: date | None = None
+
+    @property
+    def net(self):
+        return float(self.profit / self.outlay) if self.profit is not None else None
+
+    def report(self):
+        return {"ticker": self.ticker, "status": self.status, "reason": self.reason,
+                "date": self.day.isoformat(), "quantity": self.quantity,
+                "opening_proxy": {"eligible": None if self.proxy_quantity is None else self.proxy_quantity > 0,
+                                  "quantity": self.proxy_quantity, "receipt_verified": False},
+                "entry_blocker": self.entry_blocker,
+                "entry": float(self.entry) if self.entry is not None else None,
+                "exit": float(self.exit) if self.exit is not None else None,
+                "net_pct": _pct(self.net),
+                **({"buy_charges": self.buy_charges.report()} if self.buy_charges else {}),
+                **({"sell_charges": self.sell_charges.report()} if self.sell_charges else {}),
+                "label_available_at": self.label_available_at.isoformat() if self.label_available_at else None}
+
+
+def _mature_sessions(market):
+    """A custom as-of timestamp can precede the final session's declared decision."""
+    evidence = getattr(market, "evidence", None)
+    if evidence is not None and evidence.cutoff < evidence.standard_decision:
+        return market.sessions[:-1]
+    return market.sessions
+
+
+def _limited(market, ticker, day, reference, fill):
+    bounds = getattr(market, "price_limits", {}).get(ticker, {}).get(day)
+    if bounds is None:
+        return False
+    low, high = map(_decimal, bounds)
+    return not low < reference < high or not low < fill < high
+
+
+def _fill(market, plan, signal, period, terms, *, vintage=None, notice_dates=None):
+    """Read only the exposure prefix for actions, never resize from observed fill volume."""
+    key = plan["ticker"]
+    independent = "budget" in plan
+    qty = 0 if independent else plan["quantity"]
+    if not qty and not independent:
+        state = "unresolved" if plan["reason"] == "costs_unknown" else "skipped"
+        return _Fill(key, state, plan["reason"], signal)
+    if vintage is None:
+        market = _outcome_view(market, period[-1])
+    data = market if vintage is None else vintage
+    identity = vintage if vintage is not None else getattr(market, "evidence", None)
+    if identity is not None and identity.issuers.get(key) != plan["issuer"]:
+        return _Fill(key, "unresolved", "issuer_changed", signal)
+    bars = (market.series.get(key, {}) if vintage is None else
+            {b.date: b for b in vintage.raw_bars if b.key == key})
+    result = _Fill(key, "unresolved", "missing_session", signal, qty)
+    prior_capacity = plan["volume"] // 100
+    price, stop = _decimal(plan["close"]), _decimal(plan["stop"])
+    paid = Decimal(0)
+    receipts = []
+    previous = signal
+    for i, day in enumerate(period):
+        result.day = day
+        if day not in bars:
+            result.reason = "missing_session"
+            return result
+        bar = bars[day]
+        opening = _decimal(bar.open)
+        if identity is not None:
+            receipts.append(identity.received[key][day])
+        if hasattr(market, "actions_between"):
+            try:
+                options = {"as_of": period[-1]} if vintage is not None else {}
+                actions = market.actions_between(key, previous, day, **options)
+            except ValueError:
+                result.reason = "actions_unknown"
+                return result
+            if identity is not None:
+                receipts.append(identity._inventory[day])
+            if actions:
+                action = actions[0]
+                if (len(actions) != 1 or (not i and not independent) or action["ex_date"] != day
+                        or not action.get("known_before_open")):
+                    result.reason = "action_timing"
+                    return result
+                if action["kind"] == "split":
+                    n = _decimal(action["numerator"] if "numerator" in action else action["factor"])
+                    d = _decimal(action.get("denominator", 1))
+                    shares = qty * n / d
+                    if n <= 0 or shares != int(shares) or int(shares) % plan["lot_size"]:
+                        result.reason = "unsupported_split"
+                        return result
+                    qty = int(shares)
+                    stop = stop * d / n
+                    if not i:
+                        price = price * d / n
+                        prior_capacity = int(plan["volume"] * n // (100 * d))
+                elif action["kind"] == "dividend":
+                    payment = action.get("pay_date")
+                    amount = _decimal(action["amount"])
+                    deadline = period[-1] if vintage is not None else market.as_of
+                    if not 0 < amount < stop:
+                        result.reason = "invalid_dividend"
+                        return result
+                    if i and (not action.get("settled") or not payment or not day <= payment <= deadline):
+                        result.reason = "dividend_unresolved"
+                        return result
+                    if i and identity is not None:
+                        receipts.append(action["settled_at"])
+                    # An ex-date buyer receives no distribution. Translate the opening reference.
+                    price -= amount
+                    paid += qty * amount * terms.scale
+                    stop -= amount
+                else:
+                    result.reason = "unsupported_action"
+                    return result
+        previous = day
+        if i == 0:
+            if abs(opening - price) > price * _GAP:
+                return _Fill(key, "unfilled", "open_gap", day, proxy_quantity=0)
+            entry = opening * (1 + terms.slip)
+            if abs(entry - price) > price * _GAP:
+                return _Fill(key, "unfilled", "slipped_gap", day, proxy_quantity=0)
+            if opening <= stop or stop < entry * Decimal("0.90"):
+                return _Fill(key, "unfilled", "entry_risk", day, proxy_quantity=0)
+            if independent:
+                lot = plan["lot_size"]
+                budget = _decimal(plan["budget"])
+                if terms.charges:
+                    qty, _, _ = _charged_lots(terms, entry, budget, prior_capacity, lot)
+                else:
+                    debit = entry * (1 + terms.buy_cost) * terms.scale
+                    affordable = int(budget / debit)
+                    qty = min(affordable, prior_capacity, 2**31 - 1) // lot * lot
+                if not qty:
+                    return _Fill(key, "unfilled", "size_below_lot", day, proxy_quantity=0)
+                result.quantity = qty
+            # Freeze this diagnostic before consulting the session's range, volume or limits.
+            result.proxy_quantity = qty
+        capacity = bar.volume // 100
+        locked = bar.high == bar.low or bar.volume == 0
+        if i == 0:
+            if locked or _limited(data, key, day, opening, entry):
+                result.reason = "entry_locked_or_limited"
+                result.entry_blocker = "locked" if locked else "price_limit"
+                return result
+            if qty > capacity:
+                return _Fill(key, "unfilled", "entry_capacity", day, proxy_quantity=qty,
+                             entry_blocker="capacity")
+            result.entry = entry
+            result.turnover = entry * qty * terms.scale
+            result.outlay = result.turnover * (1 + terms.buy_cost)
+            if terms.charges:
+                result.buy_charges = terms.charges.assess("buy", result.turnover, terms.multiple)
+                result.outlay += result.buy_charges.total
+            capacity -= qty
+        if result.notice_reviewed_on is not None:
+            # The prior close scheduled a sale. A later low cannot change its price.
+            raw, exit_reason = opening, "issuer_notice_exit"
+        elif _decimal(bar.low) <= stop:
+            raw, exit_reason = min(opening, stop), "stop"
+        elif i == HORIZON - 1:
+            raw, exit_reason = _decimal(bar.close), "time"
+        else:
+            if notice_dates and day in notice_dates:
+                result.notice_reviewed_on = day
+            continue
+        exit_price = raw * (1 - terms.slip)
+        if locked or capacity < qty or _limited(data, key, day, raw, exit_price):
+            result.reason = "exit_capacity_or_limit"
+            return result
+        gross = qty * exit_price * terms.scale
+        result.exit = exit_price
+        result.turnover += gross
+        proceeds = gross * (1 - terms.sell_cost)
+        if terms.charges:
+            result.sell_charges = terms.charges.assess("sell", gross, terms.multiple)
+            proceeds -= result.sell_charges.total
+            if proceeds < 0:
+                result.reason = "charges_exceed_proceeds"
+                return result
+        result.profit = proceeds + paid - result.outlay
+        result.status = "completed"
+        result.reason = exit_reason
+        if identity is not None:
+            # Even a first-day exit belongs to a five-session study. Keep the
+            # outcome date distinct from the time the evidence was available.
+            receipts.append(identity._source.calendar[period[-1]].decision)
+            result.label_available_at = max(receipts)
+        return result
+    raise AssertionError("A full window must end in a classified outcome")
+
+
+def evaluate_choices(market: Market, capture: dict) -> dict:
+    """Join a previously frozen population after five completed exchange sessions."""
+    try:
+        day = date.fromisoformat(capture["signal_date"])
+        index = market.sessions.index(day)
+        terms = _terms(market, capture["cost_bps"], capture["capital"])
+        expected = capture_choices(market, capture["limit"], capture["cost_bps"],
+                                   capture["capital"], index=index)
+    except (KeyError, TypeError, ValueError):
+        raise ValueError("Invalid capture or signal session") from None
+    if expected != capture:
+        raise ValueError("Original selections or assumptions changed")
+    period = _mature_sessions(market)[index + 1:index + HORIZON + 1]
+    if len(period) < HORIZON:
+        terms.check(market, capture["cost_bps"], capture["capital"])
+        return {"status": "pending", "sessions_needed": HORIZON - len(period), "outcomes": []}
+    fills = [_fill(market, plan, day, period, terms) for plan in expected["choices"]]
+    terms.check(market, capture["cost_bps"], capture["capital"])
+    summary = _Stats()
+    summary.add(fills, capture["limit"])
+    return {"status": "evaluated", "first_session": period[0].isoformat(),
+            "last_session": period[-1].isoformat(), "outcomes": [f.report() for f in fills],
+            "summary": summary.report()}
+
+
+@dataclass
+class _Stats:
+    windows: list[float | None] = field(default_factory=list)
+    hit_rates: list[float | None] = field(default_factory=list)
+    states: Counter = field(default_factory=Counter)
+    reasons: Counter = field(default_factory=Counter)
+    openings: Counter = field(default_factory=Counter)
+    wins: int = 0
+    abstentions: int = 0
+    positive: float = 0
+    negative: float = 0
+
+    def add(self, fills, slots, *, cash=None):
+        self.abstentions += not fills
+        before, wins = self.states["completed"], self.wins
+        amount = 0.0
+        unknown = False
+        for fill in fills:
+            self.states[fill.status] += 1
+            self.reasons[fill.reason] += 1
+            if fill.proxy_quantity is None:
+                self.openings["not_assessed"] += 1
+            elif not fill.proxy_quantity:
+                self.openings["rejected"] += 1
+            else:
+                self.openings[fill.entry_blocker or "entered"] += 1
+            unknown |= fill.status == "unresolved"
+            net = fill.net
+            if net is not None:
+                self.wins += net > 0
+                self.positive += max(0, net)
+                self.negative += max(0, -net)
+                amount += net / slots if cash is None else float(fill.profit / cash)
+        self.windows.append(None if unknown else amount)
+        count = self.states["completed"] - before
+        self.hit_rates.append((self.wins - wins) / count if count and not unknown else None)
+
+    def opening_report(self):
+        blockers = {k: self.openings[k] for k in ("capacity", "locked", "price_limit")}
+        blocked = sum(blockers.values())
+        entered = self.openings["entered"]
+        passed = entered + blocked
+        return {
+            "receipt_verified": False, "passed": passed, "rejected": self.openings["rejected"],
+            "not_assessed": self.openings["not_assessed"], "entered": entered,
+            "blocked": blocked, "blockers": blockers,
+            "blocked_pct_of_passed": _pct(blocked / passed) if passed else None,
+        }
+
+    def report(self):
+        n = self.states["completed"]
+        selected = self.states.total()
+        count = len(self.windows)
+        rate = self.wins / n if n else None
+        return {
+            "selected": selected, "completed": n, "wins": self.wins,
+            "unfilled": self.states["unfilled"], "skipped": self.states["skipped"],
+            "unresolved": self.states["unresolved"], "outcomes": dict(self.reasons),
+            "opening_proxy": self.opening_report(),
+            "completion_pct": _pct(n / selected) if selected else None,
+            "abstentions": self.abstentions,
+            "selection_frequency_pct": _pct(1 - self.abstentions / count) if count else None,
+            "hit_rate_pct": _pct(rate), "wilson_95_pct": _wilson(self.wins, n),
+            "hypothesis_pct": 80,
+            "observed_minus_hypothesis_pp": _pct(rate - .8) if n else None,
+            "observed_minus_50_pp": _pct(rate - .5) if n else None,
+            "mean_trade_net_pct": _pct((self.positive - self.negative) / n) if n else None,
+            "profit_factor": round(self.positive / self.negative, 6) if self.negative else None,
+            **_path(self.windows),
+        }
+
+
+def _prior_returns(series, days):
+    if len(days) < 61 or any(d not in series for d in days):
+        return None
+    return [series[b].close / series[a].close - 1 for a, b in pairwise(days)]
+
+
+def _correlation_gate(returns, held):
+    for prior in held:
+        if prior is None or returns is None:
+            return "correlation_unknown"
+        try:
+            if correlation(returns, prior) > .8:
+                return "correlation_limit"
+        except StatisticsError:
+            return "correlation_unknown"
+    return None
+
+
+class _Portfolio:
+    """Reserve simultaneously at the signal. Release once at the end of the window."""
+    def __init__(self, capital):
+        self.initial = self.cash = self.peak = _decimal(capital)
+        self.stats = _Stats()
+        self.block = None
+        self.first_halt = None
+        self.exposure = []
+        self.turnover = Decimal(0)
+        self.gains = self.losses = Decimal(0)
+
+    def step(self, market, index, period, rows, terms, signals, vintage, *, notices=None):
+        """Return fills in offer order. Optional notices map listing and issuer to review closes."""
+        day = market.sessions[index]
+        days = market.sessions[max(0, index - 126):index + 1]
+        base = min(self.cash, self.initial)
+        gross = base / 5
+        # Simultaneous reservations share the remaining room above the
+        # drawdown floor. A later adverse gap can still cross it.
+        risk = min(base / 100, self.cash - self.peak * Decimal("0.9"))
+        sectors = Counter()
+        issuers, held, plans, offers = set(), [], [], []
+        for rank, row in enumerate(rows):
+            ticker = row["ticker"]
+            issuer = row.get("issuer") or ticker
+            sector = row.get("sector")
+            returns = _prior_returns(signals.get(ticker, {}), days)
+            reason = self.block
+            if not reason:
+                if issuer in issuers:
+                    reason = "duplicate_issuer"
+                elif risk <= 0 or gross <= 0:
+                    reason = "budget_limit"
+                elif sector and sectors[sector] >= base / 10:
+                    reason = "sector_limit"
+                else:
+                    reason = _correlation_gate(returns, held)
+            if reason:
+                offers.append(_Fill(ticker, "skipped", reason, day))
+                continue
+            budget = min(gross, base / 10 - sectors[sector]) if sector else min(gross, base / 10)
+            plan = _size(market, row, day, terms, budget, min(risk, base / 200))
+            dates = notices.get((ticker, issuer)) if notices else None
+            if plan["quantity"] and dates and day in dates:
+                offers.append(_Fill(ticker, "skipped", "issuer_notice", day))
+                continue
+            offers.append(None)
+            plans.append((rank, plan, dates))
+            if plan["quantity"]:
+                reserve = plan["reserved"]
+                gross -= reserve
+                risk -= plan["planned_stop_loss"]
+                sectors[sector] += reserve
+                held.append(returns)
+                issuers.add(issuer)
+
+        # Keep the original accounting order, skipped offers first, while retaining each rank.
+        fills = [f for f in offers if f is not None]
+        for rank, plan, dates in plans:
+            fill = _fill(market, plan, day, period, terms, vintage=vintage, notice_dates=dates)
+            offers[rank] = fill
+            fills.append(fill)
+        self.stats.add(fills, 1, cash=self.cash)
+        if self.block == "unknown_exposure" or self.stats.windows[-1] is None:
+            if self.first_halt is None:
+                self.first_halt = {
+                    "signal": day.isoformat(), "assessed_on": period[-1].isoformat(),
+                    "unresolved": [{"ticker": f.ticker, "date": f.day.isoformat(), "reason": f.reason}
+                                   for f in fills if f.status == "unresolved"],
+                }
+            self.block = "unknown_exposure"
+            self.stats.windows[-1] = None
+            return offers
+        self.exposure.append(float(sum(f.outlay for f in fills) / self.cash))
+        self.turnover += sum(f.turnover for f in fills)
+        for fill in fills:
+            if fill.profit is not None:
+                self.cash += fill.profit
+                self.gains += max(0, fill.profit)
+                self.losses += max(0, -fill.profit)
+        self.peak = max(self.peak, self.cash)
+        if not self.block and self.cash <= self.peak * Decimal("0.9"):
+            self.block = "drawdown_limit"
+            self.first_halt = {"signal": day.isoformat(), "assessed_on": period[-1].isoformat(),
+                               "unresolved": []}
+        return offers
+
+    def report(self):
+        known = self.block != "unknown_exposure" and bool(self.exposure)
+        return {
+            **self.stats.report(), "policy": FUNDED_POLICY, "initial_capital": float(self.initial),
+            "ending_cash": float(self.cash) if known else None,
+            "max_entry_exposure_pct": _pct(max(self.exposure)) if known else None,
+            "mean_entry_exposure_pct": _pct(fmean(self.exposure)) if known else None,
+            "gross_turnover_pct": _pct(float(self.turnover / self.initial)) if known else None,
+            "cash_profit_factor": float(self.gains / self.losses) if known and self.losses else None,
+            "halt": self.block, "first_halt": self.first_halt,
+        }
+
+
+def _control_sets(watch, day):
+    def seed(row):
+        tag = f"fixed-v1/{day.isoformat()}/{row['ticker']}"
+        return sha256(tag.encode()).digest()
+
+    trend = sorted(watch, key=lambda r: (-r["close"] / r["features"]["sma_200"], r["ticker"]))
+    random = sorted(watch, key=seed)
+    return {"top_1": watch[:1], "top_3": watch[:3],
+            "trend_1": trend[:1], "trend_3": trend[:3],
+            "random_1": random[:1], "random_3": random[:3], "eligible_pool": watch}
+
+
+_SLOTS = {"top_1": 1, "top_3": 3, "trend_1": 1, "trend_3": 3,
+          "random_1": 1, "random_3": 3, "eligible_pool": None}
+
+
+class _Scenario:
+    def __init__(self, terms, capital):
+        self.terms = terms
+        self.portfolio = _Portfolio(capital)
+        self.books = {name: _Stats() for name in _SLOTS}
+        self.cash = []
+        self.index = []
+
+    def step(self, market, index, period, selections, signals, vintage):
+        terms = self.terms
+        day = market.sessions[index]
+        budget = self.portfolio.initial / 10
+        plans = [_size(market, row, day, terms, budget) for row in selections["eligible_pool"]]
+        self.portfolio.step(market, index, period, selections["top_3"], terms, signals, vintage)
+        fills = {p["ticker"]: _fill(market, p, day, period, terms) for p in plans}
+        for name, selected in selections.items():
+            slots = _SLOTS[name] or max(1, len(selected))
+            self.books[name].add([fills[r["ticker"]] for r in selected], slots)
+        self.cash.append(0.)
+        if market.benchmark:
+            self.index.append(terms.benchmark_return(market, period))
+
+    def report(self, benchmark):
+        comparisons = {}
+        eligible = self.books["eligible_pool"].states.total()
+        for k in (1, 3):
+            top = self.books[f"top_{k}"]
+            picks = top.windows
+            controls = {name: self.books[name].windows
+                        for name in ("eligible_pool", f"trend_{k}", f"random_{k}")}
+            controls["cash"] = self.cash
+            if benchmark:
+                controls["benchmark"] = self.index
+            comparisons[f"top_{k}"] = {
+                name: {**_matched(picks, other), "paired": paired_uncertainty(picks, other)}
+                for name, other in controls.items()
+            }
+            for name in controls:
+                if name in self.books:
+                    lift = _matched(top.hit_rates, self.books[name].hit_rates)
+                    comparisons[f"top_{k}"][name].update(
+                        hit_rate_lift_pp=lift["mean_excess_pp"],
+                        matched_hit_rate_dates=lift["matched_windows"])
+        return {
+            **self.terms.report(),
+            **{name: {**book.report(), "unselected": eligible - book.states.total()}
+               for name, book in self.books.items()},
+            "cash": _path(self.cash), "benchmark": _path(self.index) if benchmark else None,
+            "comparisons": comparisons, "shared_cash": self.portfolio.report(),
+        }
+
+
+def compare_strategies(market: Market, cost_bps: float | None = None,
+                       capital: float = 100000.0) -> dict:
+    """Compare the same frozen full cross sections under two independent cost scenarios."""
+    terms = _terms(market, cost_bps, capital)
+    normal, doubled = _Scenario(terms, capital), _Scenario(replace(terms, multiple=2), capital)
+    lookback = getattr(market, "lookback", LOOKBACK)
+    days = _mature_sessions(market)
+    signals = range(lookback - 1, len(days) - HORIZON, HORIZON)
+    if len(signals) > 10_000:
+        raise ValueError("Choose at most 10000 five-session windows")
+    eligible = excluded = 0
+    gaps = []
+    for i in signals:
+        rows = market.candidates(i)
+        watch = [r for r in rows if r["status"] == "WATCH"]
+        if gap := decision_gap(market, i, rows, min(3, len(watch))):
+            gaps.append(gap)
+        eligible += len(watch)
+        excluded += len(rows) - len(watch)
+        selections = _control_sets(watch, days[i])
+        period = days[i + 1:i + HORIZON + 1]
+        history = market.signal_series(i) if hasattr(market, "signal_series") else market.series
+        vintage = market.at(i + HORIZON) if hasattr(market, "at") else None
+        for scenario in (normal, doubled):
+            scenario.step(market, i, period, selections, history, vintage)
+    warnings = [
+        "Equal-slot comparisons measure independent hypothetical fills. Only shared_cash tracks funding.",
+        "Exposure and drawdown use entry and window-end observations. Larger losses can occur in between.",
+        "Wilson intervals assume independent outcomes. Paired block intervals require 80 complete dates.",
+        "Costs are assumptions. No actual bills, intraday queue, partial fills or personal taxes.",
+    ]
+    if not hasattr(market, "actions_between"):
+        warnings.append("CSV assumes raw quotes, no actions and one issuer per ticker. Sector data missing.")
+    if normal.terms.bps is None:
+        warnings.append("No cost schedule. Supply an explicit round-trip fee assumption to evaluate fills.")
+    if any(None in scenario.books["eligible_pool"].windows or None in scenario.index
+           or scenario.portfolio.block == "unknown_exposure" for scenario in (normal, doubled)):
+        warnings.append("Missing outcomes can bias completed-fill and matched-date metrics. "
+                        "Affected path totals and drawdowns are withheld.")
+    if not signals:
+        warnings.append(f"Need {lookback + HORIZON} sessions for a complete window.")
+    if gaps:
+        warnings.append("Some signals had incomplete data. Comparisons can include cash on those dates.")
+    context = market.context()
+    terms.check(market, cost_bps, capital)
+    return {
+        "policy": POLICY, "context": context, "kind": "historical_simulation",
+        "verified_accuracy": False, "hypothesis_pct": 80, "horizon_sessions": HORIZON,
+        "windows": len(signals), "eligible": eligible, "excluded": excluded,
+        "decision_coverage": decision_coverage(len(signals), gaps),
+        "first_signal": days[signals[0]].isoformat() if signals else None,
+        "last_window_end": days[signals[-1] + HORIZON].isoformat() if signals else None,
+        "unused_sessions_after_warmup": max(0, len(days) - lookback - len(signals) * HORIZON),
+        "normal": normal.report(market.benchmark), "doubled": doubled.report(market.benchmark),
+        "warnings": warnings,
+    }

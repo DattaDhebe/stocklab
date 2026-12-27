@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import json
 from bisect import bisect_left, bisect_right
 from collections import Counter
 from datetime import date
+from hashlib import sha256
 from itertools import pairwise
 from math import isfinite, log, sqrt
 from statistics import fmean, pstdev
@@ -14,6 +16,34 @@ from .demo import is_demo
 
 LOOKBACK = 200
 POLICY = "trend-momentum-relative-volume-v1"
+FULL_POLICY = "full-pool-risk-trend-v1"
+
+
+def _daily_rules(window: list[Bar], f: dict) -> None:
+    closes = [b.close for b in window]
+    last = closes[-1]
+    mean = fmean(closes[-20:])
+    sd = pstdev(closes[-20:])
+    strength = last / f["sma_50"] + f["sma_50"] / f["sma_200"] - 2
+    prior_high = max(b.high for b in window[-21:-1])
+    f.update(sma_20=mean, prior_high_20=prior_high, close_stddev_20=sd,
+             trend_strength=round(strength, 8),
+             risk_adjusted_trend=round(strength * mean / sd, 8) if sd else None)
+    for n in (7, 14, 20):
+        moves = [b - a for a, b in pairwise(closes[-n - 1:])]
+        total = fmean(map(abs, moves))
+        f[f"rsi_{n}"] = 100 * fmean(max(m, 0) for m in moves) / total if total else None
+    trend = last > f["sma_50"] > f["sma_200"]
+    positive = last > max(closes[-127], closes[-253])
+    volume = (f["relative_volume"] or 0) >= 1
+    f["daily_rules"] = {
+        "trend": {"entry": trend, "exit": last < f["sma_50"] or f["sma_50"] < f["sma_200"]},
+        "swing_breakout": {"entry": trend and volume and last > prior_high, "exit": last < mean},
+        "positional_momentum": {"entry": positive and last > f["sma_200"],
+                                "exit": not positive or last < f["sma_200"]},
+        "mean_reversion": {"entry": f["sma_200"] < last < mean - 2 * sd,
+                           "exit": last >= mean or last < f["sma_200"]},
+    }
 
 
 def _features(bars: list[Bar], index: list[Bar] | None) -> dict:
@@ -32,7 +62,7 @@ def _features(bars: list[Bar], index: list[Bar] | None) -> dict:
         relative = (1 + momentum) / (index[-1].close / index[0].close) - 1
     return {
         "sma_50": fmean(prices[-50:]),
-        "sma_200": fmean(prices),
+        "sma_200": fmean(prices[-200:]),
         "momentum_63_pct": momentum * 100,
         "log_volatility_20_pct": vol * 100,
         "drawdown_from_63_high_pct": (last / max(prices[-63:]) - 1) * 100,
@@ -44,24 +74,40 @@ def _features(bars: list[Bar], index: list[Bar] | None) -> dict:
     }
 
 
-def _rank(watch: list[dict]) -> None:
+def _rank(watch: list[dict], selector: str = "legacy") -> None:
     """Equal-weight midranks within the eligible cross section, including ties."""
-    for field, direction in (("momentum_63_pct", 1), ("log_volatility_20_pct", -1),
-                             ("relative_volume", 1)):
+    fields = (("trend_strength", 1), ("risk_adjusted_trend", 1), ("relative_volume", 1)) \
+        if selector == "full" else (("momentum_63_pct", 1), ("log_volatility_20_pct", -1),
+                                    ("relative_volume", 1))
+    rank_sums = [0] * len(watch)
+    for field, direction in fields:
         values = sorted(direction * r["features"][field] for r in watch)
-        for row in watch:
+        for i, row in enumerate(watch):
             x = direction * row["features"][field]
-            midrank = (bisect_left(values, x) + bisect_right(values, x)) / 2
-            row["components"][field] = round(100 * midrank / len(values), 4)
-    for row in watch:
-        row["score"] = round(fmean(row["components"].values()), 4)
+            twice_rank = bisect_left(values, x) + bisect_right(values, x) - 1
+            if selector == "full":
+                rank_sums[i] += twice_rank
+                row["components"][field] = (50 * twice_rank / (len(values) - 1)
+                                            if len(values) > 1 else 100.0)
+            else:
+                row["components"][field] = round(50 * (twice_rank + 1) / len(values), 4)
+    for total, row in zip(rank_sums, watch, strict=True):
+        if selector == "full":
+            row["score"] = 50 * total / (len(fields) * (len(watch) - 1)) if len(watch) > 1 else 100.0
+        else:
+            row["score"] = round(fmean(row["components"].values()), 4)
 
 
 class Market:
     """Use only one exchange's observed dates. Never pad absent sessions."""
 
+    _features = staticmethod(_features)
+
     def __init__(self, bars: list[Bar], as_of: date, benchmark: str | None = None,
-                 exchange: str | None = None, min_turnover: float = 0):
+                 exchange: str | None = None, min_turnover: float = 0, *, selector: str = "legacy"):
+        if selector not in ("legacy", "full"):
+            raise ValueError("Unknown selector")
+        self.selector = selector
         if not isfinite(min_turnover) or min_turnover < 0:
             raise ValueError("min-turnover must be finite and non-negative")
         self.min_turnover = min_turnover
@@ -103,8 +149,6 @@ class Market:
             self.warnings.insert(0, "Synthetic demo detected. These prices cannot establish investment performance.")
         if self.sessions[-1] != as_of:
             self.warnings.append("No bar on the requested cutoff. Current watchlist withheld.")
-        if len(self.sessions) < LOOKBACK:
-            self.warnings.append(f"Require {LOOKBACK} sessions to rank stocks.")
         if not self.benchmark:
             self.warnings.append("No benchmark provided. Relative strength and benchmark tests unavailable.")
         elif self.benchmark not in self.series:
@@ -112,21 +156,47 @@ class Market:
         elif any(d not in self.series[self.benchmark] for d in self.sessions):
             self.warnings.append("Benchmark coverage incomplete. Check session alignment.")
 
+    @property
+    def lookback(self) -> int:
+        return 253 if self.selector == "full" else LOOKBACK
+
+    @property
+    def policy(self) -> str:
+        return FULL_POLICY if self.selector == "full" else POLICY
+
+    def input_digest(self, cutoff: date) -> str:
+        digest = sha256()
+        for key, history in sorted(self.series.items()):
+            for day in sorted(d for d in history if d <= cutoff):
+                b = history[day]
+                row = [key, day.isoformat(), float(b.open), float(b.high), float(b.low),
+                       float(b.close), b.volume]
+                digest.update(json.dumps(row, allow_nan=False, separators=(",", ":")).encode() + b"\n")
+        return digest.hexdigest()
+
     def context(self) -> dict:
+        warnings = self.warnings.copy()
+        if len(self.sessions) < self.lookback:
+            warnings.append(f"Require {self.lookback} sessions to rank stocks.")
+        if not hasattr(self, "_input_id"):
+            self._input_id = self.input_digest(self.as_of)
         return {
-            "policy": POLICY, "exchange": self.exchange,
+            "policy": self.policy, "exchange": self.exchange,
+            "schema_version": 1, "input_id": self._input_id, "lookback": self.lookback,
+            "probability_available": False,
+            "target_scope": "Illustrative two-risk target. Five-session economic plans have no target.",
             "as_of": self.as_of.isoformat(), "last_session": self.sessions[-1].isoformat(),
             "observed_sessions": len(self.sessions), "listings_seen": len(self.first),
             "benchmark": self.benchmark, "min_turnover": self.min_turnover,
             "data_kind": "synthetic_or_mixed" if self.synthetic else "user_supplied_unverified",
-            "warnings": self.warnings,
+            "warnings": warnings,
         }
 
     def candidates(self, index: int) -> list[dict]:
         """Rebuild the complete cross section at one historical close."""
         if not 0 <= index < len(self.sessions):
             raise ValueError("Session outside the available range")
-        days = self.sessions[max(0, index - LOOKBACK + 1):index + 1]
+        days = self.sessions[max(0, index - self.lookback + 1):index + 1]
         day = days[-1]
         bench = self.series.get(self.benchmark, {})
         aligned = None
@@ -147,34 +217,40 @@ class Market:
             rows.append(row)
             if bar is None:
                 reasons.append("missing_session")
-            if len(days) < LOOKBACK or first > days[0]:
+            if len(days) < self.lookback or first > days[0]:
                 reasons.append("short_history")
             elif any(d not in history for d in days):
                 reasons.append("history_gap")
             if reasons:
                 continue
             window = [history[d] for d in days]
-            f = row["features"] = _features(window, aligned)
+            f = row["features"] = self._features(window, aligned)
+            full = self.selector == "full"
+            if full:
+                _daily_rules(window, f)
+                if (f["relative_volume"] or 0) < 1:
+                    reasons.append("below_average_volume")
             if self.benchmark and not aligned:
                 reasons.append("benchmark_gap")
             if not bar.close > f["sma_50"] > f["sma_200"]:
                 reasons.append("trend_filter")
-            if f["momentum_63_pct"] <= 0:
+            if not full and f["momentum_63_pct"] <= 0:
                 reasons.append("nonpositive_momentum")
-            if f["volatility_adjusted_momentum"] is None:
+            if f["risk_adjusted_trend" if full else "volatility_adjusted_momentum"] is None:
                 reasons.append("unmeasurable_volatility")
-            if any(b.volume == 0 for b in window[-21:]):
+            if any(b.volume == 0 for b in (window if full else window[-21:])):
                 reasons.append("inactive_session")
             if f["mean_traded_value_20_proxy"] < self.min_turnover:
                 reasons.append("below_turnover_floor")
-            risk = 2 * f["atr_14"]
+            risk = (3 if full else 2) * f["atr_14"]
             if not 0 < risk <= 0.10 * bar.close:
                 reasons.append("invalid_or_wide_stop")
             if not reasons:
                 row.update(status="WATCH", stop=bar.close - risk, target=bar.close + 2 * risk)
-                reasons.extend(["close_above_sma50_above_sma200", "positive_63_session_momentum",
+                reasons.extend(["close_above_sma50_above_sma200",
+                                "volume_at_least_mean" if full else "positive_63_session_momentum",
                                 "active_volume", "stop_within_10pct"])
-        _rank([r for r in rows if r["status"] == "WATCH"])
+        _rank([r for r in rows if r["status"] == "WATCH"], self.selector)
         return sorted(rows, key=lambda r: (r["score"] is None, -(r["score"] or 0), r["ticker"]))
 
     def _current(self) -> list[dict]:
@@ -187,7 +263,10 @@ class Market:
 
     def overview(self) -> dict:
         rows = self._current()
-        covered = [r for r in rows if r["features"]]
+        population = {}
+        for row in sorted(rows, key=lambda r: r["ticker"]):
+            population.setdefault(row.get("issuer") or row["ticker"], row)
+        covered = [r for r in population.values() if r["features"]]
         def breadth(period):
             n = len(covered)
             above = sum(r["close"] > r["features"][f"sma_{period}"] for r in covered)
@@ -195,14 +274,94 @@ class Market:
                     "pct": round(100 * above / n, 2) if n else None}
         return {
             "context": self.context(),
+            "regime": self._regime(covered, len(population)),
             "breadth_at_last_session": {"sma50": breadth(50), "sma200": breadth(200)},
-            "missing_or_short": len(rows) - len(covered),
+            "missing_or_short": len(population) - len(covered),
+            "breadth_population": len(population),
             "watch": sum(r["status"] == "WATCH" for r in rows),
             "benchmark_sessions_matched": (
                 sum(d in self.series.get(self.benchmark, {}) for d in self.sessions)
                 if self.benchmark else None
             ),
         }
+
+    def _regime(self, known: list[dict], count: int) -> dict:
+        unknown = count - len(known)
+        above = sum(r["close"] > r["features"]["sma_200"] for r in known)
+        bounds = [round(100 * x / count, 4) for x in (above, above + unknown)] if count else None
+        result = {"version": 1, "population": count, "unknown": unknown,
+                  "sma200_bounds_pct": bounds, "diagnostic": "unavailable",
+                  "reference_multiplier": None, "applied": False,
+                  "scope": "Supplied listings only. Missing issuer links count separately."}
+        index = self.series.get(self.benchmark, {})
+        days = self.sessions[-253:]
+        if (len(days) != 253 or days[-1] != self.as_of or not count or unknown
+                or any(d not in index for d in days)):
+            return result
+        closes = [index[d].close for d in days]
+        vol = pstdev(log(b / a) for a, b in pairwise(closes[-21:]))
+        sma = fmean(closes[-200:])
+        if closes[-1] <= sma or vol > 0.02:
+            diagnostic, multiplier = "cash", 0.0
+        elif above / count < 0.5 or vol > 0.015:
+            diagnostic, multiplier = "reduced", 0.5
+        else:
+            diagnostic, multiplier = "unchanged", 1.0
+        return {**result, "diagnostic": diagnostic, "reference_multiplier": multiplier,
+                "benchmark_sma_200": sma, "benchmark_daily_volatility_20_pct": 100 * vol}
+
+    def _history(self, ticker: str) -> dict:
+        """Count the usable tail on the supplied calendar, capped at this selector's warmup."""
+        series = self.series.get(ticker, {})
+        evidence = getattr(self, "evidence", None)
+        usable = 0
+        reason, last_break = None, None
+        for day in reversed(self.sessions[-self.lookback:]):
+            if day < self.first[ticker]:
+                reason = "before_listing"
+            elif day not in series:
+                reason = "missing_price"
+            elif self.selector == "full" and not series[day].volume:
+                reason = "inactive_session"
+            elif evidence is not None:
+                session = evidence._source.calendar[day]
+                at = evidence.cutoff if day == evidence.sessions[-1] else session.decision
+                if not session.valid_at(at):
+                    reason = "calendar_unavailable"
+                elif day not in evidence._inventory:
+                    reason = "actions_unknown"
+                elif (ticker, day) in evidence._unresolved_actions:
+                    reason = "action_unresolved"
+            if reason:
+                last_break = day.isoformat()
+                break
+            usable += 1
+        if not reason and usable < self.lookback:
+            reason = "beginning_of_data"
+        return {"usable_tail": usable, "shortfall": self.lookback - usable,
+                "last_break": last_break, "break_reason": reason}
+
+    def health(self) -> dict:
+        """Report limitations without claiming a feed or the market calendar is verified."""
+        count = sum(self._history(ticker)["shortfall"] == 0 for ticker in self.first)
+        result = {"context": self.context(), "feed_verified": False,
+                  "latest_session_matches_cutoff": self.sessions[-1] == self.as_of,
+                  "complete_histories": count, "history_sufficient": count > 0}
+        if hasattr(self, "evidence"):
+            return {**result, "evidence": self.evidence.health()}
+        days = self.sessions
+        missing = {key: len(days) - bisect_left(days, first) - len(self.series[key])
+                   for key, first in self.first.items()}
+        return {**result, "calendar": "observed_only", "missing_per_listing": missing,
+                "source_rows_in_scope": sum(len(history) for history in self.series.values()),
+                "known_at": None, "actions_verified": False, "issuer_links_verified": False}
+
+    def explain(self, ticker: str) -> dict:
+        row = self.analyze(ticker)
+        return {"context": row["context"], "ticker": row["ticker"], "status": row["status"],
+                "rejected": row["status"] == "NO_TRADE", "reasons": row["reasons"],
+                "features": row["features"], "min_turnover": self.min_turnover,
+                "required_sessions": self.lookback, "history": self._history(row["ticker"])}
 
     def screen(self, limit: int = 5) -> dict:
         if type(limit) is not int or not 1 <= limit <= 50:
@@ -223,10 +382,11 @@ class Market:
         if key not in self.first:
             raise ValueError("Unknown stock for this snapshot. Use EXCHANGE:SYMBOL.")
         row = next(r for r in self._current() if r["ticker"] == key)
-        return {
-            "context": self.context(), **row,
-            "hypothetical_entry": (
-                "Next session open only if strictly between stop and target. Levels use the signal close."
-                if row["status"] == "WATCH" else None
-            ),
-        }
+        entry = None
+        if row["status"] == "WATCH":
+            if hasattr(self, "evidence"):
+                entry = ("Economic policy checks the next open, costs, liquidity and risk. "
+                         "Use paper_plan for constraints. Exit at stop or fifth close.")
+            else:
+                entry = "Target replay only. Next session open strictly between stop and target."
+        return {"context": self.context(), **row, "hypothetical_entry": entry}

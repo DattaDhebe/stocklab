@@ -2,13 +2,13 @@
 
 **Give your AI agent a stock screener it can explain and a historical test you can repeat.**
 
-[Connect an agent](docs/agents.md) · [Import prices](docs/data.md) · [Screening rules](docs/method.md) · [Replay a strategy](docs/replay.md) · [MIT license](LICENSE)
+[Connect an agent](docs/agents.md) · [Import prices](docs/data.md) · [Dated evidence](docs/evidence.md) · [Screening rules](docs/method.md) · [Compare strategies](docs/economics.md) · [MIT license](LICENSE)
 
 Ask a question like this after connecting a local data file.
 
 > Which stocks passed the screen at the last close? Explain why the top two ranked differently. Compare the top three with the full eligible group over five sessions. Then double the costs and tell me what changed.
 
-Stock Pick Lab reads daily prices and volume from local files. It works with exchange-qualified listings worldwide. Run one exchange at a time to keep dates, quote units and costs consistent. The Python CLI runs offline with the standard library. The optional [Model Context Protocol server](docs/agents.md) lets agents use the same calculations.
+Stock Pick Lab reads local files. Use one exchange at a time to keep dates, quote units and costs consistent. The Python CLI works offline after installation. The optional [Model Context Protocol server](docs/agents.md) lets agents use the same calculations.
 
 ## Try a fictional market
 
@@ -25,7 +25,27 @@ stock-pick-lab analyze --ticker XNAS:ALPHA --data demo.csv --as-of 2025-12-31 --
 stock-pick-lab backtest --data demo.csv --as-of 2025-12-31 --benchmark INDEX:DEMO_US --limit 3 --horizon 5 --cost-bps 20
 ```
 
-For the CLI alone, install with `python -m pip install .`. Analysis commands return JSON. The demo generates eight fictional stocks, one benchmark and 450 weekdays. The example screen above has four eligible and four excluded listings. The replay has 50 complete five-session windows. These numbers help you verify the installation. All prices in the demo are synthetic.
+For the CLI alone, install with `python -m pip install .`. Windows installations include time zone data. Analysis commands return JSON. The demo generates eight fictional stocks, one benchmark and 450 weekdays. The example screen above has four eligible and four excluded listings. The replay has 50 complete five-session windows. These numbers help you verify the installation. All prices in the demo are synthetic.
+
+## Replay a decision with dated evidence
+
+Try a second example with issuer identities, local session times, a shortened session, reviewed action coverage, financial statements and scored news. The `full` selector checks 253 sessions before ranking. No provider key is needed.
+
+```sh
+stock-pick-lab demo --market uk --format evidence --output uk.evidence.json
+stock-pick-lab data-health --evidence uk.evidence.json --as-of 2025-12-31 --selector full
+stock-pick-lab screen --evidence uk.evidence.json --as-of 2025-12-31 --selector full --limit 3
+stock-pick-lab analyze --evidence uk.evidence.json --as-of 2025-12-31 --selector full --ticker XLON:ALPHA
+stock-pick-lab compare-strategies --evidence uk.evidence.json --as-of 2025-12-31 --selector full
+```
+
+Start with the decision time and missing sessions. Read `normal.top_3` alongside the eligible pool, cash, trend, fixed random and benchmark comparisons. Inspect `doubled` for sensitivity to costs. Only `shared_cash` enforces one account budget. The [five-session method](docs/economics.md) explains why a trade can stay unresolved.
+
+When new prices arrive, [extend the local history](docs/collection.md) with a complete or incremental export. Inspect missing sessions, issuer conflicts and newly received corrections before using the next screen. An identical retry adds zero rows.
+
+To see how an announcement could change a decision, [compare two issuer notice timings](docs/notices.md). The example follows the same stock through a skipped entry and an early exit. Check `decision_coverage` for missing inputs that could have changed earlier watchlists.
+
+Use [itemized transaction charges](docs/charges.md) for per-fill minimums, currency rounding and taxes on commissions. To check how much of a hypothetical portfolio belongs to the same issuer across exchanges, run the [exposure example](docs/exposure.md) with dated issuer links and foreign exchange rates. It values the supplied positions at a common cutoff and withholds totals when required evidence is missing.
 
 ## Choose a market
 
@@ -36,7 +56,7 @@ For the CLI alone, install with `python -m pip install .`. Analysis commands ret
 | Japan | `--market japan` | `XTKS:ALPHA` | `INDEX:DEMO_JP` |
 | India | `--market india` | `NSE:ALPHA` | `INDEX:NIFTY50` |
 
-These are examples. Bring your own exchange code and authorized data using the [CSV guide](docs/data.md). It covers single-symbol exports, multi-exchange files and Indian UDiFF bhavcopies. A screen needs at least 200 sessions. If multiple exchanges are present, choose one with `--exchange`. Use a consistent currency and price basis within that venue.
+Bring your own exchange code and authorized data using the [CSV guide](docs/data.md). It covers single-symbol exports, multi-exchange files and Indian UDiFF bhavcopies. The default screen needs 200 sessions. If multiple exchanges are present, choose one with `--exchange`. Use a consistent currency and price basis within that venue. For actual local calendars, quote conversions, limits, actions or receipt times, provide a [dated evidence file](docs/evidence.md).
 
 ## Connect Codex, Claude Code or another MCP client
 
@@ -52,6 +72,11 @@ stock-pick-lab serve --data demo.csv --exchange XNAS --as-of 2025-12-31 --benchm
 | `screen_stocks` | Ranked watchlist, component scores and reasons for exclusion |
 | `analyze_stock` | Trend, momentum, volatility, volume, benchmark strength and hypothetical risk levels |
 | `backtest_picks` | After-cost hit rate, sample size, drawdown, uncertainty and comparisons with the eligible pool and benchmark |
+| `data_health` | Coverage, missing sessions, provenance and unresolved observations |
+| `explain_rejection` | Listing-level requirements, measured features and reasons |
+| `paper_plan` | Conditional size, stop, loss budget and exit assumptions |
+| `compare_strategies` | Top one and three, controls, separate shared-capital simulation and doubled costs |
+| `evaluate_forward` | Status and results of a saved screen configured with `serve --snapshot` |
 
 The agent can query only the snapshot chosen at startup. Its tools cannot submit orders or change the source files. Tool output may be sent to the client's model provider. Check your data permissions first.
 
@@ -61,14 +86,16 @@ For reusable instructions, install the [agent skill](skills/stock-pick-lab/SKILL
 
 1. Review the [screening rules](docs/method.md). A relative rank is meaningful only within the eligible group. An empty watchlist is a valid result.
 2. Compare the picks with all eligible stocks at the same dates, then repeat with higher costs. Look at unresolved outcomes and spare cash alongside hit rate. See [how to read a replay](docs/replay.md).
-3. [Save a dated screen](docs/snapshots.md) before the next session. Evaluate it later with additional observations. Preserve failed and unselected listings.
+3. [Save a dated screen](docs/snapshots.md) before the next session. Evaluate it later with additional observations. [Audit multiple captures](docs/archive.md) without dropping missing or unfilled selections.
+4. For a prospective comparison, [freeze the schedule](docs/study.md) before the first signal. The optional witness verifier checks signed registration and capture receipts. It also compares funded exposure, drawdown and controls over exactly the scheduled dates.
+5. Review [frozen forecasts](docs/validation.md), [price direction](docs/direction.md) and [within-date rankings](docs/ranking.md) separately. A win means a completed fill earned a strictly positive return after costs. An 80% win rate is a research question. No hit rate is promised or verified.
 
-This is a research tool. It has no bundled live feeds, certified exchange calendars, automatic FX or corporate-action adjustments, trained prediction model or broker connection. Verify data quality and market-specific costs. A historical simulation cannot establish a future return.
+This is a research tool. It has no bundled live feeds, certified exchange calendars, automatic FX, approved forecasting model or broker connection. The evidence reader handles documented splits and cash dividends. Check local rules, fees and data rights before interpreting any result.
 
 ## Develop
 
 ```sh
-python -m pip install ".[mcp]"
+python -m pip install ".[mcp,witness]"
 python -m unittest discover -s tests -v
 ```
 
