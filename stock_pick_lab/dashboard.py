@@ -76,6 +76,7 @@ input:checked+label{background:#193353;color:white}
 input:focus-visible+label,summary:focus-visible,.scroll:focus-visible{outline:3px solid #216ae4;outline-offset:2px}
 #base:checked~.doubled,#stress:checked~.normal{display:none}
 svg{display:block;width:100%;height:auto}
+.compact{display:none}
 .panel,details{background:white;padding:22px;margin:18px 0;border:1px solid #d7e1ec;border-radius:18px}
 .scroll{overflow:auto;max-height:440px}
 table{border-collapse:collapse;text-align:right;width:100%;font-size:15px;white-space:nowrap}
@@ -88,9 +89,32 @@ tbody tr:hover{background:#f0f6ff}
 summary{cursor:pointer;font-size:19px;font-weight:650}
 .note{color:#7a4607;background:#fff6de;border-radius:12px;padding:12px 16px}
 li{margin:.45em 0}
-@media(max-width:760px){
-main{padding:16px 12px}.panel,details{padding:16px}.figure{overflow:auto;border-radius:14px}
-svg{min-width:820px}label{padding:8px 12px}table{font-size:14px}}
+@media screen and (max-width:760px){
+main{padding:16px 12px;overflow-wrap:anywhere}.panel,details{padding:16px}
+header{font-size:14px;margin-bottom:12px}label{padding:8px 12px;font-size:15px}table{font-size:14px}
+.wide{display:none}.compact{display:block}
+.figure{background:#0e2036;border-radius:18px;padding:15px 0;color:#c4d4e6;font-size:13px}
+.figure>div{padding-inline:14px}
+.venue,.legend{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}
+.venue b{background:#343541;color:#ffd194;font-size:11px;padding:4px 8px;border-radius:14px}
+.figure h2{color:white;font-size:20px;margin:10px 0 8px}
+.legend{font-size:12px;color:#e4edf8;margin-bottom:5px}
+.legend span:before{content:"";display:inline-block;width:16px;margin:0 5px 3px 0;border-top:3px solid #50e2bd}
+.legend .eligible_pool:before{border-top:3px dashed #ffbe73}
+.legend .benchmark:before{border-top:3px dotted #9baeff}
+.figure svg{max-width:500px;margin:auto}
+/* Map the shared 665 by 240 plot to the phone view, leaving room for the axes. */
+.plot{transform:translate(185px,44px) scale(1.34,1.72) translate(-106px,-219px)}
+.plot>text{font-size:26px}
+.plot path[stroke-width]{stroke-width:5px}.plot path[stroke-dasharray="none"]{stroke-width:6px}
+.plot circle{r:7px}
+.metrics{display:grid;grid-template-columns:1fr 1fr;padding:13px;gap:10px;background:#172e48;
+border-radius:12px;margin:10px 0}
+.metrics dd{font-size:clamp(20px,6vw,27px);font-weight:650;color:white;margin:0}
+.wins{grid-column:1/-1;border-top:1px solid #3a5068;padding-top:9px;
+display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline}
+.wins dd{font-size:16px}.wins dd:last-child{font-size:13px;font-weight:400;color:#c4d4e6;width:100%}
+.foot{font-size:12px}}
 @media print{body,main{background:white;padding:0}.panel,svg{break-inside:avoid}
 label,input{display:none}.scroll{max-height:none;overflow:visible}table{font-size:11px}th,td{padding:6px}}
 """
@@ -142,7 +166,7 @@ def _section(key, data, context):
     caution = f'<p class="note">{note}</p>' if note else ""
     return f"""
 <section class="{key}">
-<div class="figure" tabindex="0" role="region" aria-label="Performance chart">{chart(data, context, key)}</div>
+<div class="figure" role="region" aria-label="Performance chart">{chart(data, context, key, embedded=True)}</div>
 {caution}
 <div class="panel">
 <h2>How did the picks compare?</h2>

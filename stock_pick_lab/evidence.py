@@ -120,9 +120,18 @@ def _revisions(records):
     return versions
 
 
-def _latest(records):
+def _latest_price(records):
+    """Return receipt, terms and distinct revision count, or no defensible price."""
+    if len(records) == 1:
+        # A lone original has no competing receipts. A correction in
+        # isolation is still missing the earlier revisions.
+        when, revision, terms = records[0]
+        return (when, terms, 1) if revision == 0 else None
     versions = _revisions(records)
-    return versions[len(versions) - 1] if versions else None
+    if not versions:
+        return None
+    when, terms = versions[len(versions) - 1]
+    return when, terms, len(versions)
 
 
 def _latest_disclosure(records):
@@ -405,10 +414,10 @@ def _facts(events, day, cutoff):
 
 
 def _series(bars):
-    result = {}
+    result = defaultdict(dict)
     for bar in bars:
-        result.setdefault(bar.key, {})[bar.date] = bar
-    return result
+        result[bar.key][bar.date] = bar
+    return dict(result)
 
 
 class Evidence:
@@ -468,11 +477,8 @@ class Evidence:
         # rewrite a prior decision after a classification changes or expires.
         indices.update(r.sector_index for r in source.sector_reviews
                        if r.reviewed_at <= self.cutoff and self.issuers.get(r.ticker) == r.issuer)
-        self._observations = [row for row in source.observations if row[0] <= self.cutoff
-                              and row[2][0].date <= as_of
-                              and (row[2][0].exchange != "INDEX" or row[2][0].key in indices)]
         self.received, self.price_limits = {}, {}
-        self.raw_bars = self._resolve()
+        self.raw_bars = self._resolve(indices)
         self.synthetic = source.profile["synthetic"] or is_demo(self.raw_bars)
         self._unresolved_actions = set()
         self._rejected_actions = []
@@ -502,20 +508,36 @@ class Evidence:
         """Report invalid earlier decisions still inside the requested signal window."""
         return bool(self._calendar_gaps and self._calendar_gaps[-1] >= self.sessions[-lookback:][0])
 
-    def _resolve(self):
+    def _resolve(self, indices):
+        # Preserve receipt order for input_id. Gather every visible claim and all
+        # index identities before choosing a price, even for an early session.
         groups = defaultdict(list)
-        for row in self._observations:
-            bar = row[2][0]
-            groups[bar.date, bar.key].append(row)
+        index_issuers = defaultdict(set)
+        self._observations = []
+        for row in self._source.observations:
+            if row[0] > self.cutoff:
+                continue
+            bar, issuer, _, _ = row[2]
+            if bar.date > self.as_of:
+                continue
+            key = bar.key
+            if bar.exchange == "INDEX":
+                if key not in indices:
+                    continue
+                index_issuers[key].add(issuer)
+            self._observations.append(row)
+            groups[bar.date, key].append(row)
         duplicates = excluded = unresolved = 0
         accepted = []
-        index_issuers = defaultdict(set)
-        for _, _, (bar, issuer, _, _) in self._observations:
-            if bar.exchange == "INDEX":
-                index_issuers[bar.key].add(issuer)
         self._mixed_benchmark = len(index_issuers.get(self.benchmark, ())) > 1
-        for (day, key), rows in sorted(groups.items()):
-            if key not in index_issuers:
+        lookback_start = self.sessions[-LOOKBACK:][0]
+        for stamp in sorted(groups):
+            day, key = stamp
+            rows = groups[stamp]
+            index = key in index_issuers
+            if index:
+                valid = len(index_issuers[key]) == 1
+            else:
                 if key not in self.issuers:
                     self.first.setdefault(key, day)
                     self.blocked[key] = ["listing_unknown"]
@@ -524,26 +546,26 @@ class Evidence:
                 if not self.first[key] <= day <= self._end[key]:
                     excluded += len(rows)
                     continue
-            valid = (len(index_issuers[key]) == 1 if key in index_issuers else
-                     "ambiguous_listing" not in self.blocked.get(key, ())
-                     and all(terms[1] == self.issuers[key] for _, _, terms in rows))
-            resolved = _latest(rows) if valid else None
+                expected = self.issuers[key]
+                valid = ("ambiguous_listing" not in self.blocked.get(key, ())
+                         and (rows[0][2][1] == expected if len(rows) == 1 else
+                              all(terms[1] == expected for _, _, terms in rows)))
+            resolved = _latest_price(rows) if valid else None
             if not resolved:
                 unresolved += len(rows)
-                if key not in index_issuers and day >= self.sessions[-LOOKBACK:][0]:
+                if not index and day >= lookback_start:
                     self.blocked[key].append("price_conflict" if valid else "issuer_conflict")
                 continue
-            when, (bar, _, limits, withdrawn) = resolved
+            when, (bar, _, limits, withdrawn), versions = resolved
             if withdrawn:
                 unresolved += len(rows)
-                if key not in index_issuers and day >= self.sessions[-LOOKBACK:][0]:
+                if not index and day >= lookback_start:
                     self.blocked[key].append("price_withdrawn")
                 continue
             self.received.setdefault(key, {})[day] = when
             if limits is not None:
                 self.price_limits.setdefault(key, {})[day] = limits
             accepted.append(bar)
-            versions = len({version for _, version, _ in rows})
             duplicates += len(rows) - versions
             excluded += versions - 1
         self.counts = {"source": len(self._observations), "accepted": len(accepted),
@@ -816,7 +838,7 @@ class EvidenceMarket(Market):
         view = copy(self)
         view.evidence, view.as_of, view.sessions = prefix, prefix.as_of, prefix.sessions
         view.first, view.series = prefix.first, _series(prefix.bars)
-        view._raw = _series(prefix.raw_bars)
+        view._raw = view.series if prefix.bars is prefix.raw_bars else _series(prefix.raw_bars)
         for key in view.first:
             view.series.setdefault(key, {})
         rows = Market.candidates(view, index)

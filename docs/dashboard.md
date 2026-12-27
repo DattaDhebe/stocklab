@@ -2,6 +2,8 @@
 
 Use the [installation instructions](../README.md#open-your-first-dashboard) and a new output path.
 The report opens in your browser without a server, scripts, external fonts or tracking.
+On a phone the chart uses a compact legend and places results below the graph.
+Scroll the comparison table horizontally for matched dates and return differences.
 The example rebuilds every series from generated daily prices.
 
 ```sh

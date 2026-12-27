@@ -7,6 +7,7 @@ from bisect import bisect_left, bisect_right
 from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
+from datetime import datetime
 from pathlib import Path
 from types import MappingProxyType
 from typing import NamedTuple
@@ -36,6 +37,19 @@ class _Forecast(NamedTuple):
 
 
 _Reservation = tuple[str, Mapping[str, _Forecast]]
+
+
+class _Inventory(NamedTuple):
+    """Archive totals fixed after the last verified record at startup."""
+
+    checked: datetime
+    cadence: int
+    later_recordings: bool
+    retained_bytes: int
+    rows: int
+    reservation_bytes: int
+    largest_rows: int
+    largest_bytes: int
 
 
 def _stamp(market):
@@ -126,6 +140,7 @@ class ForecastHistory:
     horizon_calendar_id: str | None
     _calendar: str
     _receipts: Mapping[int, tuple[str, tuple[str, ...]]]
+    _inventory: _Inventory
 
     @property
     def forecast_calendar(self):
@@ -368,19 +383,27 @@ def load_forecast_history(market: EvidenceMarket, book: Path, study_id: str) -> 
     """Verify elapsed reservations and retain only identity and forecast fields."""
     try:
         now, book = forecasts._now(), Path(book)
-        source, plan, days, dates, present, _ = forecasts._open_study(market, book, study_id, now)
+        source, plan, days, dates, present, capacity = forecasts._open_study(market, book, study_id, now)
         stamp = _stamp(source)
         _require(stamp == _stamp(market), "Inconsistent forecast market")
         schedule = tuple(i for day, i in dates.items() if day <= source.as_of)
         records, labels, receipts = {}, {}, {}
+        rows = largest_rows = size = largest_bytes = 0
         for index in schedule:
             paths = forecasts._paths(book, days[index])
             if paths[0] not in present:
                 continue
             record, receipt = forecasts._checked(source, plan, study_id, days, index, paths, now)
+            count, length = len(record["snapshot"]["candidates"]), present[paths[0]][2]
+            rows += count
+            size += length
+            largest_rows, largest_bytes = max(largest_rows, count), max(largest_bytes, length)
             records[index] = _digest(receipt), MappingProxyType(dict(_rows(record, labels)))
             receipts[index] = receipt["completed_utc"], tuple(record["shortlists"]["calls"])
+        calendar = json.dumps(forecasts.forecast_calendar(source, plan=plan), allow_nan=False)
         forecasts._unchanged(book, present)
+        _require(rows == capacity["used_rows"] and size == capacity["used_bytes"],
+                 "Original receipts and retained records disagree")
         index = dates.get(source.as_of)
         loaded = forecasts._now()
         _require(loaded >= now, "Reversed forecast startup clock")
@@ -394,8 +417,10 @@ def load_forecast_history(market: EvidenceMarket, book: Path, study_id: str) -> 
                                plan.get("joint_policy"), plan.get("horizon_policy", {}).get("models_id"),
                                plan["windows"], opened, plan.get("horizon_calendar", {}).get("sessions", 0),
                                tuple(dates.values()), plan.get("horizon_calendar", {}).get("sha256"),
-                               json.dumps(forecasts.forecast_calendar(source, plan=plan), allow_nan=False),
-                               MappingProxyType(receipts))
+                               calendar,
+                               MappingProxyType(receipts),
+                               _Inventory(loaded, plan["cadence"], len(present) != 1 + 2 * len(records),
+                                          sum(v[2] for v in present.values()), rows, size, largest_rows, largest_bytes))
     except ReplayVersionError:
         raise
     except (*forecasts._BAD_INPUT, ValueError, OSError):

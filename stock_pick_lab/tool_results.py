@@ -176,6 +176,23 @@ class Forward(_Report):
     verified_accuracy: Literal[False]
 
 
+class ForecastCapacity(_Report):
+    kind: Literal["forecast_capacity"]
+    study_id: str | None
+    reservation_set_id: str | None
+    projection_id: str
+    cadence: Literal[1, 5]
+    schedule: dict
+    assumptions: dict
+    inventory: dict
+    projection: dict
+    horizons: dict[str, dict | None]
+    limitations: list[str]
+    planning_only: Literal[True]
+    trading_authority: Literal[False]
+    verified_accuracy: Literal[False]
+
+
 class ForecastWindow(_Fields):
     signal_date: str
     entry_date: str

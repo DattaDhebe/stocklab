@@ -133,7 +133,12 @@ to display in the rounded changes.
 Each horizon counts judgments and recorded dates without a passing
 estimate, including empty rankings. `elapsed_windows` and `pending_windows`
 count listing forecasts by the number of subsequent supplied sessions.
-No elapsed date proves a fill.
+Use `registered_elapsed_windows`, `registered_pending_windows` and
+`outside_calendar` to partition all reservations by their original scope.
+`outside_calendar_elapsed` counts out-of-scope forecasts whose dates have
+since passed. An appended session cannot extend the original registration.
+No elapsed date proves a fill. [Estimate coverage](forecast_capacity.md)
+before committing to a long study.
 
 ## Replay the original ranked stocks
 

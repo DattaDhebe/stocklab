@@ -147,6 +147,17 @@ fictional and omits any unsupported excess return. Restart with
 
 ## Compare forecasts and recent reports
 
+Add `--forecast-capacity` to `serve` on dated evidence to estimate the
+[space and later dates a study needs](forecast_capacity.md). With no book,
+call `forecast_capacity(windows=40, cadence=1, reservation_bytes=30000,
+source_bytes=200, free_bytes=250000)` for a fictional scenario. With a
+verified startup book, omit `windows` and `cadence`. The tool uses the
+frozen schedule, never reads client paths and cannot reserve space.
+
+> Can we save the full population on each date and still keep enough
+> prices to assess the 90-session forecasts? Show the first limit,
+> the missing dates and the count of non-overlapping windows.
+
 For a five-session book add `--forecast-review` to `serve` with `--book` and
 `--study-id`. This enables `review_forecasts()` on the verified startup
 snapshot. Set `--window-limit` or `--signal-date` at startup to focus the

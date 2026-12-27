@@ -1,0 +1,230 @@
+"""Read-only study planning on supplied sessions and verified record sizes."""
+
+from __future__ import annotations
+
+from collections import Counter
+
+from . import forecasts
+from .economics import HORIZON
+from .evidence import EvidenceMarket, _require
+from .forecast_calendar import _PERIODS, _review, forecast_calendar
+from .history import ForecastHistory
+from .validation import _digest
+
+_RECEIPT_BYTES = 2048  # Reserve the entire reader allowance, even for a small study.
+
+
+def _amount(name, value, minimum=0):
+    if value is not None:
+        _require(type(value) is int and minimum <= value < 2**53, f"Invalid {name} assumption")
+
+
+def _schedule(market, history, windows, cadence):
+    """A proposed schedule starts after the supplied decision. A saved book keeps its original clock."""
+    observed = len(market.sessions) - 1
+    info = forecast_calendar(market)
+    if history is None:
+        _require(type(windows) is int and 1 <= windows <= 2000, "Choose 1 to 2000 proposed windows")
+        cadence = 5 if cadence is None else cadence
+        _require(type(cadence) is int and cadence in (1, 5), "Use a cadence of one or five sessions")
+        return range(observed + 1, observed + 1 + windows * cadence, cadence), cadence, info
+    _require(isinstance(history, ForecastHistory) and windows is cadence is None,
+             "Use the schedule in the original book")
+    history._check(market, observed)
+    _require(history.forecast_calendar["calendar_digest"] == info["calendar_digest"],
+             "The capacity forecast requires the original calendar")
+    _require(not history._inventory.later_recordings, "Use evidence through the latest recorded signal")
+    return history.planned_indexes, history._inventory.cadence, info
+
+
+def _calendar_blocks(market, days, i):
+    if i == len(market.sessions) - 1:
+        return forecasts.unavailable(market, days, i)
+    calendar = market.evidence._source.calendar
+    return any(_review(calendar[days[j]], market.evidence.cutoff) in ("expired", "not_yet_known")
+               for j in range(i, i + HORIZON + 1))
+
+
+def _terminal_limits(indexes, days, history):
+    limits = {HORIZON: min(indexes[-1] + HORIZON, len(days) - 1)}
+    if history is None or history.horizon_models_id is not None:
+        end = indexes[0] + history.horizon_calendar_sessions - 1 if history else len(days) - 1
+        limits.update({h: min(end, len(days) - 1) for h in _PERIODS.values() if h != HORIZON})
+    return limits
+
+
+def _project(market, days, indexes, history, inventory, assumptions, limits):
+    """Retain each new decision's source first. Prices can continue after the last feasible reservation."""
+    current = len(market.sessions) - 1
+    clock = history._inventory.checked if history else market.evidence.cutoff
+    recorded = set(history._records) if history else set()
+    calendar = market.evidence._source.calendar
+    free, dedicated = assumptions["free_bytes"], assumptions["source_free_bytes"]
+    rows, size = assumptions["candidate_rows"], assumptions["reservation_bytes"]
+    storage = size + _RECEIPT_BYTES
+    source = assumptions["source_bytes"] or 0
+    future, missed, unavailable = set(), 0, 0
+    for i in indexes:
+        if i in recorded:
+            continue
+        if i + HORIZON >= len(days):
+            unavailable += 1
+        elif i < current or max(clock, calendar[days[i]].decision) >= forecasts._cutoff(market, days, i):
+            missed += 1
+        elif _calendar_blocks(market, days, i):
+            unavailable += 1
+        else:
+            future.add(i)
+
+    # A newly appended date may supply a separate follow-up but it cannot
+    # become a long-horizon terminal outside the original registration.
+    def last_source(signals):
+        final = max((i + h for i in signals for h, end in limits.items() if i + h <= end), default=-HORIZON)
+        return min(len(days) - 1, final + HORIZON)
+
+    last = last_source(recorded | future)
+    accepted = set()
+    through = current
+    blocked, first_failure = [], None
+    for i in range(current, last + 1):
+        if i > last:
+            break
+        if i != current:
+            room = free if dedicated is None else dedicated
+            if room is not None and source > room:
+                blocked.append("source_space")
+                first_failure = first_failure or str(days[i])
+                break
+            if dedicated is not None:
+                dedicated -= source
+            elif free is not None:
+                free -= source
+            through = i
+        if i not in future or blocked:
+            continue
+        if size > inventory["file_limit_bytes"]:
+            blocked.append("file_limit")
+        if rows * (len(accepted) + 1) > inventory["remaining_rows"]:
+            blocked.append("row_limit")
+        if size * (len(accepted) + 1) > inventory["remaining_bytes"]:
+            blocked.append("byte_limit")
+        if free is not None and storage > free:
+            blocked.append("book_space")
+        if blocked:
+            first_failure = str(days[i])
+            last = last_source(recorded | accepted)
+            continue
+        if free is not None:
+            free -= storage
+        accepted.add(i)
+
+    extra = len(accepted)
+    counts = {
+        "planned": len(indexes), "recorded": len(recorded), "missed": missed,
+        "unavailable_dates": unavailable, "additional": extra, "storage_shortfall_dates": len(future) - extra,
+        "calendar_shortfall": max(0, indexes[-1] + HORIZON - (len(days) - 1)),
+        "first_additional": str(days[min(accepted)]) if accepted else None,
+        "last_additional": str(days[max(accepted)]) if accepted else None,
+    }
+    _require(sum(counts[k] for k in ("recorded", "missed", "unavailable_dates", "additional", "storage_shortfall_dates"))
+             == len(indexes), "Inconsistent recording schedule")
+    _amount("projected source growth", source * (through - current))
+    projection = {
+        "new_rows": rows * extra, "new_reservation_bytes": size * extra,
+        "book_growth_bytes": storage * extra, "source_sessions": through - current,
+        "source_growth_bytes": source * (through - current) if assumptions["source_bytes"] is not None else None,
+        "source_through": str(days[through]), "blocked_by": blocked, "first_limit_date": first_failure,
+        "remaining_free_bytes": free, "remaining_source_free_bytes": dedicated,
+    }
+    return counts, projection, recorded | accepted, through
+
+
+def _horizon(indexes, accepted, days, through, history, length, limits):
+    if length not in limits:
+        return None
+    last = limits[length]
+    counts = Counter()
+    end, next_start = None, indexes[0]
+    for i in indexes:
+        disjoint = i >= next_start
+        if disjoint:
+            next_start = i + length
+        if i not in accepted:
+            continue
+        terminal = i + length
+        if terminal > last:
+            counts["outside_calendar"] += 1
+        elif terminal > through:
+            counts["missing_source"] += 1
+        else:
+            end = days[terminal]
+            counts["with_terminal"] += 1
+            counts["disjoint_with_terminal"] += disjoint
+            counts["with_followup"] += terminal + HORIZON <= through
+    return {
+        "sessions": length, "proposed": history is None,
+        "missing_sessions": max(0, indexes[-1] + length - last),
+        "last_terminal_date": str(end) if end else None,
+        **{k: counts[k] for k in ("with_terminal", "disjoint_with_terminal", "with_followup",
+                                  "outside_calendar", "missing_source")},
+    }
+
+
+def forecast_capacity(market: EvidenceMarket, *, history: ForecastHistory | None = None,
+                      windows: int | None = None, cadence: int | None = None,
+                      candidate_rows: int | None = None, reservation_bytes: int | None = None,
+                      free_bytes: int | None = None, source_bytes: int | None = None,
+                      source_free_bytes: int | None = None) -> dict:
+    """Count possible recording dates and terminal data dates, never outcomes or independent trials."""
+    _require(isinstance(market, EvidenceMarket), "Supply dated market evidence")
+    market = market.reproject()
+    indexes, cadence, info = _schedule(market, history, windows, cadence)
+    _amount("candidate rows", candidate_rows, 1)
+    _amount("reservation bytes", reservation_bytes, 1)
+    _amount("free bytes", free_bytes)
+    _amount("source bytes", source_bytes, 1)
+    _amount("separate source space", source_free_bytes)
+    _require(source_free_bytes is None or source_bytes is not None,
+             "Supply the source size when setting a separate source budget")
+    book = history._inventory if history else None
+    if book:
+        inventory = forecasts._capacity(book.rows, book.reservation_bytes)
+        inventory.update(retained_bytes=book.retained_bytes, largest_rows=book.largest_rows,
+                         largest_reservation_bytes=book.largest_bytes)
+    else:
+        inventory = dict(forecasts._capacity(0, 0), retained_bytes=0, largest_rows=0, largest_reservation_bytes=0)
+    observed = len(market.candidates(len(market.sessions) - 1))
+    population = max(inventory["largest_rows"], observed)
+    _require(candidate_rows is None or candidate_rows >= population,
+             "Count all observed candidates, including abstentions and exclusions")
+    assumptions = {
+        "candidate_rows": candidate_rows if candidate_rows is not None else population,
+        "observed_rows": observed, "row_basis": "supplied" if candidate_rows is not None else "observed_maximum",
+        "reservation_bytes": reservation_bytes or inventory["largest_reservation_bytes"] or inventory["file_limit_bytes"],
+        "reservation_basis": ("supplied" if reservation_bytes is not None else
+                              "observed_maximum" if inventory["largest_reservation_bytes"] else "file_limit"),
+        "receipt_allowance_bytes": _RECEIPT_BYTES, "free_bytes": free_bytes, "source_bytes": source_bytes,
+        "source_free_bytes": source_free_bytes, "separate_source_budget": source_free_bytes is not None,
+    }
+    days = list(market.evidence._source.calendar)
+    limits = _terminal_limits(indexes, days, history)
+    schedule, projection, accepted, through = _project(market, days, indexes, history, inventory, assumptions, limits)
+    horizons = {name: _horizon(indexes, accepted, days, through, history, length, limits)
+                for name, length in _PERIODS.items()}
+    receipts = [(str(days[i]), digest) for i, (digest, _) in history._records.items()] if history else []
+    report = {
+        "kind": "forecast_capacity", "context": market.context(), "cadence": cadence,
+        "study_id": history.study_id if history else None, "calendar_digest": info["calendar_digest"],
+        "reservation_set_id": forecasts._reservation_set_id(history.study_id, receipts) if history else None,
+        "clock_basis": "verified_book_startup" if history else "hypothetical_decision",
+        "planning_only": True, "verified_accuracy": False, "trading_authority": False,
+        "schedule": schedule, "inventory": inventory, "assumptions": assumptions,
+        "projection": projection, "horizons": horizons, "reviewed_sessions": info["reviewed_sessions"],
+        "limitations": [
+            "Dates are upper bounds on calendar coverage. Future prices, reviews, entries and exits are unverified.",
+            "The budget starts after the plan and existing files. Leave space for backups, temporary files and growth.",
+            "Each future source is retained before a reservation. Omitted source sizes exclude price storage.",
+            "A separate follow-up study needs five more sessions. Overlapping dates need not be independent.",
+        ],
+    }
+    return {**report, "projection_id": _digest(report)}

@@ -136,8 +136,10 @@ def _open_study(market, book, study_id, now):
              and market.evidence.cutoff == market.evidence.standard_decision <= now,
              "Use the configured decision on a completed session")
     _require(book.is_dir() and not book.is_symlink(), "Choose an existing private forecast directory")
-    _require((book / _PLAN).is_file() and not (book / _PLAN).is_symlink(), "Missing original forecast plan")
-    plan, digest = _load_plan(book / _PLAN)
+    plan_path = book / _PLAN
+    _require(plan_path.is_file() and not plan_path.is_symlink(), "Missing original forecast plan")
+    plan_version = _versions((plan_path,))[plan_path]
+    plan, digest = _load_plan(plan_path)
     _require(digest == study_id, "Study ID differs from the pinned plan")
     base = market.sessions.index(_day(plan["through"]))
     prefix = market.at(base).market(market.min_turnover, selector=market.selector)
@@ -149,7 +151,7 @@ def _open_study(market, book, study_id, now):
     days = list(market.evidence._source.calendar)
     indexes = range(base + 1, base + 2 + (plan["windows"] - 1) * plan["cadence"], plan["cadence"])
     dates = {days[i]: i for i in indexes}
-    allowed = {book / _PLAN}
+    allowed = {plan_path}
     for day in dates:
         allowed.update(_paths(book, day))
     present = set(book.iterdir())
@@ -157,6 +159,7 @@ def _open_study(market, book, study_id, now):
              "Unexpected file in forecast directory")
     rows = size = 0
     versions = _versions(present)
+    _require(versions.get(plan_path) == plan_version, "Forecast plan changed during inspection")
     for day, index in dates.items():
         record, receipt = _paths(book, day)
         _require((record in present) == (receipt in present), "Incomplete forecast record")
@@ -172,7 +175,19 @@ def _open_study(market, book, study_id, now):
 
 
 def _unchanged(book, versions):
-    _require(_versions(book.iterdir()) == versions, "Forecast directory changed during inspection")
+    _require(not book.is_symlink() and _versions(book.iterdir()) == versions,
+             "Forecast directory changed during inspection")
+
+
+def _confirm_writes(book, expected, hashes):
+    # Check exact bytes only for the new pair. Prior files must retain their
+    # original identities and the sentinel must still belong to this attempt.
+    for path, digest in hashes.items():
+        _require(path.is_file() and not path.is_symlink(), "Missing original forecast write")
+        with path.open("rb") as stream:
+            _require(hashlib.sha256(stream.read(_LIMIT + 1)).hexdigest() == digest,
+                     "Forecast file changed during recording")
+    _unchanged(book, expected)
 
 
 def _later_recording(book, dates, present, day):
@@ -315,7 +330,10 @@ def forecast_status(market: EvidenceMarket, book: Path, study_id: str, *,
             record = _reservation(market, plan, study_id, index, _read(snapshot), _read(forecasts), now)
             expires = _record_clock(record["snapshot"]["captured_utc"]) + _WINDOW
             size = len(_encode(record)) + 1
+            # A later start can add the fractional part of started_utc.
+            size_max = size + (0 if now.microsecond else len(".000000"))
             count = len(record["snapshot"]["candidates"])
+        calendar = forecast_calendar(market, plan=plan)
         _unchanged(book, present)
         checked = _now()
         _require(checked >= now, "Reversed forecast inspection clock")
@@ -340,16 +358,16 @@ def forecast_status(market: EvidenceMarket, book: Path, study_id: str, *,
                 reasons.append("calendar_unavailable")
             if _later_recording(book, dates, present, market.as_of):
                 reasons.append("later_reservation")
-            if size > _LIMIT:
+            if size_max > _LIMIT:
                 reasons.append("file_too_large")
-            if count > capacity["remaining_rows"] or size > capacity["remaining_bytes"]:
+            if count > capacity["remaining_rows"] or size_max > capacity["remaining_bytes"]:
                 reasons.append("book_capacity")
             check = {"ready": not reasons, "blocked_by": reasons, "complete_by_utc": expires.isoformat(),
-                     "reservation_bytes": size, "candidate_rows": count}
+                     "reservation_bytes": size, "reservation_bytes_max": size_max, "candidate_rows": count}
             if "horizon_policy" in plan:
                 check["horizon_listings"] = len(record["horizon_forecasts"])
         return {"study_id": study_id, "as_of": market.as_of.isoformat(), "checked_utc": checked.isoformat(),
-                "calendar": forecast_calendar(market, plan=plan),
+                "calendar": calendar,
                 "recording": recording_step(market, days, dates, checked,
                                             current is not None and current["state"] == "recorded"),
                 **({"horizon_policy": plan["horizon_policy"]} if "horizon_policy" in plan else {}),
@@ -389,7 +407,7 @@ def reserve_forecast(market: EvidenceMarket, book: Path, study_id: str,
             # Recheck after assembling the whole population, before touching the book.
             ready = _now()
             _deadline(market, days, index, _record_clock(record["snapshot"]["captured_utc"]), started, ready)
-            _save(paths[0], record)
+            body_hash = _save(paths[0], record)
             # An interrupted write or a deadline crossed during the flush must never grade.
             saved = _now()
             _require(saved >= ready, "Reversed forecast save clock")
@@ -398,7 +416,10 @@ def reserve_forecast(market: EvidenceMarket, book: Path, study_id: str,
             # Leave the sentinel on any failure. Both the original and the final clock
             # check must succeed before a reader can accept the completion record.
             pending.touch(mode=0o600, exist_ok=False)
-            _save(paths[1], receipt)
+            expected = present | _versions((paths[0], pending))
+            receipt_hash = _save(paths[1], receipt)
+            expected.update(_versions((paths[1],)))
+            _confirm_writes(book, expected, {paths[0]: body_hash, paths[1]: receipt_hash})
             finished = _now()
             _require(finished >= _record_clock(receipt["completed_utc"]), "Reversed forecast completion clock")
             _deadline(market, days, index, _record_clock(record["snapshot"]["captured_utc"]), started, finished)
@@ -481,7 +502,11 @@ def review_forecasts(market: EvidenceMarket, book: Path, study_id: str, *,
                 record, marker = _checked(market, plan, study_id, days, i, paths, now)
                 markers[signal] = marker, calendar[days[i + 1]].opening
                 if horizons:
-                    horizons.include(record["horizon_forecasts"], len(market.sessions) - i - 1)
+                    horizons.include(
+                        record["horizon_forecasts"], len(market.sessions) - i - 1,
+                        registered_sessions=(plan["horizon_calendar"]["sessions"] - 1
+                                             - (i - dates[_day(plan["first_signal"])])),
+                    )
                 # Reuse ticker strings across dates without retaining complete snapshots.
                 scores = {labels.setdefault(k, k): p for k, p in record["probabilities"].items()}
                 schedule[day] = {"probabilities": scores, "shortlists": record["shortlists"]}

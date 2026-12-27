@@ -44,6 +44,7 @@ Try asking the agent to look for **contradictory signals** before summarizing a 
 | Is the market broad or concentrated? | Check [market breadth](docs/agents.md), benchmark strength and [issuer exposure](docs/exposure.md) across currencies. |
 | Can the portfolio add another stock in this sector? | Check the [dated sector classification](docs/evidence.md#update-a-sector-classification) and the [shared portfolio limits](docs/economics.md). |
 | Why did a pick change? | Compare [two decision dates](docs/picks.md), including rejected stocks, conflicting evidence and missing forecasts. |
+| Will a forecast study fit? | [Plan storage and calendar coverage](docs/forecast_capacity.md) for complete shortlists and later prices. Separate overlapping signals from disjoint windows. |
 | Did a move happen before the news reached us? | [Review filings and headlines](docs/reactions.md) by publication and availability. Check the benchmark, unusual volume and overlapping stories. |
 | Did a higher sale price cover costs? | [Review simulated sales](docs/sales.md) after fees. Compare the result with settled income and reconcile previous receipts. |
 | Can I trust a reported sale? | [Match positions, executions and signed returns](docs/sale_chain.md). Keep disputed and missing receipts visible. |

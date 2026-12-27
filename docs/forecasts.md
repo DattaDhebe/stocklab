@@ -177,6 +177,8 @@ historical cutoff it ignores later scores. It reports the following.
   5,000 candidates per day would use the row allowance in 240 sessions.
   Check disk space and allow for the per-file limit as well.
 
+Use [forecast-capacity](forecast_capacity.md) to test a whole schedule
+against the row allowance, retained records and projected storage.
 The receipt inventory uses local counts, checksums and file sizes.
 This catches accidental receipt edits. It cannot authenticate the records.
 The full review checks open slots after reading all receipts. If the
@@ -235,6 +237,9 @@ at the inclusive `complete_by_utc` time. The opening buffer uses a strict
 `complete_before_utc` cutoff. Both apply. This check reserves no space or
 time. The writer repeats the checks with its own timestamp and refuses a
 batch exceeding capacity in full. Keep the original denominator intact.
+Use `preflight.reservation_bytes_max` to budget for the start timestamp.
+The writer may need seven more bytes than the preview if the preview
+fell exactly on a whole second.
 
 ```sh
 stock-pick-lab reserve-forecast --evidence today.evidence.json --selector full --as-of SIGNAL_DATE --book pilot.forecast-book --study-id STUDY_SHA256 --snapshot today.snapshot.json --forecasts today.forecasts.json
@@ -242,7 +247,10 @@ stock-pick-lab reserve-forecast --evidence today.evidence.json --selector full -
 
 Finish within five minutes of the original snapshot and strictly more than
 30 seconds before the eligible opening. A receipt requires a completed
-write and a second clock check. The command reuses an identical completed
+write and a second clock check. Before confirming a write, the recorder
+checks the new bytes, earlier file identities and interruption marker.
+Use one writer per book. These checks cannot make external concurrent
+writes atomic. The command reuses an identical completed
 reservation and refuses changed scores. It stores the original snapshot,
 WATCH scores, four ordered lists and completion receipt in the book. Keep
 the returned `reservation_id` for external witnessing.

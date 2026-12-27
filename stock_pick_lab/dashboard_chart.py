@@ -52,11 +52,16 @@ def _text(x, y, value, size=16, color="#c4d4e6", *, weight=400, anchor="start"):
             f'text-anchor="{anchor}">{escape(str(value))}</text>')
 
 
-def _chart(dates, lines, key):
+def _wide(parts, embedded):
+    return ['<g class="wide">', *parts, "</g>"] if embedded else parts
+
+
+def _chart(dates, lines, key, embedded):
     left, right, top, bottom = 106, 771, 219, 459
     all_values = [v for values in lines.values() for v in values if v is not None]
     if not all_values:
-        return _text(425, 343, "No complete observations", 19, anchor="middle")
+        message = _text(425, 343, "No complete observations", 19, anchor="middle")
+        return f'<g class="plot">{message}</g>' if embedded else message
     high, low = max(0, max(all_values)), min(0, min(all_values))
     span = high - low
     if not isfinite(span) or not all(map(isfinite, all_values)):
@@ -74,15 +79,15 @@ def _chart(dates, lines, key):
     def y(value):
         return top + (bottom - top) * ((upper - value / step) / (upper - lower))
 
-    parts = []
+    parts = ['<g class="plot">'] if embedded else []
     for i in range(lower, upper + 1):
         py = y(i * step)
         stroke = "#58728e" if i == 0 else "#284059"
         parts.append(f'<path d="M{left} {py:.2f}H{right}" stroke="{stroke}"/>')
         parts.append(_text(left - 13, py + 5, f"{i * step:.4g}%", 14, anchor="end"))
     labels = sorted({round(i * (len(dates) - 1) / 4) for i in range(5)})
-    for i in labels:
-        parts.append(_text(x(i), bottom + 30, _date(dates[i]), 14, anchor="middle"))
+    parts.extend(_wide([_text(x(i), bottom + 30, _date(dates[i]), 14, anchor="middle") for i in labels],
+                       embedded))
     for k, values in reversed(list(lines.items())):
         name, color, dash = _SERIES[k]
         points = [None if v is None else f"{x(i):.2f},{y(v):.2f}" for i, v in enumerate(values)]
@@ -97,11 +102,20 @@ def _chart(dates, lines, key):
         for i, v in enumerate(values):
             if v is not None and (i == len(points) - 1 or not points[i + 1] or (i and not points[i - 1])):
                 parts.append(f'<circle cx="{x(i):.2f}" cy="{y(v):.2f}" r="4" fill="{color}"/>')
+    if embedded:
+        # Use just the endpoints at phone widths. The curves and grid are shared.
+        parts.append('</g><g class="compact">')
+        if len(dates) == 1:
+            parts.append(_text(560, 548, _date(dates[0]), 42, anchor="middle"))
+        else:
+            parts.extend([_text(42, 548, _date(dates[0]), 42),
+                          _text(1078, 548, _date(dates[-1]), 42, anchor="end")])
+        parts.append("</g>")
     return "\n".join(parts)
 
 
-def chart(data, context, key):
-    """Standalone view with one point per session window and a returns summary."""
+def chart(data, context, key, *, embedded=False):
+    """Keep the standalone SVG fixed. Inline graphics can reflow around a shared plot."""
     dates, lines, title = _plot(data)
     label = "SYNTHETIC DEMO" if context["data_kind"] == "synthetic_or_mixed" else "UNVERIFIED DATA"
     index = context["benchmark"] or "No index supplied"
@@ -121,6 +135,8 @@ def chart(data, context, key):
         (f'<defs><linearGradient id="{key}-glow" x1="0" x2="0" y1="0" y2="1">'
          '<stop stop-color="#3ad6b3" stop-opacity=".21"/><stop offset="1" stop-color="#3ad6b3" '
          'stop-opacity="0"/></linearGradient></defs>'),
+    ]
+    parts.extend(_wide([
         '<rect width="1120" height="572" rx="22" fill="#0e2036"/>',
         '<path d="M46 64V53M57 64V44M68 64V34" stroke="#50e2bd" stroke-width="7" stroke-linecap="round"/>',
         _text(86, 65, "StockLab", 30, "#ffffff", weight=700),
@@ -130,25 +146,47 @@ def chart(data, context, key):
         '<path d="M36 99H1084M36 515H1084" stroke="#30455e"/>',
         _text(44, 147, title, 26, "#ffffff", weight=600),
         _text(773, 145, "Normal costs" if key == "normal" else "Doubled costs", 16, anchor="end"),
-        _chart(dates, lines, key),
-        '<rect x="827" y="121" width="257" height="370" rx="17" fill="#172e48"/>',
-    ]
+    ], embedded))
+    parts.append(_chart(dates, lines, key, embedded))
+    details = ['<rect x="827" y="121" width="257" height="370" rx="17" fill="#172e48"/>']
+    legend = []
     for x, k in zip((45, 244, 466), _SERIES, strict=True):
         if data["returns"][k] is None:
             continue
         name, color, dash = _SERIES[k]
-        parts.append(f'<path d="M{x} 182h35" stroke="{color}" stroke-width="3" '
-                     f'stroke-dasharray="{dash or "none"}"/>')
-        parts.append(_text(x + 44, 187, name, 16, "#e4edf8"))
+        details.append(f'<path d="M{x} 182h35" stroke="{color}" stroke-width="3" '
+                       f'stroke-dasharray="{dash or "none"}"/>')
+        details.append(_text(x + 44, 187, name, 16, "#e4edf8"))
+        if embedded:
+            legend.append(f'<span class="{k}">{name}</span>')
+    net = percent(summary["total_return_pct"], signed=True)
+    priced = f'{summary["complete_windows"]} of {len(data["dates"])} windows priced'
+    drawdown = percent(summary["max_drawdown_pct"])
     for y, name, value, note in [
-        (154, "Top three · net return", percent(summary["total_return_pct"], signed=True),
-         f'{summary["complete_windows"]} of {len(data["dates"])} windows priced'),
-        (271, "Largest drawdown", percent(summary["max_drawdown_pct"]), "At window closes"),
+        (154, "Top three · net return", net, priced),
+        (271, "Largest drawdown", drawdown, "At window closes"),
         (387, "Profitable trades", f"{wins} / {n}", interval_text),
     ]:
-        parts.extend([_text(849, y, name, 17), _text(847, y + 43, value, 34, "#ffffff", weight=600),
-                      _text(849, y + 71, note, 15)])
-    parts.extend(['<path d="M849 239H1060M849 354H1060" stroke="#3a5068"/>',
-                  _text(44, 550, f'{len(data["dates"])} five-session windows   /   {data["cost_label"]}', 16),
-                  _text(1076, 550, "Historical simulation only", 16, anchor="end"), "</svg>"])
-    return "\n".join(parts)
+        details.extend([_text(849, y, name, 17), _text(847, y + 43, value, 34, "#ffffff", weight=600),
+                        _text(849, y + 71, note, 15)])
+    details.extend(['<path d="M849 239H1060M849 354H1060" stroke="#3a5068"/>',
+                    _text(44, 550, f'{len(data["dates"])} five-session windows   /   {data["cost_label"]}', 16),
+                    _text(1076, 550, "Historical simulation only", 16, anchor="end")])
+    svg = "\n".join([*parts, *_wide(details, embedded), "</svg>"])
+    if not embedded:
+        return svg
+    return f"""
+<div class="compact" aria-hidden="true">
+<div class="venue"><span>{escape(context["exchange"])} · {escape(index)}</span><b>{label}</b></div>
+<h2>{escape(title)}</h2>
+<div class="legend">{"".join(legend)}</div>
+</div>
+{svg}
+<div class="compact">
+<dl class="metrics">
+<div><dt>Top three · net</dt><dd>{net}</dd></div>
+<div><dt>Max drawdown</dt><dd>{drawdown}</dd></div>
+<div class="wins"><dt>Profitable trades</dt><dd>{wins} / {n}</dd><dd>{interval_text}</dd></div>
+</dl>
+<div class="foot">{priced} · {escape(data["cost_label"])}</div>
+</div>"""

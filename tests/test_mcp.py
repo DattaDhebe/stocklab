@@ -377,7 +377,9 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 "--book", demo["book"], "--study-id", demo["study_id"], "--window-limit", "1"]
         expected = await cli("review-forecasts", *args)
         self.assertEqual(len(expected["window_audit"]["windows"]), 1)
-        params = StdioServerParameters(command=CLI[0], args=[*CLI[1:], "serve", *args, "--forecast-review"])
+        capacity = await cli("forecast-capacity", *args[:-2], "--free-bytes", "99999")
+        params = StdioServerParameters(command=CLI[0], args=[*CLI[1:], "serve", *args, "--forecast-review",
+                                                            "--forecast-capacity"])
         async with stdio_client(params) as streams, ClientSession(*streams) as client:
             await client.initialize()
             tool = next(t for t in (await client.list_tools()).tools if t.name == "review_forecasts")
@@ -390,6 +392,39 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
             result = await client.call_tool(tool.name, {})
             self.assertFalse(result.isError)
             self.assertEqual(result.structuredContent, expected)
+            saved = await client.call_tool("forecast_capacity", {"free_bytes": 99999})
+            self.assertEqual(saved.structuredContent, capacity)
+            self.assertEqual(capacity["reservation_set_id"], expected["reservation_set_id"])
+            self.assertTrue((await client.call_tool("forecast_capacity", {"windows": 1})).isError)
+
+    async def test_plan_capacity_without_loading_a_book_or_accepting_client_paths(self):
+        async def cli(*args):
+            return json.loads(await asyncio.to_thread(subprocess.check_output, [*CLI, *args], timeout=60))
+
+        path = Path(self.snapshot[1]).parent / "schedule.json"
+        await cli("demo", "--format", "evidence", "--market", "uk", "--output", str(path))
+        args = ["--evidence", str(path), "--as-of", "2025-06-30", "--selector", "full"]
+        expected = await cli("forecast-capacity", *args, "--windows", "40", "--cadence", "1",
+                             "--reservation-bytes", "30000", "--source-bytes", "200", "--free-bytes", "250000")
+        params = StdioServerParameters(command=CLI[0], args=[*CLI[1:], "serve", *args, "--forecast-capacity"])
+        async with stdio_client(params) as streams, ClientSession(*streams) as client:
+            await client.initialize()
+            tool = next(t for t in (await client.list_tools()).tools if t.name == "forecast_capacity")
+            self.assertTrue(tool.annotations.readOnlyHint)
+            self.assertFalse(tool.annotations.openWorldHint)
+            self.assertNotIn("book", tool.inputSchema["properties"])
+            self.assertIn("projection_id", tool.outputSchema["required"])
+            path.write_text("{}")
+            options = {"windows": 40, "cadence": 1, "reservation_bytes": 30000, "source_bytes": 200,
+                       "free_bytes": 250000}
+            result = await client.call_tool(tool.name, options)
+            self.assertFalse(result.isError)
+            self.assertEqual(result.structuredContent, expected)
+            self.assertLess(expected["schedule"]["additional"], 40)
+            higher = await client.call_tool(tool.name, {**options, "free_bytes": 500000})
+            self.assertGreater(higher.structuredContent["schedule"]["additional"], expected["schedule"]["additional"])
+            self.assertTrue((await client.call_tool(tool.name, {**options, "free_bytes": True})).isError)
+            self.assertEqual((await client.call_tool(tool.name, options)).structuredContent, expected)
 
     async def test_historical_horizon_tool_is_opt_in_and_only_uses_the_startup_book(self):
         async def cli(*args):

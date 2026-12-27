@@ -74,7 +74,7 @@ class ReleaseTests(unittest.TestCase):
         )
         self.entries["stock_pick_lab/server.py"] = b"raise AssertionError('archive executed')\n"
         self.entries["stock_pick_lab/levels.py"] = b"raise AssertionError('levels executed')\n"
-        for name in ("dashboard", "dashboard_chart"):
+        for name in ("dashboard", "dashboard_chart", "forecast_capacity"):
             self.entries[f"stock_pick_lab/{name}.py"] = b"raise AssertionError('chart executed')\n"
         self.build()
         originals = {p: p.read_bytes() for p in self.root.rglob("*") if p.is_file()}

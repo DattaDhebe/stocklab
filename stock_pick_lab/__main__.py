@@ -146,6 +146,7 @@ def parser():
         ("prepare-forecasts", "Freeze a schedule and an external model identity before collecting scores"),
         ("reserve-forecast", "Record the entire scored population and refusals before entry"),
         ("forecast-calendar", "Inspect the next opening and available five, 15 and 90 session windows"),
+        ("forecast-capacity", "Estimate full study storage and coverage of later price dates"),
         ("forecast-status", "Check deadlines, pending outcomes and space for a forecast"),
         ("review-forecasts", "Compare reserved shortlists after maturity and audit missed dates"),
         ("replay-horizons", "Replay independent 15- and 90-session sales on the original ranked stocks"),
@@ -157,7 +158,7 @@ def parser():
                             "replay-horizons"}
         if not forecast and name not in {"prepare-study", "review-study", "review-notices",
                                          "prepare-stops", "review-stops", "review-quotes", "review-reactions",
-                                         "review-sales", "forecast-calendar"}:
+                                         "review-sales", "forecast-calendar", "forecast-capacity"}:
             source.add_argument("--data", type=Path, help="Local daily OHLCV CSV")
         source.add_argument("--evidence", type=Path, help="Versioned local evidence JSON")
         sub.add_argument("--selector", choices=("legacy", "full"), default="legacy")
@@ -186,6 +187,8 @@ def parser():
         if name in {"evaluate", "serve", "reserve-forecast"}:
             sub.add_argument("--snapshot", required=name != "serve", type=Path)
         if name == "serve":
+            sub.add_argument("--forecast-capacity", action="store_true",
+                             help="Allow read-only capacity estimates on the startup evidence or book")
             sub.add_argument("--forecast-review", action="store_true",
                              help="Enable a read-only review of reserved five-session forecasts")
             sub.add_argument("--minute-panel", type=Path, help="Preload a separate historical minute comparison")
@@ -293,6 +296,16 @@ def parser():
             if name == "forecast-status":
                 sub.add_argument("--snapshot", type=Path)
                 sub.add_argument("--forecasts", type=Path)
+        if name == "forecast-capacity":
+            sub.add_argument("--book", type=Path, help="Verified book for retained-size projections")
+            sub.add_argument("--study-id", help="Pinned SHA-256 of the original plan")
+            sub.add_argument("--windows", type=int, help="Proposed signals for a new study")
+            sub.add_argument("--cadence", type=int, choices=(1, 5), help="Sessions between new signals (default 5)")
+            sub.add_argument("--candidate-rows", type=int, help="Full population per new reservation")
+            sub.add_argument("--reservation-bytes", type=int, help="Bytes per original, excluding the receipt")
+            sub.add_argument("--free-bytes", type=int, help="Usable additional space after existing files and reserve")
+            sub.add_argument("--source-bytes", type=int, help="Price and evidence growth per future venue session")
+            sub.add_argument("--source-free-bytes", type=int, help="Optional separate space for evidence growth")
         if name in {"review-forecasts", "serve"}:
             sub.add_argument("--receipts", type=Path)
             sub.add_argument("--witness-key", help="Independently pinned public key as lowercase hex")
@@ -454,12 +467,18 @@ def run(args):
         from .notices import review_notices
         return review_notices(market, args.notices, args.cost_bps, capital)
     history = None
-    if args.command in {"serve", "pick-stocks", "replay-horizons", "review-sales"}:
+    if args.command in {"serve", "pick-stocks", "replay-horizons", "review-sales", "forecast-capacity"}:
         if (args.book is None) != (args.study_id is None):
             raise ValueError("Supply --book and --study-id together")
         if args.book:
             from .history import load_forecast_history
             history = load_forecast_history(market, args.book, args.study_id)
+    if args.command == "forecast-capacity":
+        from .forecast_capacity import forecast_capacity
+        return forecast_capacity(market, history=history, windows=args.windows, cadence=args.cadence,
+                                 candidate_rows=args.candidate_rows, reservation_bytes=args.reservation_bytes,
+                                 free_bytes=args.free_bytes, source_bytes=args.source_bytes,
+                                 source_free_bytes=args.source_free_bytes)
     sales = None
     if args.command in ("serve", "review-sales"):
         if args.paper_sales:
@@ -574,7 +593,7 @@ def run(args):
                                        or args.positive_feedback or args.quantity_model):
                 raise ValueError("Specify --horizon-replay with historical replay settings")
             return serve(market, evaluate(market, args.snapshot) if args.snapshot else None,
-                         forecast_review=forecast_review,
+                         forecast_review=forecast_review, capacity_enabled=args.forecast_capacity,
                          history=history, quotes=quotes, horizon_replay=comparison, reactions=reactions, sales=sales,
                          minute_replay=_minutes(args), feedback_index=feedback_index, quantity_index=quantity_index)
         result = pick_stocks(market, history=history, ticker=args.ticker, limit=args.limit,

@@ -58,8 +58,17 @@ class HorizonAudit:
         self.counts = {name: Counter() for name in HORIZONS}
         self.without_kept = Counter()
         self.elapsed = Counter()
+        self.scope_known = True
+        self.outside = Counter()
+        self.outside_elapsed = Counter()
 
-    def include(self, rows, sessions_since):
+    def include(self, rows, sessions_since, *, registered_sessions=None):
+        """Both session counts exclude the signal and include their respective last session."""
+        _require(type(sessions_since) is int and sessions_since >= 0
+                 and (registered_sessions is None or type(registered_sessions) is int and registered_sessions >= 0),
+                 "Expected nonnegative session counts")
+        if rows and registered_sessions is None:
+            self.scope_known = False
         self.dates += 1
         self.empty += not rows
         self.listings += len(rows)
@@ -67,23 +76,36 @@ class HorizonAudit:
             reasons = [row[name]["judgment"] for row in rows]
             self.counts[name].update(reasons)
             self.without_kept[name] += "kept" not in reasons
-            if sessions_since >= self.policy["profiles"][name]["horizon_sessions"]:
+            length = self.policy["profiles"][name]["horizon_sessions"]
+            if sessions_since >= length:
                 self.elapsed[name] += len(rows)
+            if registered_sessions is not None and registered_sessions < length:
+                self.outside[name] += len(rows)
+                if sessions_since >= length:
+                    self.outside_elapsed[name] += len(rows)
 
     def report(self, missed, opened):
         result = {
             "policy": self.policy, "recorded_dates": self.dates, "empty_dates": self.empty,
             "missing_dates": list(missed), "open_dates": [d.isoformat() for d in opened],
             "grading_enabled": False, "automatic_promotion": False, "verified_accuracy": False,
-            "scope": "Unverified external models. Counts describe recorded forecasts, including refusals. "
+            "scope": "Unverified external models. Window counts are per recorded listing, including refusals. "
+                     "Elapsed and pending use supplied sessions. Registered counts use the original calendar. "
+                     "Outside-calendar listings stay excluded from replay even after their horizons elapse. "
                      "Elapsed sessions alone cannot establish a filled order, exit or net result.",
         }
         for name in HORIZONS:
+            eligible = self.elapsed[name] - self.outside_elapsed[name]
+            pending = self.listings - self.outside[name] - eligible
             result[name] = {
                 "horizon_sessions": self.policy["profiles"][name]["horizon_sessions"],
                 "reservations": self.listings, "dates_without_kept": self.without_kept[name],
                 "judgments": {key: self.counts[name][key] for key in _REASONS},
                 "elapsed_windows": self.elapsed[name], "pending_windows": self.listings - self.elapsed[name],
+                "registered_elapsed_windows": eligible if self.scope_known else None,
+                "registered_pending_windows": pending if self.scope_known else None,
+                "outside_calendar": self.outside[name] if self.scope_known else None,
+                "outside_calendar_elapsed": self.outside_elapsed[name] if self.scope_known else None,
                 "graded_sales": 0, "accuracy": None, "net_pnl": None,
             }
         return result
