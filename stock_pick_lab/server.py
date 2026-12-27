@@ -8,7 +8,8 @@ from .research import Market
 
 
 def serve(market: Market, forward: dict | None = None, *, history: ForecastHistory | None = None,
-          quotes: dict | None = None, horizon_replay: dict | None = None, reactions: dict | None = None) -> None:
+          quotes: dict | None = None, horizon_replay: dict | None = None, reactions: dict | None = None,
+          sales: dict | None = None) -> None:
     try:
         from mcp.server.fastmcp import FastMCP
         from mcp.types import ToolAnnotations
@@ -66,6 +67,20 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
             "diagnostic_status": "unavailable", "diagnostic_blockers": ["no_snapshot"],
             "verified_accuracy": False,
         })
+
+    if sales is not None:
+        if sales.get("context") != market.context():
+            raise ValueError("Paper sales do not belong to the configured market")
+        saved_sales = schema.PaperSales.model_validate(sales)
+
+        @server.tool(annotations=readonly)
+        def review_sales() -> schema.PaperSales:
+            """Reconcile the configured simulated lots. Separate price rises from after-fee and income results.
+
+            Report breakeven sales, conflicts, open positions and unsettled income. These selected
+            sales cannot establish forecast accuracy or authorize a trade.
+            """
+            return saved_sales
 
     if reactions is not None:
         if reactions.get("context") != market.context():

@@ -3,12 +3,15 @@
 import json
 import unittest
 from datetime import date
+from decimal import Decimal
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 from stock_pick_lab.economics import _terms
 from stock_pick_lab.evidence import Evidence, _Manifest
 from stock_pick_lab.horizon_funding import FundingOptions, compare_accounts
+from stock_pick_lab.horizon_position import HorizonPosition
 from stock_pick_lab.research import protection_levels
 from tests.test_evidence import fixture
 
@@ -38,6 +41,60 @@ class SharedAccountTests(unittest.TestCase):
         self.data = fixture(count=270)
         self.view = market(self.data)
         self.a, self.b = offer(self.view, 252), offer(self.view, 253)
+
+    def test_completed_events_reconcile_income_once_without_changing_lot_cash(self):
+        dates = self.data["sessions"]
+        issuer = {"ticker": self.a["ticker"], "issuer": self.a["issuer"]}
+        self.data["actions"] = [
+            dict(issuer, kind="split", numerator=2, denominator=1, known_at=dates[253]["decision"],
+                 ex_date=dates[254]["date"]),
+            dict(issuer, kind="dividend", amount=4, known_at=dates[254]["decision"], ex_date=dates[255]["date"],
+                 pay_date=dates[255]["date"], settled_at=dates[255]["close"]),
+        ]
+        self.data["bars"][254 * 2].update(open=62.7, high=63, low=62.5, close=62.7)
+        self.data["bars"][255 * 2].update(open=59, high=62, low=58.5, close=60)
+        row = dict(self.a, market="kept", peers="kept")
+        view = market(self.data)
+        report = compare(view, {252: [row]}, peer_momentum=True)
+        self.assertEqual(report["comparison_id"],
+                         compare(view, {252: [row]}, peer_momentum=True, detail=0)["comparison_id"])
+        for case in report["scenarios"]:
+            for name in ("original", "confirmed", "market", "peers"):
+                book = case[name]
+                reserve, entry, sale = book["last_events"]
+                self.assertNotIn("sale_labels", reserve)
+                self.assertNotIn("sale_labels", entry)
+                self.assertEqual(sale["status"], "completed")
+                labels = sale["sale_labels"]
+                self.assertFalse(labels["price_rise"])
+                self.assertEqual(labels["price"]["result"], "loss")
+                self.assertEqual(labels["economic"]["result"], "win")
+                gross = Decimal(labels["gross_price_pnl"])
+                income = Decimal(labels["settled_income"])
+                net = Decimal(labels["economic"]["net_pnl"])
+                self.assertEqual(income, 2 * entry["quantity"] * 4)
+                self.assertEqual(float(gross + income), book["sales"]["gross_pnl"])
+                self.assertEqual(float(net), sale["net_pnl"])
+                self.assertEqual(float(net + 100000), book["ending_cash"])
+
+    def test_edited_label_or_open_exposure_cannot_release_cash(self):
+        advance = HorizonPosition.advance
+
+        def forged(position, *args, **kwargs):
+            result = advance(position, *args, **kwargs)
+            if result["status"] == "completed":
+                if mode == "label":
+                    economic = result["sale_labels"]["economic"]
+                    economic["net_pnl"] += "0" * 30 + "1"
+                elif mode == "exposure":
+                    position._value = Decimal(1)
+                else:
+                    result["held_quantity"] = 1
+            return result
+
+        for mode in ("label", "exposure", "shares"):
+            with self.subTest(mode=mode), patch.object(HorizonPosition, "advance", forged), self.assertRaises(ValueError):
+                compare(self.view, {252: [self.a]})
 
     def test_opt_in_models_can_admit_or_remove_only_within_the_original_ranks(self):
         first = dict(self.a, rank=3, original="below_prior", score="below_prior", market="kept", peers="below_half")

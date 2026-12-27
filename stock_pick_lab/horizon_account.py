@@ -10,6 +10,7 @@ from .evidence import _require
 from .horizon_account_metrics import sales_summary
 from .horizon_allocation import allocate
 from .horizon_position import HorizonPosition
+from .sale_labels import _same, sale_labels
 from .snapshot import _encode
 
 _ZERO = Decimal(0)
@@ -32,7 +33,15 @@ class _Lot:
         with localcontext(prec=200):
             profit = p.proceeds - p.cost
             charges = p.cost - p.buy_gross + p.sale_charges
-            _require((profit > 0) == result["win"] and p.cost > 0, "Inconsistent proceeds")
+            # Reconcile against the actual debits and credits before releasing
+            # cash. The account gross includes income, unlike the price label.
+            labels = sale_labels(buy_gross=p.buy_gross, sell_gross=p.sale_gross, buy_cost=p.cost - p.buy_gross,
+                                 sell_cost=p.sale_charges, settled_income=p.distributions)
+            _require(p.value == 0 and type(result.get("held_quantity")) is int and result["held_quantity"] == 0,
+                     "Completed sale retains exposure")
+            _require(p.cost > 0 and (profit > 0) is result["win"] and labels["price_rise"] is result["sale_rise"]
+                     and Decimal(labels["economic"]["net_pnl"]) == profit and _same(result.get("sale_labels"), labels),
+                     "Inconsistent proceeds or sale labels")
             return {
                 **{k: self.row[k] for k in ("ticker", "issuer", "rank")},
                 **{k: result[k] for k in ("entry", "entry_day", "exit", "day", "quantity", "sale_rise", "reason")},
@@ -114,7 +123,8 @@ class Account:
                     self.cash += position.proceeds
                     self.turnover += position.sale_gross
                     self._event(day, lot.row, reason, status=status, signal_date=lot.signal.isoformat(),
-                                net_pnl=float(sale["net_pnl"]), charges=float(sale["charges"]))
+                                net_pnl=float(sale["net_pnl"]), charges=float(sale["charges"]),
+                                sale_labels=result["sale_labels"])
                 else:
                     _require(status == "holding" and position.value > 0, "Missing closing valuation")
                     held.append(lot)

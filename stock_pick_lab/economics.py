@@ -9,6 +9,7 @@ from decimal import Decimal, localcontext
 from hashlib import sha256
 from itertools import pairwise
 from statistics import StatisticsError, correlation, fmean
+from typing import NamedTuple
 
 from .arithmetic import research_arithmetic
 from .charges import ChargeBill, ChargeSchedule
@@ -16,12 +17,14 @@ from .coverage import decision_coverage, decision_gap
 from .provenance import implementation_pin, require_implementation
 from .replay import _matched, _path, _pct, _wilson
 from .research import LOOKBACK, Market
+from .sale_labels import sale_labels
 from .validation import paired_uncertainty
 
 POLICY = "open-stop-five-v1"
 FUNDED_POLICY = "reserved-stop-five-v2"
 HORIZON = 5
 _GAP = Decimal("0.005")
+_SALE_PRECISION = 600  # Up to 65 integer and 512 fractional digits, including room for carries.
 
 
 def _decimal(x):
@@ -373,6 +376,16 @@ def capture_choices(market: Market, limit: int = 3, cost_bps: float | None = Non
     }
 
 
+class _SaleAmounts(NamedTuple):
+    """Executed local amounts. Purchase and sale share counts may differ."""
+
+    buy_gross: Decimal
+    sell_gross: Decimal
+    buy_cost: Decimal
+    sell_cost: Decimal
+    settled_income: Decimal
+
+
 @dataclass
 class _Fill:
     ticker: str
@@ -395,10 +408,25 @@ class _Fill:
     notice_reviewed_on: date | None = None
     sale_above_entry: bool | None = None
     gross_pnl: Decimal | None = None
+    _amounts: _SaleAmounts | None = None
 
     @property
     def net(self):
         return float(self.profit / self.outlay) if self.status == "completed" and self.profit is not None else None
+
+    def sale_fields(self):
+        """Only label executed sales with a full cash breakdown, never rounded returns."""
+        amounts = self._amounts
+        if amounts is None:
+            return {}
+        labels = sale_labels(**amounts._asdict())
+        with localcontext(prec=_SALE_PRECISION):
+            if (self.status != "completed" or labels["price_rise"] is not self.sale_above_entry
+                    or labels["economic"] is None or Decimal(labels["economic"]["net_pnl"]) != self.profit
+                    or amounts.buy_gross + amounts.buy_cost != self.outlay
+                    or Decimal(labels["gross_price_pnl"]) + amounts.settled_income != self.gross_pnl):
+                raise ValueError("Sale labels do not reconcile with the completed fill")
+        return {"sale_labels": labels}
 
     def report(self):
         _check_fill(self)
@@ -413,6 +441,7 @@ class _Fill:
                 "sale_above_entry": self.sale_above_entry,
                 "gross_pnl": float(self.gross_pnl) if self.gross_pnl is not None else None,
                 "net_pct": _pct(self.net),
+                **self.sale_fields(),
                 **({"buy_charges": self.buy_charges.report()} if self.buy_charges else {}),
                 **({"sell_charges": self.sell_charges.report()} if self.sell_charges else {}),
                 **({"charge_timing": self.charge_timing} if self.charge_timing else {}),
@@ -442,7 +471,7 @@ def _check_fill(fill, signal=None, *, period=None, ticker=None):
         # A blocked exit may retain an entry debit and an attempted sale price.
         # Neither supplies a realized outcome.
         if (fill.status not in ("skipped", "unfilled", "unresolved")
-                or any(x is not None for x in (fill.profit, fill.gross_pnl, fill.sale_above_entry))):
+                or any(x is not None for x in (fill.profit, fill.gross_pnl, fill.sale_above_entry, fill._amounts))):
             raise ValueError("Only a completed sale can carry realized outcomes")
         if fill.status != "unresolved" and (fill.entry is not None or fill.exit is not None
                                              or fill.outlay or fill.turnover):
@@ -609,10 +638,13 @@ def _fill(market, plan, signal, period, terms, *, vintage=None, notice_dates=Non
                              entry_blocker="capacity")
             result.entry = entry
             result.turnover = entry * qty * terms.scale
-            result.outlay = result.turnover * (1 + terms.buy_cost)
             if terms.charges:
                 result.buy_charges = terms.charges.assess("buy", result.turnover, terms.multiple)
-                result.outlay += result.buy_charges.total
+            # Preserve small proportional charges even when adding the rate to
+            # one would round it away. Keep sizing and execution prices fixed.
+            with localcontext(prec=_SALE_PRECISION):
+                buy_cost = result.buy_charges.total if result.buy_charges else result.turnover * terms.buy_cost
+                result.outlay = result.turnover + buy_cost
             capacity -= qty
         if result.notice_reviewed_on is not None:
             # The prior close scheduled a sale. A later low cannot change its price.
@@ -638,8 +670,6 @@ def _fill(market, plan, signal, period, terms, *, vintage=None, notice_dates=Non
         gross = qty * exit_price * terms.scale
         result.exit = exit_price
         buy_gross = result.turnover
-        result.turnover += gross
-        proceeds = gross * (1 - terms.sell_cost)
         if terms.charges:
             if terms.charges.session:
                 result.charge_timing = "same_session" if i == 0 else "separate_sessions"
@@ -647,15 +677,19 @@ def _fill(market, plan, signal, period, terms, *, vintage=None, notice_dates=Non
                 result.sell_charges = terms.charges.sale_after_buy(buy_gross, gross, terms.multiple)
             else:
                 result.sell_charges = terms.charges.assess("sell", gross, terms.multiple)
-            proceeds -= result.sell_charges.total
+        # Use the post-split shares for sale proceeds. Distributions affect
+        # economic P&L only and cannot change the price comparison.
+        with localcontext(prec=_SALE_PRECISION):
+            result.turnover += gross
+            sell_cost = result.sell_charges.total if result.sell_charges else gross * terms.sell_cost
+            proceeds = gross - sell_cost
             if proceeds < 0:
                 result.reason = "charges_exceed_proceeds"
                 return result
-        # The sale may cover a different share count after a split. Exclude
-        # distributions from the price label, include them in both P&L figures.
+            result._amounts = _SaleAmounts(buy_gross, gross, buy_cost, sell_cost, paid)
+            result.gross_pnl = gross + paid - buy_gross
+            result.profit = proceeds + paid - result.outlay
         result.sale_above_entry = gross > buy_gross
-        result.gross_pnl = gross + paid - buy_gross
-        result.profit = proceeds + paid - result.outlay
         result.status = "completed"
         result.reason = exit_reason
         if identity is not None:

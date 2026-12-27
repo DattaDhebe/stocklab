@@ -153,6 +153,33 @@ class Forward(_Report):
     verified_accuracy: Literal[False]
 
 
+class SaleSummary(_Fields):
+    completed: int
+    without_result: int
+    wins: int
+    losses: int
+    breakeven: int
+    win_rate_pct: float | None
+    net_pnl: str | None
+
+
+class PaperSales(_Report):
+    kind: Literal["paper_sales_review"]
+    version: Literal[1]
+    synthetic: bool
+    review_id: str
+    visible_lots: int
+    states: dict
+    price: SaleSummary
+    economic: SaleSummary
+    details: list[dict]
+    details_omitted: int
+    verified_accuracy: Literal[False]
+    verified_forward: Literal[False]
+    automatic_promotion: Literal[False]
+    trading_authority: Literal[False]
+
+
 class ReactionSample(_Fields):
     reports: int
     groups: int

@@ -14,9 +14,9 @@ _MODULES = (
     "horizon_allocation", "horizon_comparison", "horizon_coverage", "horizon_funding", "horizon_position",
     "horizon_learning", "horizon_metrics", "horizon_model", "horizon_replay", "horizon_sale",
     "horizon_walk", "horizons",
-    "notices", "peer_context", "peer_learning", "peer_metrics", "profit_metrics", "profit_reference",
+    "notices", "paper_sales", "peer_context", "peer_learning", "peer_metrics", "profit_metrics", "profit_reference",
     "provenance", "ranking", "reaction_prices", "reactions", "replay",
-    "research", "sectors", "shortlist", "snapshot", "stop_attribution", "stop_metrics", "stop_model", "stop_reference",
+    "research", "sale_labels", "sectors", "shortlist", "snapshot", "stop_attribution", "stop_metrics", "stop_model", "stop_reference",
     "stop_study", "study", "validation",
 )
 _SCHEME = "stock-pick-lab-source-lf-v1"

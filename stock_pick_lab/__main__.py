@@ -49,7 +49,7 @@ def parser():
     demo.add_argument("--output", type=Path, required=True)
     demo.add_argument("--market", choices=DEMO_MARKETS, default="india")
     demo.add_argument("--format", choices=("csv", "evidence", "forecasts", "funded", "joint", "intraday",
-                                          "stops", "stop-controls", "horizons", "horizon-replay", "quotes"),
+                                          "stops", "stop-controls", "horizons", "horizon-replay", "quotes", "sales"),
                       default="csv")
     minutes = commands.add_parser("audit-intraday", help="Verify a recorded setup against local minute bars")
     minutes.add_argument("--input", type=Path, required=True)
@@ -92,6 +92,7 @@ def parser():
         ("compare-strategies", "Compare controls, shared capital and cost stress"),
         ("review-notices", "Compare two delayed issuer reviews with the original funded simulation"),
         ("review-reactions", "Measure price responses after dated filings and news"),
+        ("review-sales", "Separate simulated price moves, charges and settled distributions"),
         ("review-quotes", "Compare fresh independent price observations for the same listings"),
         ("screen", "Rank stocks and explain exclusions"),
         ("pick-stocks", "Compare recent reports, forecasts, direction changes and conditional risk levels"),
@@ -116,7 +117,8 @@ def parser():
         forecast = name in {"prepare-forecasts", "reserve-forecast", "review-forecasts", "forecast-status",
                             "replay-horizons"}
         if not forecast and name not in {"prepare-study", "review-study", "review-notices",
-                                         "prepare-stops", "review-stops", "review-quotes", "review-reactions"}:
+                                         "prepare-stops", "review-stops", "review-quotes", "review-reactions",
+                                         "review-sales"}:
             source.add_argument("--data", type=Path, help="Local daily OHLCV CSV")
         source.add_argument("--evidence", type=Path, help="Versioned local evidence JSON")
         sub.add_argument("--selector", choices=("legacy", "full"), default="legacy")
@@ -148,6 +150,10 @@ def parser():
                              help="Enable a read-only historical comparison on a configured horizon book")
         if name in {"review-reactions", "serve"}:
             sub.add_argument("--reaction-limit", type=int, help="Latest 0 to 100 groups per sample (default 20)")
+        if name in {"review-sales", "serve"}:
+            sub.add_argument("--paper-sales", type=Path, required=name == "review-sales",
+                             help="Local book of simulated fill receipts")
+            sub.add_argument("--sales-limit", type=int, help="Latest 0 to 100 lots (default 20)")
         if name in {"replay-horizons", "serve"}:
             sub.add_argument("--peer-momentum", action="store_true",
                              help="Compare frozen forecasts with prior market and peer momentum corrections")
@@ -258,6 +264,9 @@ def parser():
 
 def run(args):
     if args.command == "demo":
+        if args.format == "sales":
+            from .paper_sales import write_sales_demo
+            return write_sales_demo(args.output, args.market)
         if args.format == "stops":
             from .stop_demo import write_stop_demo
             return write_stop_demo(args.output, args.market)
@@ -333,6 +342,15 @@ def run(args):
     if args.command == "review-notices":
         from .notices import review_notices
         return review_notices(market, args.notices, args.cost_bps, capital)
+    sales = None
+    if args.command in ("serve", "review-sales"):
+        if args.paper_sales:
+            from .paper_sales import review_sales
+            sales = review_sales(market, args.paper_sales, detail_limit=20 if args.sales_limit is None else args.sales_limit)
+            if args.command == "review-sales":
+                return sales
+        elif args.sales_limit is not None:
+            raise ValueError("Use --paper-sales to specify a sales limit")
     reactions = None
     if args.command == "review-reactions" or args.command == "serve" and args.reactions:
         from .reactions import review_reactions
@@ -415,7 +433,7 @@ def run(args):
                                        or args.peer_momentum):
                 raise ValueError("Specify --horizon-replay with historical replay settings")
             return serve(market, evaluate(market, args.snapshot) if args.snapshot else None,
-                         history=history, quotes=quotes, horizon_replay=comparison, reactions=reactions)
+                         history=history, quotes=quotes, horizon_replay=comparison, reactions=reactions, sales=sales)
         result = pick_stocks(market, history=history, ticker=args.ticker, limit=args.limit,
                              basis=args.basis, direction=args.direction, change=args.change, updated=args.updated,
                              previous_direction=args.previous_direction, compare_sessions=args.compare_sessions,

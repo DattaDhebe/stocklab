@@ -252,6 +252,33 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(pick["previous"]["sector_review"], "pending")
             self.assertEqual(pick["quote_observation"]["status"], "discrepancy")
 
+    async def test_paper_sale_audit_is_read_only_and_fixed_at_startup(self):
+        async def cli(*args):
+            return json.loads(await asyncio.to_thread(subprocess.check_output, [*CLI, *args], timeout=60))
+
+        folder = Path(self.snapshot[1]).parent
+        book, prices = folder / "paper.json", folder / "prices.json"
+        for kind, path in (("sales", book), ("evidence", prices)):
+            await cli("demo", "--market", "uk", "--format", kind, "--output", str(path))
+        args = ["--evidence", str(prices), "--as-of", "2025-12-31", "--paper-sales", str(book), "--sales-limit", "1"]
+        expected = await cli("review-sales", *args)
+        params = StdioServerParameters(command=CLI[0], args=[*CLI[1:], "serve", *args])
+        async with stdio_client(params) as streams, ClientSession(*streams) as client:
+            await client.initialize()
+            tools = (await client.list_tools()).tools
+            self.assertEqual(len(tools), 11)
+            tool = next(t for t in tools if t.name == "review_sales")
+            self.assertTrue(tool.annotations.readOnlyHint)
+            self.assertFalse(tool.annotations.openWorldHint)
+            self.assertEqual(tool.inputSchema["properties"], {})
+            self.assertIn("economic", tool.outputSchema["required"])
+            book.write_text("{}")
+            prices.write_text("{}")
+            response = await client.call_tool("review_sales", {})
+            self.assertEqual(response.structuredContent, expected)
+            self.assertEqual(expected["details_omitted"], 3)
+            self.assertEqual(expected["economic"]["breakeven"], 1)
+
     async def test_historical_horizon_tool_is_opt_in_and_only_uses_the_startup_book(self):
         async def cli(*args):
             return json.loads(await asyncio.to_thread(subprocess.check_output, [*CLI, *args], timeout=60))

@@ -4,11 +4,12 @@ import json
 import unittest
 from copy import deepcopy
 from datetime import date, datetime, timedelta
-from decimal import Inexact, localcontext
+from decimal import Decimal, Inexact, localcontext
 from fractions import Fraction
 
-from stock_pick_lab.economics import _terms
+from stock_pick_lab.economics import _size, _terms
 from stock_pick_lab.evidence import Evidence, _Manifest
+from stock_pick_lab.horizon_position import HorizonPosition
 from stock_pick_lab.horizon_sale import replay_sale
 from tests.test_evidence import fixture
 
@@ -133,6 +134,61 @@ class HorizonSaleTests(unittest.TestCase):
         result = run_sale(data)
         self.assertEqual((result["net_pnl"], result["gross_return"], result["net_return"]), (0, 0, 0))
         self.assertFalse(result["sale_rise"] or result["win"])
+        self.assertEqual(result["sale_labels"]["price"]["result"], "breakeven")
+        self.assertEqual(result["sale_labels"]["economic"]["result"], "breakeven")
+
+    def test_equal_display_prices_do_not_hide_tiny_realized_signs(self):
+        data = history(cost_bps=0)
+        bar(data, 1, low=100)
+        for sign, outcome in ((-1, "loss"), (0, "breakeven"), (1, "win")):
+            with self.subTest(sign=sign):
+                target = (Fraction("100.05") + Fraction(sign, 10**24)) / Fraction(".9995")
+                result = run_sale(data, levels=((300 - target) / 2, target))
+                self.assertEqual(result["entry"], result["exit"])
+                self.assertEqual(result["win"], sign > 0)
+                self.assertEqual(result["sale_rise"], sign > 0)
+                labels = result["sale_labels"]
+                self.assertEqual(labels["price_rise"], sign > 0)
+                self.assertEqual(labels["price"], labels["economic"])
+                self.assertEqual(labels["price"]["result"], outcome)
+                self.assertEqual(Decimal(labels["price"]["net_pnl"]), sign * Decimal("99e-24"))
+
+    def test_local_turnover_after_split_and_settled_income_reconcile_once_for_both_paths(self):
+        ticket = {"name": "ticket", "increment": .01, "fixed": .15}
+        charges = {"version": 2, "buy": [ticket], "sell": [ticket],
+                   "session": [dict(ticket, name="daily", fixed=.1)]}
+        data = history(cost_bps=0, charges=charges, unit_scale=.01, lot_size=10)
+        bar(data, 0, volume=10500)
+        action(data, 2, kind="split", numerator=2, denominator=1)
+        bar(data, 2, open=50, high=51, low=49, close=50)
+        paid = data["sessions"][202]
+        action(data, 3, kind="dividend", amount=5, pay_date=paid["date"], settled_at=paid["close"])
+        bar(data, 3, open=45, low=44, high=49, close=47)
+        view, row, signal, period, terms, capital, levels = inputs(data)
+        sale = replay_sale(view, row, signal, period, terms, capital, levels)
+        self.assertEqual((sale["quantity"], sale["exit_quantity"]), (100, 200))
+        self.assertFalse(sale["sale_rise"])
+        self.assertTrue(sale["win"])
+        labels = sale["sale_labels"]
+        self.assertEqual(labels["version"], 1)
+        self.assertFalse(labels["price_rise"])
+        # Purchase value 100.05, sale value 97.951, two invoices of 0.25.
+        self.assertEqual(Decimal(labels["gross_price_pnl"]), Decimal("-2.099"))
+        self.assertEqual(Decimal(labels["charges"]), Decimal(".5"))
+        self.assertEqual(Decimal(labels["settled_income"]), 10)
+        self.assertEqual(labels["price"]["result"], "loss")
+        self.assertEqual(Decimal(labels["price"]["net_pnl"]), Decimal("-2.599"))
+        self.assertEqual(labels["economic"]["result"], "win")
+        self.assertEqual(Decimal(labels["economic"]["net_pnl"]), Decimal("7.401"))
+        self.assertAlmostEqual(labels["economic"]["net_return_pct"], 100 * sale["net_return"])
+        self.assertAlmostEqual(labels["price"]["net_return_pct"], -259.9 / 100.3)
+        plan = _size(view, row, signal, terms, Decimal(1000), Decimal(50))
+        position = HorizonPosition(row, signal, period, terms, plan, levels)
+        for i in (200, 201):
+            self.assertNotIn("sale_labels", position.advance(view.at(i).market()))
+        funded = position.advance(view.at(202).market())
+        self.assertEqual(funded["sale_labels"], labels)
+        self.assertEqual(position.proceeds - position.cost, Decimal(labels["economic"]["net_pnl"]))
 
     def test_blocked_stop_or_last_sale_never_becomes_a_fill(self):
         for day, fields in ((1, {"low": 96, "volume": 15000}), (15, {"volume": 100}),
@@ -142,6 +198,7 @@ class HorizonSaleTests(unittest.TestCase):
             bar(data, day, **fields)
             result = run_sale(data)
             self.assertEqual(result["status"], "unresolved")
+            self.assertNotIn("sale_labels", result)
             self.assertEqual(result["day"], data["sessions"][199 + day]["date"])
             self.assertIsNone(result["exit"])
             for key in ("net_pnl", "gross_return", "net_return", "sale_rise", "win"):
@@ -155,6 +212,7 @@ class HorizonSaleTests(unittest.TestCase):
             bar(data, 1, open=opening)
             result = run_sale(data, levels=levels)
             self.assertEqual(result["status"], "unfilled")
+            self.assertNotIn("sale_labels", result)
             self.assertIsNone(result["entry"])
         data = history(lot_size=10, unit_scale=.01)
         bar(data, 0, volume=3199)
@@ -179,6 +237,7 @@ class HorizonSaleTests(unittest.TestCase):
             bar(same, 1, high=108)
             result = run_sale(same, multiple=multiple)
             self.assertEqual(result["costs"], 4 * multiple)
+            self.assertEqual(Decimal(result["sale_labels"]["charges"]), 4 * multiple)
             self.assertEqual(result["charge_timing"], "same_session")
 
     def test_split_translates_targets_and_price_return_uses_the_actual_share_count(self):
@@ -212,7 +271,9 @@ class HorizonSaleTests(unittest.TestCase):
         data = history()
         action(data, 2, kind="dividend", amount=10)
         bar(data, 2, open=90, low=89, high=98, close=97)
-        self.assertEqual(run_sale(data)["reason"], "dividend_unresolved")
+        pending = run_sale(data)
+        self.assertEqual(pending["reason"], "dividend_unresolved")
+        self.assertNotIn("sale_labels", pending)
         payment = data["sessions"][206]
         data["actions"][0].update(pay_date=payment["date"], settled_at=payment["close"])
         result = run_sale(data)

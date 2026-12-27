@@ -24,6 +24,9 @@ jobs:
           stock-pick-lab demo --market us --output demo.csv
           stock-pick-lab overview --data demo.csv --as-of 2025-12-31 --exchange XNAS --benchmark INDEX:DEMO_US
           stock-pick-lab demo --market uk --format evidence --output demo.evidence.json
+          stock-pick-lab demo --market uk --format sales --output demo.sales.json
+          stock-pick-lab review-sales --evidence demo.evidence.json --paper-sales demo.sales.json --as-of 2025-12-31 --sales-limit 0 > sales.json
+          python -c 'import json; r = json.load(open("sales.json")); p = r["price"]; assert p["completed"] == 3 and p["wins"] == p["losses"] == p["breakeven"] == r["states"]["open"] == 1 and not r["details"] and not r["verified_accuracy"]'
           stock-pick-lab data-health --evidence demo.evidence.json --as-of 2025-12-31
           stock-pick-lab review-reactions --evidence demo.evidence.json --as-of 2025-12-31 --reaction-limit 1 > reactions.json
           python -c 'import json; r = json.load(open("reactions.json")); s = r["available"]["sentiment"]; assert s["groups"] > 1 and len(s["details"]) == 1 and s["spacing"]["5"]["excluded"]["groups"] and not r["verified_accuracy"]'

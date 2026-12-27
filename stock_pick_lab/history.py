@@ -98,6 +98,7 @@ def _sale_result(item, fill):
         "sale_above_entry": rose, "net_win": won,
         "profit_correct": correct(item.profit_probability, won),
         "sale_rise_correct": correct(item.sale_rise_probability, rose),
+        **fill.sale_fields(),
     }
 
 

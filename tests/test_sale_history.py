@@ -3,15 +3,93 @@
 import json
 import unittest
 from copy import deepcopy
+from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
 from unittest.mock import patch
 
 from stock_pick_lab import forecasts
-from stock_pick_lab.economics import _fill
+from stock_pick_lab.economics import _fill, _terms
 from stock_pick_lab.evidence import Evidence, _Manifest
 from stock_pick_lab.history import load_forecast_history
 from tests import test_profit_book
+from tests.test_economics import Tape
+
+
+class FixedSaleLabelsTest(unittest.TestCase):
+    def test_flat_execution_and_tiny_losses_are_not_rounded_into_wins_or_breakevens(self):
+        tape = Tape()
+        # Opposite slippage on these opening and closing prices exactly cancels.
+        tape.edit(1, open=99.95)
+        for fee, close, result in ((0, 100.05, "breakeven"), (10, 100.05, "loss"),
+                                   (1e-120, 100.05, "loss"), (0, 100.05000000001, "win"),
+                                   (0, 100.04999999999, "loss")):
+            with self.subTest(fee=fee, close=close):
+                tape.edit(5, close=close)
+                fill = tape.outcome(cost_bps=fee)
+                labels = fill["sale_labels"]
+                qty = fill["quantity"]
+                buy = Decimal("99.95") * Decimal("1.0005") * qty
+                sell = Decimal(str(close)) * Decimal(".9995") * qty
+                charges = (sell + buy) * Decimal(str(fee)) / 20000
+                self.assertEqual(Decimal(labels["gross_price_pnl"]), sell - buy)
+                self.assertEqual(Decimal(labels["charges"]), charges)
+                self.assertEqual(Decimal(labels["price"]["net_pnl"]), sell - buy - charges)
+                self.assertEqual(labels["price"]["result"], result)
+                self.assertEqual(labels["economic"], labels["price"])
+                self.assertEqual(labels["price_rise"], sell > buy)
+                if fee != 10:
+                    self.assertEqual(fill["net_pct"], 0)
+
+    def test_split_then_dividend_accounts_for_sold_shares_and_itemized_charges_once(self):
+        tape = Tape()
+        tape.cost_bps = 0
+        tape.unit_scale = .01
+        tape.charges = {"version": 1, "buy": [{"name": "entry", "fixed": .1, "increment": .01}],
+                        "sell": [{"name": "sale", "fixed": .2, "increment": .01}]}
+        tape.actions = [
+            {"kind": "split", "ex_date": tape.sessions[-4], "factor": 2, "known_before_open": True},
+            {"kind": "dividend", "ex_date": tape.sessions[-3], "amount": 1, "known_before_open": True,
+             "pay_date": tape.sessions[-2], "settled": True},
+        ]
+        for offset in range(2, 6):
+            tape.edit(offset, open=50, low=49, high=51, close=49.5, volume=100000)
+        fill = tape.outcome()
+        labels = fill["sale_labels"]
+        quantity = fill["quantity"]
+        self.assertEqual(fill["exit_capacity"]["required_shares"], quantity * 2)
+        gross = (Decimal("49.5") * 2 * Decimal(".9995") - Decimal("100.05")) * quantity / 100
+        income = Decimal(quantity * 2) / 100
+        self.assertEqual(Decimal(labels["gross_price_pnl"]), gross)
+        self.assertEqual(Decimal(labels["charges"]), Decimal(".3"))
+        self.assertEqual(Decimal(labels["settled_income"]), income)
+        self.assertEqual(Decimal(labels["price"]["net_pnl"]), gross - Decimal(".3"))
+        self.assertEqual(Decimal(labels["economic"]["net_pnl"]), gross + income - Decimal(".3"))
+        self.assertEqual(fill["gross_pnl"], float(gross + income))
+        self.assertEqual((labels["price"]["result"], labels["economic"]["result"]), ("loss", "win"))
+
+    def test_completed_report_must_match_execution_sign_and_cash(self):
+        tape = Tape()
+        plan = tape.capture()["choices"][0]
+        fill = _fill(tape, plan, tape.sessions[199], tape.sessions[200:], _terms(tape, None, 100000))
+        for change in ({"profit": fill.profit - 1}, {"sale_above_entry": not fill.sale_above_entry},
+                       {"outlay": fill.outlay + 1}, {"gross_pnl": fill.gross_pnl + 1}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                replace(fill, **change).report()
+
+    def test_stop_on_entry_day_uses_only_incremental_session_fees(self):
+        for offset, fee in ((1, 3), (2, 6)):
+            tape = Tape()
+            tape.cost_bps = 0
+            tape.charges = {"version": 2, "buy": [], "sell": [],
+                            "session": [{"name": "service", "fixed": 3, "increment": 1}]}
+            tape.edit(offset, low=95)
+            sale = tape.outcome()
+            labels = sale["sale_labels"]
+            self.assertEqual(sale["reason"], "stop")
+            self.assertEqual(Decimal(labels["charges"]), fee)
+            self.assertEqual(Decimal(labels["price"]["net_pnl"]), Decimal(labels["gross_price_pnl"]) - fee)
+            self.assertEqual(labels["price"], labels["economic"])
 
 
 class SaleHistoryTest(unittest.TestCase):
@@ -122,6 +200,38 @@ class SaleHistoryTest(unittest.TestCase):
         self.assertLess(fill["exit"], fill["entry"])
         self.assertIs(last["sale_forecast"]["normal"]["sale_above_entry"], True)
         self.assertIs(last["sale_forecast"]["normal"]["sale_rise_correct"], True)
+        self.assertIs(fill["sale_labels"]["price_rise"], True)
+
+    def test_settlement_can_change_net_without_rewriting_price_or_missing_outcomes(self):
+        self.book.reserve(253, .6, .2, .8)
+        data = deepcopy(self.case.data)
+        sessions = data["sessions"]
+        data["bars"][2 * 258].update(low=124.8, close=125)
+        data["actions"] = [{
+            "ticker": self.ticker, "issuer": "CITY", "kind": "dividend", "amount": 2,
+            "known_at": sessions[254]["decision"], "ex_date": sessions[255]["date"],
+            "pay_date": sessions[257]["date"],
+        }]
+        pending = self.latest(data=data)
+        data["actions"][0]["settled_at"] = sessions[257]["decision"]
+        settled = self.latest(data=data)
+        for name in ("normal", "doubled"):
+            self.assertEqual(pending[name]["execution"]["reason"], "dividend_unresolved")
+            self.assertNotIn("sale_labels", pending[name]["execution"])
+            self.assertNotIn("sale_labels", pending["sale_forecast"][name])
+            sale = settled["sale_forecast"][name]
+            execution = settled[name]["execution"]
+            labels = sale["sale_labels"]
+            self.assertEqual(labels, execution["sale_labels"])
+            self.assertIsNot(labels["price"], execution["sale_labels"]["price"])
+            self.assertEqual(Decimal(labels["settled_income"]), 2 * execution["quantity"])
+            self.assertEqual(labels["price"]["result"], "loss")
+            self.assertEqual(labels["economic"]["result"], "win")
+            self.assertEqual(float(labels["economic"]["net_pnl"]), sale["net_pnl"])
+            self.assertFalse(sale["sale_above_entry"])
+            self.assertTrue(sale["net_win"])
+            self.assertTrue(sale["profit_correct"])
+            self.assertTrue(sale["sale_rise_correct"])
 
     def test_unselected_watch_row_still_has_a_sale_but_an_exclusion_does_not(self):
         data = deepcopy(self.case.data)

@@ -19,6 +19,7 @@ from .economics import (
     _Terms,
 )
 from .evidence import EvidenceMarket, _require
+from .sale_labels import sale_labels
 
 
 def _money(value):
@@ -190,13 +191,20 @@ class _Position:
         gross_move = (value - Fraction(self.buy)) / Fraction(self.buy)
         outlay = Fraction(self.buy) + Fraction(self.buy_fee)
         net = value - Fraction(bill.total) + Fraction(self.paid) - outlay
+        # Use the two billed turnovers, each with its own share count. The
+        # dividend balance contains settled credits only and enters once.
+        labels = sale_labels(buy_gross=self.buy, sell_gross=gross, buy_cost=self.buy_fee,
+                             sell_cost=bill.total, settled_income=self.paid)
+        _require(labels["price_rise"] == (gross_move > 0)
+                 and labels["economic"]["result"] == ("win" if net > 0 else "loss" if net < 0 else "breakeven"),
+                 "Billed sale outcome disagrees with the exact execution")
         result = self.end(reason, "completed")
         result.update(exit=float(price), exit_quantity=self.shares, distributions=float(self.paid),
                       costs=float(self.buy_fee + bill.total), sell_charges=bill.report(),
                       charge_timing="same_session" if same_session else "separate_sessions",
                       net_pnl=_signed(net), net_return=_signed(net / outlay),
                       gross_return=_signed(gross_move), sale_rise=gross_move > 0, win=net > 0,
-                      label_available_at=self.known.isoformat())
+                      label_available_at=self.known.isoformat(), sale_labels=labels)
         _require(self.known <= self.view.evidence.cutoff, "Unavailable sale outcome")
         self.sale_gross, self.sale_charges = gross, bill.total
         return result

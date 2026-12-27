@@ -154,6 +154,13 @@ For a book with [longer forecasts](horizons.md), try the following request.
 > same issuer. Show me the profit hurdle, expected gross move, current
 > filings and any missing observations. Which forecasts remain ungraded?
 
+For a [simulated sale review](sales.md), supply dated evidence, an as-of
+date and `--paper-sales lots.json` at startup. Call `review_sales()` with
+no arguments. Use `--sales-limit 0` for totals or request up to 100 lots
+(default 20). Check the counts of open lots, missing evidence and pending
+distributions before comparing price and economic results. Selected
+receipts alone cannot measure how well the agent picked stocks.
+
 For a [disclosure review](reactions.md), start the server with dated
 evidence and `--reactions --reaction-limit 10`. This enables
 `review_reactions()`. The limit applies separately to each source and
@@ -187,7 +194,7 @@ ask the following with the same tool enabled.
 > missing sessions or unresolved outcomes. Keep the original call visible.
 
 Add `--peer-momentum` to compare [market and peer adjustments](horizons.md#test-market-and-peer-momentum).
-Both replay options can run alongside `--reactions`.
+Both replay options can run alongside `--reactions` and `--paper-sales`.
 
 > Did yesterday's market and peer moves help predict whether a stock
 > would rise or make money? Show which peers qualified, which forecasts
