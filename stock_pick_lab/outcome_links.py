@@ -90,11 +90,18 @@ def _observation(item, cutoff, *, sale, paired):
 def _components(rows):
     # An explicit ID crosses strategies. The other edges stay within one
     # strategy and require the same listing, event type and exact UTC instant.
+    # A partial copy can use the original position's other clock for matching.
+    # Leave the receipt itself intact so only reported times anchor an issuer.
+    originals = {(row["trade_id"], row["ticker"]): row for row in rows if "net_minor" in row}
     references = defaultdict(list)
     edges = []
     for i, row in enumerate(rows):
         keys = [row["trade_id"]]
-        keys.extend((row["strategy"], row["ticker"], k, row[k]) for k in _EVENTS if row[k])
+        original = originals.get((row["trade_id"], row["ticker"]), row)
+        for event in _EVENTS:
+            instant = row[event] or original[event]
+            if instant is not None:
+                keys.append((row["strategy"], row["ticker"], event, instant))
         edges.append(keys)
         for key in keys:
             references[key].append(i)

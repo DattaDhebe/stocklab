@@ -58,6 +58,67 @@ class OutcomeReviewTests(unittest.TestCase):
         self.assertEqual(result["training_uses"], 3)
         self.assertEqual(result["receipts"], 4)
 
+    def test_shared_id_supplies_the_other_clock_for_issuer_overlap(self):
+        original = sale()
+        concurrent = sale("second", strategy="parallel", ticker="XLON:Q", issuer="FIRM",
+                          signal_at=at(10), opened_at=at(11), net_minor=-70)
+        for missing, present in (("signal_at", "opened_at"), ("opened_at", "signal_at")):
+            bridge = link(ticker=original["ticker"], **{missing: None, present: original[present]})
+            evidence = link("local", ticker=original["ticker"], issuer="FIRM",
+                            **{missing: original[missing], present: None})
+            for order in itertools.permutations([bridge, evidence]):
+                for sales in ((original, concurrent), (concurrent, original)):
+                    with self.subTest(missing=missing, first=order[0]["trade_id"], sale=sales[0]["trade_id"]):
+                        report = self.review(book(*sales, receipts=order))
+                        total = report["overall"]
+                        self.assertEqual((total["completed"], total["net_minor"]), (2, 40))
+                        self.assertEqual((total["non_overlapping"], total["overlap"], total["unresolved_issuer"]),
+                                         (1, 1, 0))
+                        self.assertEqual(report["by_strategy"]["slow"]["non_overlapping"], 1)
+                        self.assertEqual(report["by_strategy"]["parallel"]["non_overlapping"], 1)
+
+    def test_recovered_clock_stays_local_to_the_receiving_strategy_and_listing(self):
+        original = sale()
+        bridge = link(ticker=original["ticker"])
+        evidence = link("local", ticker=original["ticker"], issuer="FIRM", signal_at=None, opened_at=at(9))
+        # An explicit alias on the receiving copy does not declare the original
+        # ticker there. A matching clock on that other listing is insufficient.
+        for pair in ((link(), evidence), (bridge, {**evidence, "ticker": "XLON:Q"}),
+                     (bridge, {**evidence, "strategy": "unrelated"}),
+                     (bridge, {**evidence, "opened_at": at(9)[:-1] + ".0000000001Z"}),
+                     (bridge, {**evidence, "opened_at": at(8)}),
+                     ({**bridge, "trade_id": "unrelated"}, evidence)):
+            for order in itertools.permutations(pair):
+                with self.subTest(receipts=order):
+                    result = self.review(book(original, receipts=order))["overall"]
+                    self.assertEqual((result["unresolved_issuer"], result["non_overlapping"]), (1, 0))
+
+    def test_opposite_partial_clocks_cannot_disguise_a_duplicate_outcome(self):
+        original = sale()
+        duplicate = sale("copy", strategy="parallel")
+        bridge = link(ticker=original["ticker"])
+        opening = link("copy", ticker=original["ticker"], signal_at=None, opened_at=at(9))
+        for order in itertools.permutations([bridge, opening]):
+            for sales in ((original, duplicate), (duplicate, original)):
+                with self.subTest(first=order[0]["trade_id"], sale=sales[0]["trade_id"]), self.assertRaises(ValueError):
+                    self.review(book(*sales, receipts=order))
+
+    def test_recovered_clock_never_supplies_or_replaces_a_training_time(self):
+        for original, bundle, threshold, fields in ((sale(), book, at(16), {}),
+                                                     (paired_sale(), paired_book, at(17), {"ranking_zone": None})):
+            bridge = link(ticker=original["ticker"], trained_at=at(18), **fields)
+            other = link("local", ticker=original["ticker"], signal_at=None, opened_at=at(9), **fields)
+            for use, count in ((None, 1), (at(18), 1), (at(19), 2), (threshold, None)):
+                for order in itertools.permutations([bridge, {**other, "trained_at": use}]):
+                    with self.subTest(boundary=threshold, use=use, first=order[0]["trade_id"]):
+                        data = bundle(original, receipts=order)
+                        if count is None:
+                            with self.assertRaises(ValueError):
+                                self.review(data)
+                        else:
+                            result = self.review(data)
+                            self.assertEqual((result["training_uses"], result["receipts"]), (count, 2))
+
     def test_transitive_aliases_survive_reordering_and_preserve_actual_sales(self):
         # On the receiving strategy one receipt names the signal and another
         # names the open. The intermediate ID bridges a third strategy's clock.

@@ -77,6 +77,12 @@ event still count as two records in `receipts`.
   those links in any order and rejects contradictory clocks, duplicate outcomes
   and ticker reassignment within a strategy. Split reassigned tickers into
   separate reviews.
+- When a receipt gives the original position's ID and exchange-qualified
+  ticker, StockLab can use its missing signal or opening time to match other
+  receipts in the receiving strategy. For example, one copy might record
+  only the signal and a second local record only the opening. A match can
+  reveal a duplicate sale. A different ticker still needs an explicit link.
+  This check never fills in issuer evidence, training times or delivery times.
 - Supply a stable issuer or `null`. A ticker mapping learned at another time
   can identify an issuer only with an explicit issuer observation for the
   same strategy, event type and instant. A nearby time cannot fill a gap.
