@@ -53,7 +53,10 @@ class _MatchedStudy:
             self._years[day.year] = {k: Counter() for k in _GROUPS}
         while self._pending and self._pending[0][0] < day:
             self._through, batch = self._pending.popleft()
-            self._fit.add_batch(batch)
+            self._release(self._through, batch)
+
+    def _release(self, end, batch):
+        self._fit.add_batch(batch)
 
     def _remember(self, rank, item, models, inputs):
         self._offers[rank] = item, models, inputs

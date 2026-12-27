@@ -29,7 +29,8 @@ def _row(day, session, cutoff):
     interval = ((session.calendar_start.isoformat(), session.calendar_end.isoformat())
                 if status in ("current", "expired") else None)
     return (str(day), session.opening.isoformat(), session.close.isoformat(), session.decision.isoformat(),
-            status, interval, canonical(receipt) if receipt and available_by(receipt, cutoff) else None)
+            status, interval, canonical(receipt) if receipt and available_by(receipt, cutoff) else None,
+            *session.review_terms(cutoff))
 
 
 def window_digest(market, index, *, through=None):

@@ -446,7 +446,7 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
         args.extend(["--funded-horizons", "--peer-momentum", "--recover-sales", "--rsi-momentum",
                      "--retry-after-receipt", "--positive-feedback", "--quantity-model", "--opening-cap",
                      "--forecast-deviation", "--training-spacing", "--gross-correction", "--order-review",
-                     "--account-dependence", "--stop-correction"])
+                     "--account-dependence", "--stop-correction", "--recency"])
         expected = await cli("replay-horizons", *args)
         params = StdioServerParameters(command=CLI[0], args=[*CLI[1:], "serve", *args, "--horizon-replay",
                                                            "--reactions", "--reaction-limit", "1"])
@@ -469,6 +469,8 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(expected["spacing_review"]["unknown"], 12)
             self.assertEqual(expected["gross_review"]["unknown"], 10)
             self.assertEqual(expected["stop_review"]["unknown"], 16)
+            self.assertEqual(expected["recency_review"]["unknown"], 12)
+            self.assertIn("recent", expected["funded"]["scenarios"][0]["recency_matches"])
             self.assertIn("gross_correction", expected["swing"])
             self.assertTrue(all(s["order_review"]["gross_fit"]["reconciled"]
                                 for s in expected["funded"]["scenarios"]))
@@ -489,6 +491,7 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("funded", tool.outputSchema["required"])
             self.assertIn("account_dependence", json.dumps(tool.outputSchema))
             self.assertIn("stop_review", tool.outputSchema["required"])
+            self.assertIn("recency_review", tool.outputSchema["required"])
             self.assertEqual(expected["funded"]["account_dependence"]["controls_verified"], 8)
             self.assertEqual(len(expected["funded"]["scenarios"]), 4)
             self.assertTrue(tool.annotations.readOnlyHint)

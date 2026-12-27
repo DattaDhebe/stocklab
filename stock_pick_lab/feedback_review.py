@@ -50,18 +50,25 @@ def _funded(funding, cohort, costs, start, end, *, name="feedback", schedule=Non
         if (not days or type(case.get("planned_dates")) is not int or case["planned_dates"] != len(days)
                 or case["first_signal"] != str(days[0]) or case["last_signal"] != str(days[-1])):
             return {}, dict(span, reason="different_signal_schedule")
-    for side in ("refit", name):
+    control = "spaced" if name == "recent" else "refit"
+    # An idle but complete recency account fails the positive-profit test
+    # even when the control also had no purchases. Other checks need both.
+    for side in ((name, control) if name == "recent" else (control, name)):
         book = case.get(side, {})
         completed = book.get("sales", {}).get("completed", 0)
         span[side + "_sales"] = completed
+        if (side == "recent" and type(completed) is int and completed == 0 and "completed" in book.get("sales", {})
+                and book.get("complete") is True and book.get("halt") is None
+                and not any(book.get(k, 0) for k in ("pending_orders", "open_positions", "unresolved"))):
+            return {"positive_net": False}, dict(span, reason="idle_account")
         if not book.get("complete") or book.get("halt") or not completed:
             return {}, dict(span, reason="unfinished_or_no_sales")
-        if name in ("deviation", "spaced") and (
+        if name in ("deviation", "spaced", "recent") and (
             book["complete"] is not True or type(completed) is not int or completed < 0
             or any(book.get(k, 0) != 0 for k in ("pending_orders", "open_positions", "unresolved"))
         ):
             return {}, dict(span, reason="unfinished_or_no_sales")
-    checks = (case.get(name + "_vs_refit") or {}).get("checks", {})
+    checks = (case.get(f"{name}_vs_{control}") or {}).get("checks", {})
     return checks, dict(span, reason=None if checks else "missing_pair")
 
 
@@ -138,7 +145,7 @@ def _comparison_sample(comparison, period, years, group, name):
         if (any(type(n) is not int or n < 0 for n in values)
                 or type(sample.get(field, 0)) is not int or sum(values) != sample.get(field, 0)):
             supported = False
-    delta = name + "_minus_refit"
+    delta = name + ("_minus_spaced" if name == "recent" else "_minus_refit")
     summary = {key: deepcopy(sample.get(key)) for key in (*fields, delta)}
     summary.update(completed_by_year={year: row.get("completed", 0) for year, row in rows.items()},
                    adjusted_by_year={year: row.get("adjusted", 0) for year, row in rows.items()},
@@ -179,6 +186,12 @@ def spacing_review(report, *, schedule=None):
                               "activation timing and has no vote in the fixed checks.")
 
 
+def recency_review(report, *, schedule=None):
+    """Compare date weights with identical activation, scoring and issuer spacing."""
+    return _review_comparison(report, schedule, "recency", "recent",
+                              "The historical recency comparison changes only the date weights.")
+
+
 def _review_comparison(report, schedule, section, name, scope):
     data = report["swing"][section]
     first, last = data["warmup_year"], data["follow_up_year"]
@@ -207,7 +220,8 @@ def _review_comparison(report, schedule, section, name, scope):
         checks = {key: False if flag is False else None for key, flag in checks.items()}
     return {
         **_summary(data, checks, isolated, accounts, [
-            scope + " The fixed swing comparison uses the refit as its control.",
+            scope + (" The spaced model is the control." if name == "recent" else
+                     " The fixed swing comparison uses the refit as its control."),
             "Review unresolved sales separately. Every tested year needs completed, adjusted forecasts.",
             "Incomplete schedules cannot pass. Even twelve passes require independent evaluation.",
         ]),

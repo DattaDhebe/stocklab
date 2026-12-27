@@ -1,5 +1,7 @@
 """Preserve the full precision of an external calendar document receipt."""
 
+import hashlib
+import json
 import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -64,3 +66,58 @@ def canonical(receipt: Receipt) -> str:
     if isinstance(receipt, PreciseReceipt):
         return str(receipt)
     return _utc(receipt).isoformat()
+
+
+@dataclass(frozen=True, slots=True)
+class Inventory:
+    """Immutable summary of supplied claims, without access to the source documents."""
+
+    review_id: str
+    verified_at: datetime
+    digest: str
+    documents: tuple[tuple[str, str, int], ...]
+
+
+def parse_inventory(value: dict) -> Inventory:
+    """Check a named calendar review and all receipts without fetching or opening documents."""
+    from .evidence import _clock, _require, _source_id
+
+    def identifier(name):
+        _require(type(name) is str, "Expected an opaque calendar identifier")
+        return _source_id(name)
+
+    keys = {"version", "review_id", "verified_at", "sources", "documents"}
+    _require(type(value) is dict and keys <= value.keys() <= keys | {"reviewer_id"},
+             "Invalid calendar review fields")
+    version = value["version"]
+    _require(type(version) is int and version in (1, 2), "Unsupported calendar review version")
+    name = identifier(value["review_id"])
+    reviewer = identifier(value.get("reviewer_id")) if version == 2 or "reviewer_id" in value else None
+    verified = _clock(value["verified_at"])
+    sources, docs = value["sources"], value["documents"]
+    _require(type(sources) is list and type(docs) is list and 1 <= len(sources) <= (40 if version == 1 else 96)
+             and len(sources) == len(docs), "Incomplete or oversized calendar inventory")
+    remaining = {identifier(k) for k in sources}
+    _require(len(remaining) == len(sources), "Repeated calendar source")
+    sizes, receipts = {}, []
+    total = 0
+    for item in docs:
+        _require(type(item) is dict and item.keys() == {"source_id", "sha256", "bytes", "received_at"},
+                 "Invalid calendar document fields")
+        key, digest, size = identifier(item["source_id"]), item["sha256"], item["bytes"]
+        _require(key in remaining, "Repeated or undeclared calendar receipt")
+        remaining.remove(key)
+        _require(type(digest) is str and re.fullmatch("[0-9a-f]{64}", digest)
+                 and type(size) is int and 1 <= size <= 10_000_000 and sizes.setdefault(digest, size) == size,
+                 "Invalid or conflicting calendar document")
+        total += size
+        receipt = parse_receipt(item["received_at"])
+        _require(available_by(receipt, verified), "Document receipt after calendar verification")
+        receipts.append((key, digest, size, canonical(receipt)))
+    _require(total <= 64_000_000, "Oversized calendar document inventory")
+    # The matched source IDs are already present in the receipt tuples.
+    receipts.sort()
+    normalized = (version, name, reviewer, verified.isoformat(), receipts)
+    encoded = json.dumps(normalized, separators=(",", ":")).encode()
+    documents = tuple((key, digest, size) for key, digest, size, _ in receipts)
+    return Inventory(name, verified, hashlib.sha256(encoded).hexdigest(), documents)

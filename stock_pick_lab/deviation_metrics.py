@@ -21,7 +21,7 @@ def _predictions(models, names=_NAMES):
         return None
     _require(isinstance(models, dict) and models.keys() == set(names), "Expected matched forecasts")
     values = {k: _prediction(v) for k, v in models.items()}
-    _require(all(values["refit"][0] == values[name][0] for name in names[3:]),
+    _require(all(values[names[2]][0] == values[name][0] for name in names[3:]),
              "Correction changed expected gross return")
     return values
 
@@ -76,6 +76,7 @@ class Sample:
 
     names = _NAMES
     candidate = "deviation"
+    control = "refit"
 
     def __init__(self):
         self.raw = Counter()
@@ -102,7 +103,7 @@ class Sample:
         with localcontext(prec=3300):
             if status == "unresolved":
                 for i, target in enumerate(_TARGETS, 1):
-                    a, b = paired["refit"][i], paired[self.candidate][i]
+                    a, b = paired[self.control][i], paired[self.candidate][i]
                     alternatives = ((b - a) * (a + b), (b - a) * (a + b - 2))
                     self.unknown[target].append((min(alternatives), max(alternatives)))
             if status == "completed":
@@ -122,7 +123,7 @@ class Sample:
     def report(self):
         n = self.scored["completed"]
         with localcontext(prec=3300):
-            difference = {k: self.targets[self.candidate][k].squared - self.targets["refit"][k].squared
+            difference = {k: self.targets[self.candidate][k].squared - self.targets[self.control][k].squared
                           for k in _TARGETS}
             delta = {k: _sensitivity(difference[k], n, self.unknown[k]) for k in _TARGETS}
         delta["lower_profit_brier"] = difference["profit"] < 0 if self.adjusted else None
@@ -130,7 +131,7 @@ class Sample:
             delta["no_higher_" + key + "_brier"] = difference[key] <= 0 if self.adjusted else None
         return {**self.counts(), "net_pnl": _ratio(self.net, 1) if n else None,
                 "models": {k: {name: item.report() for name, item in targets.items()}
-                           for k, targets in self.targets.items()}, self.candidate + "_minus_refit": delta}
+                           for k, targets in self.targets.items()}, f"{self.candidate}_minus_{self.control}": delta}
 
 
 def check_vote(offer):

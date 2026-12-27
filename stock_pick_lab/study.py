@@ -30,7 +30,8 @@ def _calendar_rows(market, count):
         schedule.append((day.isoformat(), session.opening.isoformat(), session.close.isoformat(),
                          session.decision.isoformat(), session.calendar_start.isoformat() if known else None,
                          session.calendar_end.isoformat() if known else None,
-                         canonical(received) if received and available_by(received, evidence.cutoff) else None))
+                         canonical(received) if received and available_by(received, evidence.cutoff) else None,
+                         *session.review_terms(evidence.cutoff)))
         if len(schedule) == count:
             break
     return schedule

@@ -10,7 +10,7 @@ from tempfile import NamedTemporaryFile
 from zoneinfo import ZoneInfoNotFoundError
 
 from .arithmetic import checked_float
-from .calendar_receipts import canonical, parse_receipt
+from .calendar_receipts import canonical, parse_inventory, parse_receipt
 from .evidence import (
     _FIELDS,
     Evidence,
@@ -75,6 +75,8 @@ def _claim(group, row):
     for key, value in row.items():
         if group == "sessions" and key == "calendar_received_at":
             normalized[key] = canonical(parse_receipt(value))
+        elif group == "sessions" and key == "calendar_review":
+            normalized[key] = parse_inventory(value).digest
         elif key.endswith("_at") or (group == "sessions" and key in {"open", "close", "decision"}):
             normalized[key] = _clock(value).isoformat()
     return _canonical(normalized)

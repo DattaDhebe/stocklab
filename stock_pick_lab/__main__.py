@@ -225,6 +225,8 @@ def parser():
                              help="Enable training spacing and test revised gross returns at the same cost hurdle")
             sub.add_argument("--stop-correction", action="store_true",
                              help="Compare a stop-scaled return forecast with original and percentage estimates")
+            sub.add_argument("--recency", action="store_true",
+                             help="Compare equal date weights with a 365-day half-life on earlier released sales")
             sub.add_argument("--order-review", action="store_true",
                              help="With --funded-horizons, trace proposed quantities, fees and refusals")
             sub.add_argument("--account-dependence", action="store_true",
@@ -626,7 +628,7 @@ def run(args):
                                          forecast_deviation=args.forecast_deviation,
                                          training_spacing=args.training_spacing,
                                          gross_correction=args.gross_correction,
-                                         stop_correction=args.stop_correction,
+                                         stop_correction=args.stop_correction, recency=args.recency,
                                          order_review=args.order_review or dashboard is not None,
                                          account_dependence=args.account_dependence,
                                          quantity_model=args.quantity_model, _quantity_index=quantity_index,
@@ -646,7 +648,8 @@ def run(args):
             if comparison is None and (args.detail_limit is not None or args.reservation_set_id is not None
                                        or args.peer_momentum or args.recover_sales or args.rsi_momentum
                                        or args.positive_feedback or args.forecast_deviation or args.training_spacing
-                                       or args.quantity_model or args.gross_correction or args.stop_correction):
+                                       or args.quantity_model or args.gross_correction or args.stop_correction
+                                       or args.recency):
                 raise ValueError("Specify --horizon-replay with historical replay settings")
             return serve(market, evaluate(market, args.snapshot) if args.snapshot else None,
                          forecast_review=forecast_review, capacity_enabled=args.forecast_capacity,

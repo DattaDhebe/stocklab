@@ -24,7 +24,7 @@ _MODULES = (
     "positive_feedback", "positive_metrics", "provenance", "ranking", "reaction_concentration",
     "reaction_prices", "reactions", "replay",
     "quantity_accounts", "quantity_fits", "quantity_metrics", "quantity_overlap", "quantity_picks", "quantity_review",
-    "research", "rsi_metrics", "rsi_momentum", "sale_labels", "sectors", "shortlist", "snapshot",
+    "recency", "recency_fit", "research", "rsi_metrics", "rsi_momentum", "sale_labels", "sectors", "shortlist", "snapshot",
     "sale_chain", "scenario_overlap", "stop_attribution", "stop_budget", "stop_metrics", "stop_model", "stop_reference",
     "spacing_metrics", "stop_return_metrics", "stop_study", "study", "training_spacing", "validation",
 )

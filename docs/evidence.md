@@ -119,7 +119,8 @@ Fields in the example are required except `sector`, `cost_bps`,
 `actions_reviewed_at` and `actions`. Other optional fields appear below.
 Use UTF-8, JSON numbers, ISO dates and timestamps with a calendar date,
 `T`, seconds and an explicit offset such as `+05:30` or `Z`. Except for
-`calendar_received_at`, fractions must represent an exact number of
+`calendar_received_at` and individual [calendar document receipts](#attach-a-calendar-inventory),
+fractions must represent an exact number of
 microseconds. For example,
 `2025-01-05T17:05:00.123456000Z` represents the same receipt as
 `2025-01-05T17:05:00.123456Z`. A nonzero digit beyond the sixth decimal
@@ -188,7 +189,8 @@ after the requested date.
   unknown. Data health counts sessions with visible `calendar_receipts`,
   lists the number of `invalid_calendar_sessions` and names the earliest
   affected date in `first_invalid_calendar_session`. Receipts and review
-  terms enter the input digest only when known.
+  terms enter the input digest only when known. Optionally
+  [attach a calendar inventory](#attach-a-calendar-inventory) to each covered session.
 * **Inventory.** `actions_reviewed_at` records the time a complete action
   inventory for the venue and session became available, even on a day with
   no actions. Omit it when unknown. A missing or late review within the
@@ -239,6 +241,61 @@ after the requested date.
   evidence separately. Competing claims for one revision remain unresolved
   even if another revision is present.
 
+## Attach a calendar inventory
+
+Use this optional session fragment to record which documents a local reviewer
+checked. Generate the JSON from the exact bytes reviewed. The example uses
+a fictional document. The outer evidence format stays at version 1.
+
+```python
+import hashlib
+import json
+
+document = b"Example holiday notice"
+fragment = {
+  "calendar_known_at": "2025-01-03T12:00:00Z",
+  "calendar_expires_at": "2025-02-01T00:00:00Z",
+  "calendar_review": {
+    "version": 2,
+    "review_id": "january-review",
+    "reviewer_id": "desk-a",
+    "verified_at": "2025-01-03T12:00:00Z",
+    "sources": ["holiday-notice-1"],
+    "documents": [
+      {
+        "source_id": "holiday-notice-1",
+        "received_at": "2025-01-03T11:59:59.999999999Z",
+        "sha256": hashlib.sha256(document).hexdigest(),
+        "bytes": len(document)
+      }
+    ]
+  }
+}
+print(json.dumps(fragment, indent=2))
+```
+
+* Select inventory version 1 for 1–40 sources or version 2 for 1–96.
+  Both require a review ID and the complete inventory. Version 2 also
+  requires a reviewer ID. Use opaque identifiers, never links or local paths.
+* List each source ID once and supply exactly one matching receipt. Each ID
+  identifies one document edition across the file. Give an amendment a new
+  ID. Use 64 lowercase hexadecimal digits for SHA-256 and a positive integer
+  byte count up to 10,000,000 per receipt and 64,000,000 in total per review.
+  Matching digests must agree on byte count, even across reviews.
+* All document receipts and any `calendar_received_at` must arrive by
+  `verified_at`, including fractional seconds beyond six places. Verification
+  must finish by `calendar_known_at`, strictly before expiry. Reuse the same
+  review ID across sessions only with identical timing and inventory. Changing
+  the inventory version or repeating it cannot renew an expired review.
+* Historical decisions, economic snapshots, study plans and forecast windows
+  bind the inventory only once its review is known. Reordering receipts or
+  using an equivalent UTC offset preserves the same evidence. An import
+  cannot replace an earlier inventory. Keep original documents separately.
+
+The toolkit checks the consistency of supplied metadata. It never opens
+documents or contacts a provider. A complete list cannot prove that the
+underlying schedule includes every holiday or was externally verified.
+
 ## Optional events and disclosures
 
 The arrays below use the same `ticker` and `issuer` as the listing.
@@ -287,6 +344,18 @@ dropping it from a revision also creates a conflict. The affected
 comparison remains unknown. A corrected publication date can still
 move a story out of the news window. The lab cannot confirm source
 independence or authenticate local timestamps.
+
+The review considers only claims visible at the decision. If two issuers
+claim the same ticker and filing period or the same ticker and news ID,
+the affected report is disputed. A clean later revision cannot erase the
+conflict. A disputed prior year withholds growth comparisons but leaves
+the current period's ratios available. Ambiguous listing ownership
+withholds both filing and news signals.
+
+A disputed news story suppresses the average if any claimed publication
+time falls inside the lookback. Once all those times are outside, other
+stories can contribute again. Claims on another ticker or an unrelated
+issuer's distinct story never supply a score.
 
 ## Reproducibility
 

@@ -34,6 +34,7 @@ _RSI = ("refit", "rsi")
 _FEEDBACK = ("refit", "feedback")
 _DEVIATION = ("refit", "deviation")
 _SPACING = ("refit", "delayed", "spaced")
+_RECENCY = ("spaced", "recent")
 _SPACING_PAIRS = (("refit", "delayed"), ("delayed", "spaced"), ("refit", "spaced"))
 _GROSS = ("spaced", "gross_fit")
 _STOP_PAIRS = (("spaced", "stop_fit"), ("gross_fit", "stop_fit"))
@@ -93,7 +94,7 @@ def _check_signals(view, rows):
 
 def _check_judgments(rows, peer_momentum, recover_sales, rsi_momentum, positive_feedback, period, quantity_model,
                      opening_cap=False, forecast_deviation=False, training_spacing=False, gross_day=None,
-                     stop_correction=False):
+                     stop_correction=False, recency=False):
     """Validate the shared shortlist before any account can filter a rank away."""
     previous = 0
     seen = set()
@@ -120,7 +121,11 @@ def _check_judgments(rows, peer_momentum, recover_sales, rsi_momentum, positive_
         if training_spacing:
             _require(all(type(row.get(k)) is str and row[k] in _JUDGMENTS for k in ("delayed", "spaced")),
                      "Expected explicit delayed and spaced judgments")
-            spacing_metrics.check_vote(row)
+            if recency:
+                from .recency import check_vote as check_recent
+                check_recent(row)
+            else:
+                spacing_metrics.check_vote(row)
             if gross_day is not None:
                 check_estimate(row, gross_day, stop=stop_correction)
         if positive_feedback:
@@ -168,7 +173,8 @@ class _Pair:
         self.due = days[self.end] if self.end < len(days) else None
         self.benchmark = replace(terms, benchmark_gross=capital) if terms.charges else terms
         self.index_open = self.index_close = self.common = self.through = None
-        pairs = (_REFIT, _RSI, _FEEDBACK, _DEVIATION, _QUANTITY, _CAP, *_SPACING_PAIRS, _GROSS, *_STOP_PAIRS)
+        pairs = (_REFIT, _RSI, _FEEDBACK, _DEVIATION, _QUANTITY, _CAP, *_SPACING_PAIRS, _GROSS, *_STOP_PAIRS,
+                 _RECENCY)
         self.common_by_pair = {p: None for p in pairs if p[1] in methods}
         self.forecasts = {} if "deviation" in methods or "spaced" in methods else None
         self.index_gap = False
@@ -237,7 +243,7 @@ class _Pair:
             # different control must never receive a later isolated outcome.
             excluded = {"feedback_models", "isolated", "deviation_models", "deviation_adjusted",
                         "spacing_models", "spacing_active", "refit_active", "gross_estimate", "gross_fit",
-                        "stop_estimate", "stop_fit"}
+                        "stop_estimate", "stop_fit", "recency_models"}
             for name, key in (("gross_fit", "gross_estimate"), ("stop_fit", "stop_estimate")):
                 if name in self.books:
                     revised[name] = [row[key].corrected for row in rows]
@@ -282,7 +288,7 @@ class _Pair:
                 before, after = self.books[old], self.books[new]
                 change.update(return_change_pp=float(100 * (after.cash - before.cash) / before.initial),
                               max_drawdown_change_pp=float(100 * (after.drawdown - before.drawdown)))
-                if new in ("rsi", "feedback", "deviation", "quantity", "delayed", "spaced", "gross_fit"):
+                if new in ("rsi", "feedback", "deviation", "quantity", "delayed", "spaced", "gross_fit", "recent"):
                     change["checks"] = _account_checks(before, after, require_sales=new != "rsi")
                 if new == "quantity":
                     change["checks"]["at_least_control_net"] = after.cash >= before.cash if after.sales else None
@@ -300,6 +306,9 @@ class _Pair:
         if "spaced" in self.books:
             extra["spacing_matches"] = spacing_metrics.funded_sales(self.forecasts, self.books)
             extra["spacing_attribution"] = _spacing_attribution(self.books, accounts)
+        if "recent" in self.books:
+            from .recency import funded_sales as match_recent
+            extra["recency_matches"] = match_recent(self.forecasts, self.books)
         if "gross_fit" in self.books:
             extra["gross_matches"] = match_returns(self.forecasts, self.books)
         if "stop_fit" in self.books:
@@ -328,7 +337,7 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
                      *, original_span=None, replay_id=None, peer_momentum=False, recover_sales=False,
                      rsi_momentum=False, positive_feedback=False, quantity_pools=None, opening_cap=False,
                      forecast_deviation=False, training_spacing=False, gross_correction=False, order_review=False,
-                     account_dependence=False, stop_correction=False):
+                     account_dependence=False, stop_correction=False, recency=False):
     """Replay original and confirmed batches with optional alternative accounts."""
     _require(isinstance(options, FundingOptions) and schedule, "Expected a planned funded comparison")
     _require(type(peer_momentum) is bool, "Expected an explicit peer momentum flag")
@@ -342,7 +351,8 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
     _require(type(account_dependence) is bool, "Expected an explicit account dependence flag")
     _require(type(stop_correction) is bool, "Expected an explicit stop correction flag")
     gross_correction = gross_correction or stop_correction
-    training_spacing = training_spacing or gross_correction or account_dependence
+    _require(type(recency) is bool, "Expected an explicit recency flag")
+    training_spacing = training_spacing or gross_correction or account_dependence or recency
     _require(type(opening_cap) is bool, "Expected an explicit opening price flag")
     quantity_model = quantity_pools is not None
     if quantity_model or opening_cap or forecast_deviation or training_spacing:
@@ -362,6 +372,8 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
         methods += ("deviation",)
     if training_spacing:
         methods += ("delayed", "spaced")
+    if recency:
+        methods += ("recent",)
     if gross_correction:
         methods += ("gross_fit",)
     if stop_correction:
@@ -416,7 +428,7 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
                     _check_judgments(offers[name][i], peer_momentum, recover_sales, rsi_momentum,
                                      positive_feedback, periods[name] if i + lengths[name] < mature else None,
                                      quantity_model, opening_cap, forecast_deviation, training_spacing,
-                                     days[i] if gross_correction else None, stop_correction)
+                                     days[i] if gross_correction else None, stop_correction, recency)
         cache = {}
         for pair in runs:
             if pair.first <= i <= pair.end:
@@ -497,6 +509,11 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
             "Delayed minus refit measures waiting. Spaced minus delayed measures the change in training "
             "on that schedule. The cash attribution needs all three accounts to finish. Each spacing_matches "
             "sample describes only the named account's completed sales.")
+    if recency:
+        report["recency"] = True
+        report["limitations"].append(
+            "Recent minus spaced changes probability weights only. Inspect recency_matches on each account's "
+            "own completed sales. Both alternatives can only veto original purchases.")
     if gross_correction:
         report["gross_correction"] = True
         report["limitations"][1] = (

@@ -32,9 +32,9 @@ def _execution_calendar(market, index, horizon, count):
         count = len(future)
     if type(count) is not int or not 0 <= count <= len(future):
         raise ValueError("Invalid or shortened execution calendar")
-    # Review availability is evaluated separately. Forecast reservations
-    # also bind which review terms were known at their original decisions.
-    clocks = [(str(day), s.opening.isoformat(), s.close.isoformat(), s.decision.isoformat())
+    # Only inventories already reviewed by the original signal are observable.
+    cutoff = calendar[market.sessions[index]].decision
+    clocks = [(str(day), s.opening.isoformat(), s.close.isoformat(), s.decision.isoformat(), *s.review_terms(cutoff))
               for day, s in future[:count]]
     return {"sessions": count, "through": clocks[-1][0] if clocks else None,
             "sha256": hashlib.sha256(_encode(clocks)).hexdigest()}

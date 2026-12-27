@@ -17,7 +17,13 @@ from statistics import fmean
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .arithmetic import checked_float
-from .calendar_receipts import Receipt, available_by, parse_receipt
+from .calendar_receipts import (
+    Receipt,
+    available_by,
+    canonical,
+    parse_inventory,
+    parse_receipt,
+)
 from .data import _bar, _identity
 from .demo import is_demo
 from .research import LOOKBACK, Market, _features, _rank
@@ -162,13 +168,22 @@ class _Session:
     calendar_end: datetime | None
     calendar_received: Receipt | None
     actions_received: datetime | None
+    review_digest: str | None = None
 
     def valid_at(self, clock):
         return self.calendar_start is None or self.calendar_start <= clock < self.calendar_end
 
+    def review_terms(self, cutoff):
+        """Append visible inventory terms only, keeping existing calendar encodings unchanged."""
+        if self.review_digest is None or self.calendar_start > cutoff:
+            return ()
+        return (self.review_digest, self.calendar_start.isoformat(), self.calendar_end.isoformat(),
+                canonical(self.calendar_received) if self.calendar_received else None)
+
 
 def _calendar(sessions, zone):
     calendar = {}
+    releases, sources, sizes = {}, {}, {}
     previous = None
     for row in sessions:
         day = _day(row["date"])
@@ -184,8 +199,8 @@ def _calendar(sessions, zone):
         inventory = _clock(row["actions_received_at"]) if "actions_received_at" in row else None
         _require(inventory is None or review is not None and inventory <= review,
                  "Action inventory receipt must precede or match its review")
-        start = end = received = None
-        if {"calendar_known_at", "calendar_expires_at", "calendar_received_at"}.intersection(row):
+        start = end = received = digest = None
+        if {"calendar_known_at", "calendar_expires_at", "calendar_received_at", "calendar_review"}.intersection(row):
             _require("calendar_known_at" in row and "calendar_expires_at" in row,
                      "Supply the calendar review start and expiry together")
             start, end = _clock(row["calendar_known_at"]), _clock(row["calendar_expires_at"])
@@ -193,7 +208,18 @@ def _calendar(sessions, zone):
             if "calendar_received_at" in row:
                 received = parse_receipt(row["calendar_received_at"])
                 _require(available_by(received, start), "Calendar receipt arrived after its recorded review")
-        calendar[day] = _Session(opening, close, decision, review, start, end, received, inventory)
+            if "calendar_review" in row:
+                release = parse_inventory(row["calendar_review"])
+                _require(release.verified_at <= start and (not received or available_by(received, release.verified_at)),
+                         "Calendar verification must cover the receipt and precede or match the review")
+                digest = release.digest
+                terms = digest, start, end, received
+                _require(releases.setdefault(release.review_id, terms) == terms, "Conflicting calendar review ID")
+                for source, checksum, length in release.documents:
+                    _require(sources.setdefault(source, checksum) == checksum
+                             and sizes.setdefault(checksum, length) == length,
+                             "Conflicting calendar source or document size across reviews")
+        calendar[day] = _Session(opening, close, decision, review, start, end, received, inventory, digest)
         previous = decision
     return calendar
 
@@ -232,7 +258,7 @@ _AMOUNTS = ("revenue", "net_profit", "operating_cash_flow", "total_debt",
             "cash_and_equivalents", "total_equity")
 _FIELDS = {
     "sessions": ("date open close decision actions_reviewed_at actions_received_at calendar_known_at "
-                 "calendar_expires_at calendar_received_at"),
+                 "calendar_expires_at calendar_received_at calendar_review"),
     "listings": "ticker issuer from through known_at eligible lot_size sector sector_index",
     "sector_reviews": "ticker issuer sector sector_index received_at reviewed_at expires_at",
     "bars": "ticker issuer date open high low close volume received_at revision limit_down limit_up withdrawn",
@@ -358,9 +384,48 @@ class _Manifest:
         return ticker, _label(row["issuer"])
 
 
+def _reports(events, issuers):
+    """Resolve visible versions of each listed issuer's stories and fiscal periods."""
+    groups = defaultdict(list)
+    foreign = {}
+    for ticker, issuer, kind, known, key, revision, terms in events:
+        identity = ticker, kind, key
+        if issuers.get(ticker) == issuer:
+            groups[identity].append((known, revision, terms))
+        else:
+            # A competing issuer may dispute an existing identity. Never add
+            # its statements or news as observations for the listed issuer.
+            published = terms["published_at"]
+            foreign[identity] = max(published, foreign.get(identity, published))
+    filings, news = defaultdict(dict), defaultdict(list)
+    for identity, records in groups.items():
+        ticker, kind, key = identity
+        latest = None if identity in foreign else _latest_disclosure(records)
+        if kind == "filings":
+            filings[ticker][key] = latest
+        else:
+            # Valid corrections can move a publication out of the lookback.
+            # On a dispute, every possible publication time must be outside.
+            published = (latest[1]["published_at"] if latest
+                         else max(terms["published_at"] for _, _, terms in records))
+            news[ticker].append((max(published, foreign.get(identity, published)), latest))
+    return dict(filings), dict(news), {ticker for ticker, _, _ in foreign}
+
+
+def _recent_news(events, cutoff, days):
+    window = timedelta(days=days)
+    scores = []
+    for published, latest in events:
+        if cutoff - published < window:
+            if latest is None:
+                return None
+            scores.append(latest)
+    return scores
+
+
 def _ratios(reports, day):
     end = max(reports)
-    latest = _latest_disclosure(reports[end])
+    latest = reports[end]
     if latest is None:
         return None
     reviewed, row = latest
@@ -378,7 +443,7 @@ def _ratios(reports, day):
         prior_end = end.replace(year=end.year - 1)
     except ValueError:  # February 29 has no exact prior-year anniversary.
         prior_end = None
-    if (prior_end in reports and (prior := _latest_disclosure(reports[prior_end]))
+    if ((prior := reports.get(prior_end))
             and all(prior[1][key] == value for key, value in result.items())):
         past = prior[1]
     revenue_change = profit_change = net_debt = None
@@ -399,18 +464,13 @@ def _ratios(reports, day):
     return result
 
 
-def _facts(events, day, cutoff):
-    result = {"filing": None, "sentiment_7d": None}
-    reports = events.get("filings", {})
-    if reports:
-        result["filing"] = _ratios(reports, day)
-    items = [_latest_disclosure(records) for records in events.get("sentiment", {}).values()]
-    if None not in items:
-        scores = [terms["score"] for when, terms in items
-                  if cutoff - timedelta(days=7) < terms["published_at"] <= cutoff]
-        if scores:
-            result["sentiment_7d"] = {"count": len(scores), "mean": fmean(scores)}
-    return result
+def _facts(reports, events, day, cutoff):
+    items = _recent_news(events, cutoff, 7)
+    return {
+        "filing": _ratios(reports, day) if reports else None,
+        "sentiment_7d": ({"count": len(items), "mean": fmean(terms["score"] for _, terms in items)}
+                         if items else None),
+    }
 
 
 def _series(bars):
@@ -485,11 +545,11 @@ class Evidence:
         self.actions = self._visible_actions()
         self.bars = self._adjust()
         self._events = [e for e in source.disclosures if e[3] <= self.cutoff]
-        events = defaultdict(lambda: defaultdict(lambda: defaultdict(list)))
-        for ticker, issuer, kind, known, key, revision, terms in self._events:
-            if self.issuers.get(ticker) == issuer:
-                events[ticker][kind][key].append((known, revision, terms))
-        self.facts = {k: _facts(events[k], as_of, self.cutoff) for k in self.first}
+        owners = {k: issuer for k, issuer in self.issuers.items()
+                  if not {"ambiguous_listing", "issuer_conflict"}.intersection(self.blocked.get(k, ()))}
+        self._filings, self._news, self._issuer_mismatches = _reports(self._events, owners)
+        self.facts = {k: _facts(self._filings.get(k), self._news.get(k, ()), as_of, self.cutoff)
+                      for k in self.first}
         if not all(day in self._inventory for day in self.sessions[-LOOKBACK:]):
             for ticker in self.first:
                 self.blocked[ticker].append("actions_unknown")
@@ -656,7 +716,8 @@ class Evidence:
             review = (s.calendar_start, s.calendar_end)
             if s.calendar_start and s.calendar_start > self.cutoff:
                 review = ("pending", None)
-            calendar.append((day, s.opening, s.close, s.decision, self._inventory.get(day), *review))
+            calendar.append((day, s.opening, s.close, s.decision, self._inventory.get(day), *review,
+                             *s.review_terms(self.cutoff)))
         # Preserve version 1 digests for claims that were never withdrawn.
         claims = [(when, version, terms if terms[3] else terms[:3])
                   for when, version, terms in self._observations]

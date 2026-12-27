@@ -17,13 +17,14 @@ class Recovery:
     """The full-window comparison and the price history supplied to it stay untouched."""
 
     def __init__(self, limit, *, rsi_momentum=False, positive_feedback=False, first_signal_year=None,
-                 forecast_deviation=False, training_spacing=False, gross_correction=False, stop_correction=False):
+                 forecast_deviation=False, training_spacing=False, gross_correction=False, stop_correction=False,
+                 recency=False):
         self.rsi = Momentum(limit) if rsi_momentum else None
         self.feedback = Feedback(limit, first_signal_year) if positive_feedback else None
         self.deviation = ForecastDeviation(limit, first_signal_year) if forecast_deviation else None
         self.spacing = (TrainingSpacing(limit, first_signal_year, gross_correction=gross_correction,
-                                        stop_correction=stop_correction)
-                        if training_spacing or gross_correction or stop_correction else None)
+                                        stop_correction=stop_correction, recency=recency)
+                        if training_spacing or gross_correction or stop_correction or recency else None)
         self.walk = WalkForward(fit=self.rsi.fit if self.rsi else None)
         self.metrics = RecoveryMetrics()
         self.preview = []

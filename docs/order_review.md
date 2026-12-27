@@ -58,6 +58,14 @@ filename. Scroll to **Account dependence** for the [ranges at both
 cost levels](account_dependence.md). This section always follows the
 spaced account in rank order, even when you switch the account above it.
 
+For a comparison of recent and equally weighted outcomes, add
+`"--recency"` to the replay. **Recency weighting** shows Brier scores
+for net profit and sale price rises on the same completed sales. Lower
+scores mean smaller probability errors. Check the adjusted count first.
+Without adjusted sales, the comparison cannot measure the effect of
+giving more weight to recent outcomes. Effective dates describe how
+concentrated those weights are.
+
 The dashboard contains aggregate scenario results. Keep reports made
 with private data local. Choose a fresh HTML filename for each export.
 For JSON alone, replace `--order-dashboard orders.stocklab.html` with

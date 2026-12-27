@@ -87,7 +87,7 @@ class _Vintage:
 class _Period:
     def __init__(self, length, detail_limit, peer_momentum=False, recover_sales=False, rsi_momentum=False,
                  retry_after_receipt=False, feedback_year=None, deviation_year=None, spacing_year=None,
-                 gross_correction=False, stop_correction=False):
+                 gross_correction=False, stop_correction=False, recency=False):
         self.length = length
         self.retry_after_receipt = retry_after_receipt
         self.retry_timing = {}
@@ -105,7 +105,7 @@ class _Period:
         self.recovery = (Recovery(detail_limit, rsi_momentum=rsi_momentum, positive_feedback=feedback_year is not None,
                                   first_signal_year=feedback_year or deviation_year or spacing_year,
                                   training_spacing=spacing_year is not None, gross_correction=gross_correction,
-                                  stop_correction=stop_correction,
+                                  stop_correction=stop_correction, recency=recency,
                                   forecast_deviation=deviation_year is not None) if recover_sales else None)
         self.preview = []
         self.peer_walk = PeerWalk() if peer_momentum else None
@@ -171,6 +171,8 @@ class _Period:
                 result["forecast_deviation"] = self.recovery.deviation.report()
             if self.recovery.spacing:
                 result["training_spacing"] = self.recovery.spacing.report()
+                if self.recovery.spacing.recent:
+                    result["recency"] = self.recovery.spacing.recent.report()
                 if self.recovery.spacing.gross:
                     result["gross_correction"] = self.recovery.spacing.gross.report()
                 if self.recovery.spacing.stop:
@@ -362,7 +364,7 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
                     quantity_model: bool = False, _quantity_index=None, opening_cap: bool = False,
                     forecast_deviation: bool = False, training_spacing: bool = False,
                     gross_correction: bool = False, order_review: bool = False, account_dependence: bool = False,
-                    stop_correction: bool = False) -> dict:
+                    stop_correction: bool = False, recency: bool = False) -> dict:
     """Check original ranked names on two historical evidence vintages. No change to forward grades."""
     _require(isinstance(market, EvidenceMarket) and isinstance(history, ForecastHistory)
              and history.horizon_models_id, "Supply a dated book with frozen horizon forecasts")
@@ -376,12 +378,13 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
     _require(type(training_spacing) is bool, "Expected an explicit training spacing flag")
     _require(type(gross_correction) is bool, "Expected an explicit gross return correction flag")
     _require(type(stop_correction) is bool, "Expected an explicit stop correction flag")
+    _require(type(recency) is bool, "Expected an explicit recency flag")
     gross_correction = gross_correction or stop_correction
     _require(type(order_review) is bool and (not order_review or isinstance(funding, FundingOptions)),
              "Order review requires funded accounts and an explicit boolean")
     _require(type(account_dependence) is bool and (not account_dependence or isinstance(funding, FundingOptions)),
              "Account dependence requires funded accounts and an explicit boolean")
-    training_spacing = training_spacing or gross_correction or account_dependence
+    training_spacing = training_spacing or gross_correction or account_dependence or recency
     _require(type(quantity_model) is bool and (quantity_model or _quantity_index is None),
              "Expected an explicit quantity model flag")
     _require(type(opening_cap) is bool and (not opening_cap or isinstance(funding, FundingOptions)),
@@ -411,7 +414,7 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
     deviation_year = plan[0].year if forecast_deviation else None
     spacing_year = plan[0].year if training_spacing else None
     periods = {name: _Period(length, detail_limit, peer_momentum, recover_sales, rsi_momentum, retry_after_receipt,
-                             feedback_year, deviation_year, spacing_year, gross_correction, stop_correction)
+                             feedback_year, deviation_year, spacing_year, gross_correction, stop_correction, recency)
                for name, length in _PERIODS.items()}
     batches = {name: {} for name in periods} if funding is not None else {}
     gaps, missing, empty = [], [], []
@@ -477,6 +480,9 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
     if training_spacing:
         identifier = _digest([identifier, "training_spacing",
                               {name: r["training_spacing"]["projection_digest"] for name, r in reports.items()}])
+    if recency:
+        identifier = _digest([identifier, "release-weighted-probabilities-v1",
+                              {name: r["recency"]["projection_digest"] for name, r in reports.items()}])
     if gross_correction:
         identifier = _digest([identifier, "spaced-gross-return-v1",
                               {name: r["gross_correction"]["projection_digest"] for name, r in reports.items()}])
@@ -541,7 +547,7 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
                                              positive_feedback=positive_feedback, quantity_pools=pools,
                                              opening_cap=opening_cap, forecast_deviation=forecast_deviation,
                                              training_spacing=training_spacing, gross_correction=gross_correction,
-                                             stop_correction=stop_correction,
+                                             stop_correction=stop_correction, recency=recency,
                                              order_review=order_review, account_dependence=account_dependence)
     if opening_cap:
         from .opening_review import review_opening
@@ -565,6 +571,12 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
         report["limitations"].append(
             "Training spacing operates per issuer within this venue and horizon. Every original offer remains "
             "in the evaluation. Compare the delayed control to separate later activation from changed training.")
+    if recency:
+        from .feedback_review import recency_review
+        report["recency_review"] = recency_review(report, schedule=plan)
+        report["limitations"].append(
+            "Recency halves a date's weight every 365 calendar days since scheduled release. Effective dates "
+            "describe concentration. The same held-out offers and purchase windows can overlap.")
     if gross_correction:
         from .gross_metrics import gross_review
         report["gross_review"] = gross_review(report, schedule=plan)

@@ -416,7 +416,7 @@ class DependenceReplay(FundedHorizonReplay):
     funded: DependenceStudy
 
 
-class StopReturnReview(_Fields):
+class HistoricalReview(_Fields):
     status: Literal["failed", "insufficient_evidence", "met_in_sample"]
     horizon: Literal["swing"]
     checks: dict[str, bool | None]
@@ -427,6 +427,10 @@ class StopReturnReview(_Fields):
     verified_accuracy: Literal[False]
     automatic_promotion: Literal[False]
     trading_authority: Literal[False]
+
+
+class StopReturnReview(HistoricalReview):
+    """Fixed stop-distance comparison."""
 
 
 class StopReturnReplay(HorizonReplay):

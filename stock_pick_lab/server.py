@@ -15,7 +15,7 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
     try:
         from mcp.server.fastmcp import FastMCP
         from mcp.types import ToolAnnotations
-        from pydantic import StrictBool, StrictFloat, StrictInt
+        from pydantic import StrictBool, StrictFloat, StrictInt, create_model
 
         from . import tool_results as schema
     except ImportError as error:
@@ -215,6 +215,9 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
                 schema.FundedHorizonReplay: schema.StopFundedReplay,
                 schema.DependenceReplay: schema.StopDependenceReplay,
             }[replay_schema]
+        if "recency_review" in horizon_replay:
+            replay_schema = create_model("Recency" + replay_schema.__name__, __base__=replay_schema,
+                                         recency_review=(schema.HistoricalReview, ...))
         saved_replay = replay_schema.model_validate(horizon_replay)
 
         @server.tool(annotations=readonly)
@@ -230,6 +233,8 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
             With forecast deviation enabled, compare deviation_review and both funded accounts.
             For training_spacing, inspect the first activation dates and spacing_review. Use spacing_matches
             on identical purchases and spacing_attribution for the separate effects on account cash.
+            For recency_review, compare recent against spaced. Report effective dates, adjusted sales,
+            probability errors and recency_matches on each account's own purchases. Check recent_vs_spaced.
             For gross_correction, check gross_review and compare gross_fit against spaced. Inspect
             order_review for proposed shares, costs and refusals before explaining an idle account.
             For stop_review compare stop_fit with both spaced and gross_fit. Report adjusted sales,

@@ -2,6 +2,7 @@
 
 import re
 from base64 import b64encode
+from datetime import date
 from decimal import Decimal
 from fractions import Fraction
 from hashlib import sha256
@@ -427,16 +428,20 @@ def _stop_card(horizon, sample):
 <th scope="col">Stop distance</th></tr></thead><tbody>{''.join(rows)}</tbody></table></div>"""
 
 
-def _stop_comparison(report):
-    review = report["stop_review"]
-    passed, failed, unknown = (_count(review[key], 16) for key in ("passed", "failed", "unknown"))
+def _swing_checks(review, count):
+    passed, failed, unknown = (_count(review[key], count) for key in ("passed", "failed", "unknown"))
     status, label = (("failed", "Failed") if failed else ("insufficient_evidence", "Insufficient evidence")
                      if unknown else ("met_in_sample", "Met in sample"))
     checks = tuple(review["checks"].values())
-    if (review["status"] != status or review["horizon"] != "swing" or len(checks) != 16
+    if (review["status"] != status or review["horizon"] != "swing" or len(checks) != count
             or (passed, failed, unknown) != tuple(sum(item is flag for item in checks)
                                                  for flag in (True, False, None))):
-        raise ValueError("Inconsistent stop review checks")
+        raise ValueError("Inconsistent historical review checks")
+    return label, f"<b>{count} historical swing checks</b> · {passed} passed · {failed} failed · {unknown} unknown."
+
+
+def _stop_comparison(report):
+    label, summary = _swing_checks(report["stop_review"], 16)
     samples = {k: report[k]["stop_correction"]["comparison"]["overall"]["normal"] for k in ("swing", "positional")}
     cards = "".join(_stop_card(name, sample) for name, sample in samples.items())
     note = ""
@@ -446,7 +451,7 @@ The forecasts stay unchanged during the warmup year and until training covers at
 across 120 signal dates.</p>"""
     return f"""<section class="stops"><div class="line"><h2>Stop distance correction</h2>
 <span class="pill">{label}</span></div>
-<p><b>16 historical swing checks</b> · {passed} passed · {failed} failed · {unknown} unknown.
+<p>{summary}
 These forecast and account checks do not measure accuracy or establish future performance.</p>
 <p><b>Normal costs · All dates.</b> Each row compares gross return forecasts on the same completed sales,
 independent of the account selected above. Percentage applies the correction directly. Stop distance
@@ -456,6 +461,59 @@ scales it by the original distance to the stop.</p>
 <p class="hint">The bar shows the share of paired sales with an active correction.
 The groups overlap. Annual positive uses the original annual decision. Joint positive also requires
 the spaced model to agree. Rounded errors do not decide the checks.</p></section>"""
+
+
+def _brier(value, total):
+    if value is None and not total:
+        return "—"
+    if not total or type(value) not in (int, float) or not 0 <= value <= 1:
+        raise ValueError("Invalid paired Brier score")
+    return f"{value:.3g}" if 0 < value < .0001 else f"{value:.4f}"
+
+
+def _recency_card(name, study):
+    sample = study["comparison"]["overall"]["normal"]["all"]
+    total = _count(sample["completed"])
+    adjusted = _count(sample["adjusted"], total)
+    training = study["training"]
+    sales = _count(training["released_sales"])
+    dates = _count(training["released_dates"], sales)
+    effective, first = training["effective_dates"], training["first_adjusted"]
+    if (bool(sales) != bool(dates)
+            or effective is not None and (type(effective) not in (float, int) or not 1 <= effective <= dates)
+            or adjusted and not first or first is not None and str(date.fromisoformat(first)) != first):
+        raise ValueError("Inconsistent recency training summary")
+    title = _name(name)
+    size = f"{total:,} paired sale{'' if total == 1 else 's'}" if total else "No paired sales"
+    support = (f"{sales:,} sales across {dates:,} dates · {_number(effective)} effective dates"
+               if dates else "No released training sales")
+    rows = []
+    for key, label in (("profit", "Net profit"), ("sale_rise", "Sale rise")):
+        errors = [sample["models"][model][key]["brier"] for model in ("spaced", "recent")]
+        if not adjusted and errors[0] != errors[1]:
+            raise ValueError("Unadjusted forecasts must have matching errors")
+        cells = "".join(f"<td>{_brier(value, total)}</td>" for value in errors)
+        rows.append(f'<tr><th scope="row">{label}</th>{cells}</tr>')
+    note = "" if adjusted else "<p>No adjusted sales. The unchanged forecasts give no evidence of an effect.</p>"
+    return f"""<div class="stop-card"><h3>{title}</h3><p>{size} · <b>{adjusted:,} adjusted</b></p>
+<table><caption class="sr">{title} · Brier scores for paired sales</caption>
+<thead><tr><th scope="col">Outcome</th><th scope="col">Spaced</th><th scope="col">Recent</th></tr></thead>
+<tbody>{''.join(rows)}</tbody></table>{note}
+<p>Latest training · {support}</p><p>First adjustment · {first or 'None yet'}</p></div>"""
+
+
+def _recency_comparison(report):
+    label, summary = _swing_checks(report["recency_review"], 12)
+    cards = "".join(_recency_card(name, report[name]["recency"]) for name in ("swing", "positional"))
+    return f"""<section class="stops"><div class="line"><h2>Recency weighting</h2>
+<span class="pill">{label}</span></div>
+<p>{summary} These historical checks do not measure accuracy.</p>
+<p><b>Normal costs · All dates.</b> Both models use the same paired sales regardless of the account above.
+Spaced weights training dates equally. Recent halves their relative weight every 365 days.
+Lower Brier scores mean smaller probability errors. A dash means no paired sales.</p>
+<div class="stop-grid">{cards}</div>
+<p class="hint">Effective dates describe the concentration of training weights. They cannot establish
+how many independent observations the study contains.</p></section>"""
 
 
 def _page(report):
@@ -479,6 +537,9 @@ def _page(report):
     style = _STYLE + (_DEPENDENCE_STYLE if study is not None else "")
     if report.get("stop_review") is not None:
         panels += _stop_comparison(report)
+    if report.get("recency_review") is not None:
+        panels += _recency_comparison(report)
+    if report.get("stop_review") is not None or report.get("recency_review") is not None:
         style += _STOP_STYLE
     token = b64encode(sha256(_SCRIPT.encode()).digest()).decode()
     return f"""<!doctype html>
