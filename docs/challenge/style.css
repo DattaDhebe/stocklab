@@ -100,3 +100,29 @@ footer {color:var(--muted);font-size:13px;padding:22px 0 36px;flex-wrap:wrap}
   #chart {height:136px}
   .desk {gap:13px}
 }
+.language {text-decoration:underline}
+#result {margin-bottom:16px}
+#card {display:block;width:100%;height:auto;border-radius:12px}
+.tools {display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+.tools button {border:1px solid #94b7ac;color:var(--accent);font-size:14px;flex:1 0 auto;border-radius:10px;padding:10px 12px}
+.tools button:hover {background:#edfff7}
+#share-status,#share-text {font-size:14px;overflow-wrap:anywhere;margin-top:8px}
+#share-status {color:var(--accent)}
+#share-status:empty {margin:0}
+@media(max-width:580px) {
+  header .bar,nav {height:auto;flex-wrap:wrap;gap:10px}
+  header .bar {padding-block:10px}
+  nav {justify-content:space-between;flex-grow:1}
+  .cost {flex-wrap:wrap;row-gap:6px}
+  .cost legend {margin-block:8px}
+  .cost span {padding-inline:9px}
+  html:lang(es) tbody th {white-space:normal}
+  html:lang(es) thead th {overflow-wrap:anywhere}
+  html:lang(es) table {table-layout:fixed}
+  html:lang(es) th:first-child {width:24%}
+  html:lang(es) th:nth-child(2) {width:27%}
+  html:lang(es) th:nth-child(3) {width:23%}
+}
+@media(max-width:360px) {
+  html:lang(es) td {font-size:12px}
+}

@@ -1,12 +1,12 @@
 ---
 name: stock-pick-lab
-description: Use Stock Pick Lab for questions about daily market breadth across global exchanges, stock watchlists, a specific exchange listing, or historical stock-picking performance on a local data snapshot.
+description: Use StockLab for questions about daily market breadth across global exchanges, stock watchlists, a specific exchange listing, or historical stock-picking performance on a local data snapshot.
 license: MIT
 ---
 
-# Stock Pick Lab
+# StockLab
 
-Use the connected Stock Pick Lab tools for research only. Never place trades, request brokerage credentials, or imply a promised return. If the tools are missing, say which connection is needed. Never fabricate results.
+Use the connected StockLab tools for research only. Never place trades, request brokerage credentials, or imply a promised return. If the tools are missing, say which connection is needed. Never fabricate results.
 
 1. Call `market_overview()`. State the exchange, local cutoff and scope. Check that the benchmark matches the requested market. Keep markets separate when calendars, quote units or costs differ. Label demo inputs as synthetic. If the user wants current data and this snapshot is stale, explain the gap and ask for refreshed data before making a current assessment.
 2. For a shortlist, call `screen_stocks(limit=5)` or use the requested limit. Preserve `WATCH` and `NO_TRADE`. Explain exclusions and allow an empty watchlist. A score orders candidates and cannot establish a probability of success.

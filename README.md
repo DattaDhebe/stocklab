@@ -1,6 +1,10 @@
-# Stock Pick Lab
+# StockLab
 
-**Give your AI agent a stock screener it can explain and a historical test you can repeat.**
+**Screen stocks from local CSV files and replay a strategy with different trading costs.** Use Python or connect an AI agent through MCP.
+
+[**Try the challenge in English →**](https://dattadhebe.github.io/stocklab/) · [**Probar el reto en español →**](https://dattadhebe.github.io/stocklab/es/)
+
+Do the three highest-ranked stocks still beat the full group when trading costs double? Compare two simulations using fictional prices. Solve three questions to download a result card or copy a summary with a link. Everything runs in your browser, with no sign-in or installation.
 
 [Connect an agent](docs/agents.md) · [Import prices](docs/data.md) · [Screening rules](docs/method.md) · [Replay a strategy](docs/replay.md) · [MIT license](LICENSE)
 
@@ -8,19 +12,15 @@ Ask a question like this after connecting a local data file.
 
 > Which stocks passed the screen at the last close? Explain why the top two ranked differently. Compare the top three with the full eligible group over five sessions. Then double the costs and tell me what changed.
 
-Stock Pick Lab reads daily prices and volume from local files. It works with exchange-qualified listings worldwide. Run one exchange at a time to keep dates, quote units and costs consistent. The Python CLI runs offline with the standard library. The optional [Model Context Protocol server](docs/agents.md) lets agents use the same calculations.
-
-[**Try the StockLab challenge →**](https://dattadhebe.github.io/stocklab/) · [♡ Sponsor StockLab](https://github.com/sponsors/DattaDhebe) · [Brave Rewards](https://github.com/DattaDhebe#brave-rewards)
-
-Compare the top three with the full eligible group, double the costs and check your answers in the browser. The challenge uses fictional prices and needs no installation.
+StockLab reads daily prices and volume from local files. It works with exchange-qualified listings worldwide. Run one exchange at a time to keep dates, quote units and costs consistent. The Python CLI runs offline with the standard library. The optional [Model Context Protocol server](docs/agents.md) lets agents use the same calculations.
 
 ## Try a fictional market
 
-Use Python 3.11 or newer in a virtual environment.
+Use Python 3.11 or newer in a virtual environment. The repository is named `stocklab`. The CLI is `stock-pick-lab` and the Python module is `stock_pick_lab`.
 
 ```sh
-git clone https://github.com/DattaDhebe/stock-pick-lab.git
-cd stock-pick-lab
+git clone https://github.com/DattaDhebe/stocklab.git
+cd stocklab
 python -m pip install ".[mcp]"
 stock-pick-lab demo --market us --output demo.csv
 stock-pick-lab overview --data demo.csv --as-of 2025-12-31 --benchmark INDEX:DEMO_US
@@ -70,6 +70,8 @@ For reusable instructions, install the [agent skill](skills/stock-pick-lab/SKILL
 This is a research tool. It has no bundled live feeds, certified exchange calendars, automatic FX or corporate-action adjustments, trained prediction model or broker connection. Verify data quality and market-specific costs. A historical simulation cannot establish a future return.
 
 ## Develop
+
+[Help a first-time user troubleshoot overlapping CSV files](https://github.com/DattaDhebe/stocklab/issues/2) · [Project roadmap](https://github.com/DattaDhebe/DattaDhebe/blob/main/ROADMAP.md)
 
 ```sh
 python -m pip install ".[mcp]"

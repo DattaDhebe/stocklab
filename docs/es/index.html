@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Prueba StockLab en el navegador. Compara dos estrategias con precios ficticios de EE. UU., duplica los costes y comprueba tus respuestas.">
+  <title>Reto de StockLab · ¿Siguen ganando las tres primeras?</title>
+  <link rel="alternate" hreflang="en" href="https://dattadhebe.github.io/stocklab/">
+  <link rel="alternate" hreflang="es" href="https://dattadhebe.github.io/stocklab/es/">
+  <link rel="stylesheet" href="../challenge/style.css">
+  <script defer src="../challenge/replays.js"></script>
+  <script defer src="../challenge/card.js"></script>
+  <script defer src="../challenge/app.js"></script>
+</head>
+<body>
+  <header>
+    <div class="wrap bar">
+      <a class="logo" href="https://github.com/DattaDhebe/stocklab">
+        <svg viewBox="0 0 36 36" width="34" height="34" aria-hidden="true">
+          <rect width="36" height="36" rx="10" fill="#083d38"/>
+          <path d="M8 25V17M17 25V22M26 25V13" stroke="#7ce8bd" stroke-width="3" stroke-linecap="round"/>
+          <path d="M8 11L17 16L27 7" fill="none" stroke="#fff" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+        </svg>StockLab
+      </a>
+      <nav aria-label="Proyecto">
+        <a class="language" href="../" hreflang="en" lang="en">English</a>
+        <a class="guide" href="https://github.com/DattaDhebe/stocklab/blob/main/docs/replay.md">Guía en inglés ↗</a>
+        <a class="sponsor" href="https://github.com/sponsors/DattaDhebe"><span aria-hidden="true">♡</span> Apoyar a StockLab</a>
+      </nav>
+    </div>
+  </header>
+  <main class="wrap">
+    <p class="label intro">Reto de StockLab &nbsp; / &nbsp; Mercado ficticio de EE. UU.</p>
+    <h1>¿Siguen ganando las tres primeras?</h1>
+    <p class="lead">Compara las tres acciones mejor clasificadas con todas las que cumplen los requisitos. Duplica el coste por operación y observa qué cambia.</p>
+    <noscript>Este reto requiere JavaScript. <a href="https://github.com/DattaDhebe/stocklab">También puedes ejecutar el ejemplo ficticio en tu equipo.</a></noscript>
+    <div class="desk" id="challenge" hidden>
+      <section class="panel plot" aria-labelledby="chart-title">
+        <div class="bar controls">
+          <h2 id="chart-title">Rentabilidad neta acumulada</h2>
+          <fieldset class="cost">
+            <legend>Coste de compra y venta</legend>
+            <label><input type="radio" name="cost" checked value="20"><span>0,20 %</span></label>
+            <label><input type="radio" name="cost" value="40"><span>0,40 %</span></label>
+          </fieldset>
+        </div>
+        <p class="scope">2025 · 50 periodos de cinco sesiones</p>
+        <svg id="chart" role="img" aria-label="Rentabilidades acumuladas" aria-describedby="summary"></svg>
+        <div id="summary" role="status" class="sr"></div>
+        <table>
+          <caption class="sr">Resultados finales con el coste seleccionado</caption>
+          <thead><tr><th scope="col">Grupo</th><th scope="col">Rentabilidad neta</th><th scope="col">Tasa de éxito</th><th scope="col">Éxitos / operaciones</th></tr></thead>
+          <tbody>
+            <tr><th scope="row"><i></i>Primeras tres</th><td></td><td></td><td></td></tr>
+            <tr><th scope="row"><i></i>Todas</th><td></td><td></td><td></td></tr>
+          </tbody>
+        </table>
+        <p class="fine">StockLab elige hasta tres acciones por periodo. El grupo «Todas» incluye cada acción que cumple los requisitos. El capital sin invertir se mantiene en efectivo.</p>
+      </section>
+      <section class="panel quiz" aria-labelledby="question">
+        <div class="bar"><div class="label" id="step"></div><button type="button" id="reset">↺ Reiniciar</button></div>
+        <div class="track" aria-hidden="true"><i></i><i></i><i></i></div>
+        <h2 id="question" tabindex="-1"></h2>
+        <form novalidate>
+          <div id="answers"></div>
+          <p id="feedback" role="status"></p>
+          <div id="result" hidden>
+            <canvas id="card" width="1200" height="630" role="img" hidden></canvas>
+            <div class="tools">
+              <button type="button" id="download" hidden>Guardar PNG</button>
+              <button type="button" id="share">Copiar resultado y enlace</button>
+            </div>
+            <p id="share-text" tabindex="-1" hidden></p>
+            <p id="share-status" role="status"></p>
+          </div>
+          <button class="action" type="submit" id="check">Comprobar respuesta</button>
+        </form>
+      </section>
+    </div>
+    <details>
+      <summary>Reproduce el reto con un agente de IA</summary>
+      <p>Abre una copia local de <a href="https://github.com/DattaDhebe/stocklab/tree/a33b18981ad07492838cb81d616fbb9a84ffcbec">la versión que generó estos gráficos</a> con Python 3.11 o posterior y dale esta instrucción a tu agente.</p>
+      <pre id="prompt" tabindex="0">Ejecuta la simulación ficticia de EE. UU. desde la raíz de este repositorio. Crea un directorio temporal y sustituye DATA por su ruta en los siguientes comandos.
+
+python -m stock_pick_lab demo --market us --output DATA/demo.csv
+python -m stock_pick_lab backtest --data DATA/demo.csv --as-of 2025-12-31 --benchmark INDEX:DEMO_US --limit 3 --horizon 5 --cost-bps 20
+
+Repite la simulación con --cost-bps 40 y el mismo CSV. Para picks y watch_pool, compara wins, resolved_trades, hit_rate_pct y total_return_pct con ambos costes. ¿Qué grupo obtuvo un mayor porcentaje de operaciones rentables? ¿Cuál consiguió una mayor rentabilidad acumulada? Explica por qué pueden diferir ambos resultados. Usa solo estos datos ficticios.</pre>
+      <button class="action" type="button" id="copy">Copiar instrucción</button>
+      <span id="copied" role="status"></span>
+    </details>
+  </main>
+  <footer class="wrap bar">
+    <p>Simulaciones con precios ficticios. Estos resultados no predicen la rentabilidad de una inversión.</p>
+    <a href="https://github.com/DattaDhebe/stocklab">StockLab en GitHub ↗</a>
+  </footer>
+</body>
+</html>

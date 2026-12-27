@@ -5,8 +5,11 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="Try StockLab in your browser. Compare two stock screens, double simulated costs and check your answers against fictional US prices.">
   <title>StockLab challenge · Do the top three still win?</title>
+  <link rel="alternate" hreflang="en" href="https://dattadhebe.github.io/stocklab/">
+  <link rel="alternate" hreflang="es" href="https://dattadhebe.github.io/stocklab/es/">
   <link rel="stylesheet" href="challenge/style.css">
   <script defer src="challenge/replays.js"></script>
+  <script defer src="challenge/card.js"></script>
   <script defer src="challenge/app.js"></script>
 </head>
 <body>
@@ -20,6 +23,7 @@
         </svg>StockLab
       </a>
       <nav aria-label="Project">
+        <a class="language" href="es/" hreflang="es" lang="es">Español</a>
         <a class="guide" href="https://github.com/DattaDhebe/stocklab/blob/main/docs/replay.md">Replay guide ↗</a>
         <a class="sponsor" href="https://github.com/sponsors/DattaDhebe"><span aria-hidden="true">♡</span> Sponsor StockLab</a>
       </nav>
@@ -60,6 +64,15 @@
         <form novalidate>
           <div id="answers"></div>
           <p id="feedback" role="status"></p>
+          <div id="result" hidden>
+            <canvas id="card" width="1200" height="630" role="img" hidden></canvas>
+            <div class="tools">
+              <button type="button" id="download" hidden>Save PNG</button>
+              <button type="button" id="share">Copy result and link</button>
+            </div>
+            <p id="share-text" tabindex="-1" hidden></p>
+            <p id="share-status" role="status"></p>
+          </div>
           <button class="action" type="submit" id="check">Check answer</button>
         </form>
       </section>

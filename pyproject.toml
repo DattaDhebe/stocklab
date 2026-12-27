@@ -20,8 +20,8 @@ mcp = ["mcp>=1.12,<2"]
 stock-pick-lab = "stock_pick_lab.__main__:main"
 
 [project.urls]
-Repository = "https://github.com/DattaDhebe/stock-pick-lab"
-Documentation = "https://github.com/DattaDhebe/stock-pick-lab/tree/main/docs"
+Repository = "https://github.com/DattaDhebe/stocklab"
+Documentation = "https://github.com/DattaDhebe/stocklab/tree/main/docs"
 
 [tool.setuptools]
 packages = ["stock_pick_lab"]

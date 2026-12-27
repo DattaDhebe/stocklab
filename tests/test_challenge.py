@@ -1,6 +1,8 @@
 """Check the browser challenge against the real fictional-market replay."""
 
 import json
+import shutil
+import subprocess
 import tempfile
 import unittest
 from datetime import date
@@ -13,6 +15,11 @@ from stock_pick_lab.research import Market
 
 
 class ChallengeTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("node"), "Node is optional for the browser smoke test")
+    def test_challenge_in_english_and_spanish(self):
+        script = Path(__file__).with_name("challenge.cjs")
+        subprocess.run(["node", str(script)], check=True, timeout=20)
+
     def test_recorded_replays(self):
         source = Path(__file__).resolve().parents[1] / 'docs' / 'challenge' / 'replays.js'
         data = source.read_text(encoding='utf-8').split('const replays = ', 1)[1]

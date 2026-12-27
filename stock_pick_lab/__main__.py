@@ -1,4 +1,4 @@
-"""Command line interface for Stock Pick Lab."""
+"""Command line interface for StockLab."""
 
 import argparse
 import json
