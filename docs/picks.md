@@ -38,6 +38,8 @@ For `XNAS:SPL_THIN`, the recorded probability of a rise drops from 0.60 on Decem
 
 The last line prints the arguments for the [MCP server](agents.md). Use absolute paths when configuring a client. On startup the server verifies the study and elapsed records against the chosen snapshot, then keeps them in memory. Restart with new inputs to refresh. Local checks cannot prove when a record was created. A missing scheduled forecast stays missing even when the preceding one was favorable.
 
+Check `forecast_window_at_load` before interpreting an absent score. An `open` window was still accepting records when the book loaded. A `missed` window closed without a reservation. A `recorded` day can still have individual abstentions. The field is null without a book or on an unscheduled date. Use [forecast-status](forecasts.md#check-the-next-deadline) to check the current clock and pending dates.
+
 You can also use the generated evidence file alone. These two commands need no forecast book.
 
 ```sh

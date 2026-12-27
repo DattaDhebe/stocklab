@@ -238,6 +238,7 @@ def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticke
         "signal_date": market.sessions[latest].isoformat(), "study_id": history.study_id if history else None,
         "model_id": history.model_id if history else None,
         "forecast_implementation": implementation_pin() if history else None,
+        "forecast_window_at_load": dict(history.current_signal) if history and history.current_signal else None,
         "scenario_inputs": {"capital": capital, "reward_risk": reward_risk, "cost_bps": terms.bps,
                             "gross_move_pct": gross_move_pct},
         "current_gap": gap, "previous_gap": past_gap, "direction_counts": dict(groups),

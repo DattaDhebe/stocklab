@@ -12,12 +12,14 @@ from .economics import HORIZON
 from .evidence import EvidenceMarket, _clock, _day, _require
 from .snapshot import _check_economic_record, _encode, _record
 from .study import _hex, _load, _load_plan, _plan, _verify
-from .validation import _digest, _read
+from .validation import _LIMIT, _digest, _read
 
 _PLAN = "plan.study.json"
 _VERSION = "fifth-close-direction-v1"
 _RESERVE = timedelta(seconds=30)
 _WINDOW = timedelta(minutes=5)
+_ROW_LIMIT = 1_200_000
+_BYTE_LIMIT = 4_000_000_000
 _BAD_INPUT = (KeyError, TypeError, AttributeError, IndexError, RecursionError, OverflowError)
 
 
@@ -27,7 +29,7 @@ def _now():
 
 def _save(path, data):
     raw = _encode(data) + b"\n"
-    _require(len(raw) <= 16_000_000, "Forecast file exceeds 16 MB")
+    _require(len(raw) <= _LIMIT, "Forecast file exceeds 16 MB")
     with open(path, "xb", opener=lambda p, f: os.open(p, f, 0o600)) as stream:
         stream.write(raw)
         stream.flush()
@@ -61,6 +63,37 @@ def _paths(book, day):
     return book / f"{day}.reservation.json", book / f"{day}.receipt.json"
 
 
+def _capacity(rows, size):
+    _require(rows <= _ROW_LIMIT and size <= _BYTE_LIMIT, "Forecast book capacity exceeded")
+    return {"row_limit": _ROW_LIMIT, "used_rows": rows, "remaining_rows": _ROW_LIMIT - rows,
+            "byte_limit": _BYTE_LIMIT, "used_bytes": size, "remaining_bytes": _BYTE_LIMIT - size,
+            "file_limit_bytes": _LIMIT}
+
+
+def _versions(paths):
+    result = {}
+    for path in paths:
+        info = path.stat(follow_symlinks=False)
+        result[path] = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+    return result
+
+
+def _receipt_count(marker, study_id, market, days, index, now):
+    # Check the small inventory for accidental edits. Only replay verifies the body.
+    day = days[index]
+    checksum = marker.pop("receipt_sha256")
+    _require(set(marker) == {"format", "study_id", "date", "candidate_rows", "forecast_sha256", "completed_utc"}
+             and checksum == _digest(marker) and type(marker["format"]) is int and marker["format"] == 2,
+             "Invalid forecast receipt inventory")
+    _hex(marker["forecast_sha256"], 64)
+    count = marker["candidate_rows"]
+    completed = _clock(marker["completed_utc"])
+    _require(type(count) is int and count >= 0 and marker["date"] == day.isoformat()
+             and marker["study_id"] == study_id and market.evidence._source.calendar[day].decision <= completed <= now
+             and completed < _cutoff(market, days, index), "Invalid forecast receipt inventory")
+    return count
+
+
 def _open_study(market, book, study_id, now):
     _require(isinstance(market, EvidenceMarket) and market.sessions[-1] == market.as_of
              and market.evidence.cutoff == market.evidence.standard_decision <= now,
@@ -84,10 +117,28 @@ def _open_study(market, book, study_id, now):
     present = set(book.iterdir())
     _require(present <= allowed and all(p.is_file() and not p.is_symlink() for p in present),
              "Unexpected file in forecast directory")
-    for day in dates:
+    rows = size = 0
+    versions = _versions(present)
+    for day, index in dates.items():
         record, receipt = _paths(book, day)
         _require((record in present) == (receipt in present), "Incomplete forecast record")
-    return market, plan, days, dates, present
+        if record not in present or day > market.as_of:
+            continue
+        # The small receipt lets the writer check capacity without reading years of
+        # screens. Both readers reconstruct the receipt from the original rows.
+        _require(versions[receipt][2] <= 2048 and versions[record][2] <= _LIMIT,
+                 "Oversized forecast record or receipt")
+        rows += _receipt_count(_read(receipt), study_id, market, days, index, now)
+        size += versions[record][2]
+    return market, plan, days, dates, versions, _capacity(rows, size)
+
+
+def _unchanged(book, versions):
+    _require(_versions(book.iterdir()) == versions, "Forecast directory changed during inspection")
+
+
+def _later_recording(book, dates, present, day):
+    return any(_paths(book, d)[0] in present for d in dates if d > day)
 
 
 def _reservation(market, plan, study_id, index, snapshot, request, started):
@@ -129,17 +180,36 @@ def _reservation(market, plan, study_id, index, snapshot, request, started):
             "probabilities": scores, "shortlists": freeze_shortlists(watch, scores)}
 
 
+def _cutoff(market, days, index):
+    return market.evidence._source.calendar[days[index + 1]].opening - _RESERVE
+
+
+def _signal(market, days, index, now, recorded):
+    day = days[index]
+    deadline = _cutoff(market, days, index)
+    if day > market.as_of:
+        state = "scheduled"
+    elif recorded:
+        state = "recorded"
+    else:
+        state = "open" if now < deadline else "missed"
+    return {"date": day.isoformat(), "decision_utc": market.evidence._source.calendar[day].decision.isoformat(),
+            "complete_before_utc": deadline.isoformat(), "matures_on": days[index + HORIZON].isoformat(),
+            "state": state}
+
+
 def _deadline(market, days, index, captured, started, completed):
-    opening = market.evidence._source.calendar[days[index + 1]].opening
-    _require(captured <= started <= completed <= captured + _WINDOW and completed < opening - _RESERVE,
+    _require(captured <= started <= completed <= captured + _WINDOW and completed < _cutoff(market, days, index),
              "Forecast missed its recording deadline")
 
 
 def _marker(market, days, index, record, clock):
     _deadline(market, days, index, _clock(record["snapshot"]["captured_utc"]),
               _clock(record["started_utc"]), clock)
-    return {"format": 1, "study_id": record["study_id"], "date": record["date"],
+    body = {"format": 2, "study_id": record["study_id"], "date": record["date"],
+            "candidate_rows": len(record["snapshot"]["candidates"]),
             "forecast_sha256": _digest(record), "completed_utc": clock.isoformat()}
+    return {**body, "receipt_sha256": _digest(body)}
 
 
 def _checked(market, plan, study_id, days, index, paths, now):
@@ -160,13 +230,66 @@ def _checked(market, plan, study_id, days, index, paths, now):
     return record, receipt
 
 
+def forecast_status(market: EvidenceMarket, book: Path, study_id: str, *,
+                    snapshot: Path | None = None, forecasts: Path | None = None) -> dict:
+    """Inspect the schedule and receipt inventory without grading or reserving a signal."""
+    now, book = _now(), Path(book)
+    _require((snapshot is None) == (forecasts is None), "Supply snapshot and forecasts together")
+    try:
+        market, plan, days, dates, present, capacity = _open_study(market, book, study_id, now)
+        current = upcoming = check = None
+        pending, missed = [], []
+        if snapshot is not None:
+            _require(market.as_of in dates and _paths(book, market.as_of)[0] not in present,
+                     "Choose an unrecorded signal date")
+            index = dates[market.as_of]
+            record = _reservation(market, plan, study_id, index, _read(snapshot), _read(forecasts), now)
+            expires = _clock(record["snapshot"]["captured_utc"]) + _WINDOW
+            size = len(_encode(record)) + 1
+            count = len(record["snapshot"]["candidates"])
+        _unchanged(book, present)
+        checked = _now()
+        _require(checked >= now, "Reversed forecast inspection clock")
+        for day, i in dates.items():
+            signal = _signal(market, days, i, checked, _paths(book, day)[0] in present)
+            if day > market.as_of:
+                upcoming = signal
+                break
+            if signal["state"] == "recorded" and days[i + HORIZON] > market.as_of:
+                pending.append({"date": day.isoformat(), "matures_on": signal["matures_on"]})
+            if signal["state"] == "missed":
+                missed.append(day.isoformat())
+            if day == market.as_of:
+                current = signal
+        if snapshot is not None:
+            reasons = []
+            if checked > expires:
+                reasons.append("snapshot_expired")
+            if checked >= _cutoff(market, days, index):
+                reasons.append("opening_buffer")
+            if _later_recording(book, dates, present, market.as_of):
+                reasons.append("later_reservation")
+            if size > _LIMIT:
+                reasons.append("file_too_large")
+            if count > capacity["remaining_rows"] or size > capacity["remaining_bytes"]:
+                reasons.append("book_capacity")
+            check = {"ready": not reasons, "blocked_by": reasons, "complete_by_utc": expires.isoformat(),
+                     "reservation_bytes": size, "candidate_rows": count}
+        return {"study_id": study_id, "as_of": market.as_of.isoformat(), "checked_utc": checked.isoformat(),
+                "current": current, "next_signal": upcoming, "pending_outcomes": pending,
+                "missed_dates": missed, "capacity": capacity, "preflight": check,
+                "scope": "Schedule and local receipts only. No forecast has been graded or written."}
+    except _BAD_INPUT:
+        raise ValueError("Malformed forecast, snapshot or study") from None
+
+
 def reserve_forecast(market: EvidenceMarket, book: Path, study_id: str,
                      snapshot: Path, forecasts: Path) -> dict:
     """Reserve each signal once. An identical completed retry reads the original marker."""
     started = _now()
     book = Path(book)
     try:
-        market, plan, days, dates, present = _open_study(market, book, study_id, started)
+        market, plan, days, dates, present, capacity = _open_study(market, book, study_id, started)
         day = market.as_of
         _require(day in dates, "Signal date outside forecast schedule")
         paths = _paths(book, day)
@@ -176,9 +299,14 @@ def reserve_forecast(market: EvidenceMarket, book: Path, study_id: str,
             previous, receipt = _checked(market, plan, study_id, days, index, paths, started)
             started = _clock(previous["started_utc"])
         record = _reservation(market, plan, study_id, index, _read(snapshot), _read(forecasts), started)
+        _unchanged(book, present)
         if reuse:
             _require(_encode(record) == _encode(previous), "Changed forecast for a reserved date")
         else:
+            _require(not _later_recording(book, dates, present, day),
+                     "Cannot insert a forecast before a later recording")
+            capacity = _capacity(capacity["used_rows"] + len(record["snapshot"]["candidates"]),
+                                 capacity["used_bytes"] + len(_encode(record)) + 1)
             _deadline(market, days, index, _clock(record["snapshot"]["captured_utc"]), started, started)
             _save(paths[0], record)
             # An interrupted write or a deadline crossed during the flush must never grade.
@@ -196,7 +324,7 @@ def reserve_forecast(market: EvidenceMarket, book: Path, study_id: str,
                 "recorded_utc": receipt["completed_utc"], "reused": reuse,
                 "eligible": len(record["probabilities"]),
                 "scored": sum(p is not None for p in record["probabilities"].values()),
-                "verified_forward": False}
+                "capacity": capacity, "verified_forward": False}
     except _BAD_INPUT:
         raise ValueError("Malformed forecast, snapshot or study") from None
 
@@ -237,10 +365,11 @@ def review_forecasts(market: EvidenceMarket, book: Path, study_id: str, *,
     _require((receipts is None) == (witness_key is None), "Supply witness receipts and public key together")
     now, book = _now(), Path(book)
     try:
-        market, plan, days, dates, present = _open_study(market, book, study_id, now)
+        market, plan, days, dates, present, capacity = _open_study(market, book, study_id, now)
         calendar = market.evidence._source.calendar
         schedule, markers = {}, {}
-        history, missed, gaps = [], [], []
+        history, missed, gaps, open_dates = [], [], [], []
+        labels = {}
         mature = scheduled_rows = recorded_rows = 0
         for day, i in dates.items():
             if day > market.as_of:
@@ -253,13 +382,18 @@ def review_forecasts(market: EvidenceMarket, book: Path, study_id: str, *,
             if paths[0] in present:
                 record, marker = _checked(market, plan, study_id, days, i, paths, now)
                 markers[signal] = marker, calendar[days[i + 1]].opening
-                schedule[day] = {k: record[k] for k in ("probabilities", "shortlists")}
+                # Reuse ticker strings across dates without retaining complete snapshots.
+                scores = {labels.setdefault(k, k): p for k, p in record["probabilities"].items()}
+                schedule[day] = {"probabilities": scores, "shortlists": record["shortlists"]}
                 rows = record["snapshot"]["candidates"]
                 recorded_rows += len(rows)
                 identifier = _digest(marker)
             else:
                 rows = market.candidates(i)
-                missed.append(signal)
+                if now < _cutoff(market, days, i):
+                    open_dates.append(day)
+                else:
+                    missed.append(signal)
                 identifier = None
             scheduled_rows += len(rows)
             selected = len(schedule[day]["shortlists"]["calls"]) if schedule[day] else None
@@ -268,9 +402,11 @@ def review_forecasts(market: EvidenceMarket, book: Path, study_id: str, *,
             history.append([signal, market.at(i).input_id, identifier, len(rows), finished])
         proof = (_witness(receipts, witness_key, study_id, calendar, plan, markers, now)
                  if receipts is not None else {})
+        _require(recorded_rows == capacity["used_rows"], "Forecast inventory differs from recorded rows")
+        _unchanged(book, present)
         results = audit_shortlists(market, schedule, capital=plan["settings"]["capital"],
-                                   prior=plan["rise_prior"])
-        _require(set(book.iterdir()) == present, "Forecast directory changed during review")
+                                   prior=plan["rise_prior"], open_dates=frozenset(open_dates))
+        _unchanged(book, present)
     except _BAD_INPUT:
         raise ValueError("Malformed forecast, receipt or study") from None
     limits = ["external_model_unverified", "charges_and_data_unverified", "outcomes_unwitnessed",
@@ -283,6 +419,8 @@ def review_forecasts(market: EvidenceMarket, book: Path, study_id: str, *,
         limits.append("study_in_progress")
     if missed:
         limits.append("missing_reservations")
+    if open_dates:
+        limits.append("reservation_window_open")
     if gaps:
         limits.append("incomplete_decision_coverage")
     return {
@@ -296,7 +434,8 @@ def review_forecasts(market: EvidenceMarket, book: Path, study_id: str, *,
         "planned_dates": plan["windows"], "elapsed_dates": len(schedule),
         "mature_dates": mature, "pending_dates": len(schedule) - mature, "recorded_dates": len(markers),
         "missed_dates": missed, "recorded_rows": recorded_rows, "scheduled_rows": scheduled_rows,
-        "decision_coverage": decision_coverage(len(schedule), gaps),
+        "open_dates": [day.isoformat() for day in open_dates], "capacity": capacity,
+        "decision_coverage": decision_coverage(len(schedule), gaps, open_dates={d.isoformat() for d in open_dates}),
         "automatic_promotion": False, "probability_available": False,
     }
 

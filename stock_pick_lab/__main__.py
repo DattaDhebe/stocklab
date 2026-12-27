@@ -83,12 +83,13 @@ def parser():
         ("review-study", "Check a complete schedule against external witness receipts"),
         ("prepare-forecasts", "Freeze a schedule and an external model identity before collecting scores"),
         ("reserve-forecast", "Record the entire scored population and refusals before entry"),
+        ("forecast-status", "Check deadlines, pending outcomes and space for a forecast"),
         ("review-forecasts", "Compare reserved shortlists after maturity and audit missed dates"),
         ("serve", "Expose the configured data to an MCP client over stdio"),
     ):
         sub = commands.add_parser(name, help=help_text)
         source = sub.add_mutually_exclusive_group(required=True)
-        forecast = name in {"prepare-forecasts", "reserve-forecast", "review-forecasts"}
+        forecast = name in {"prepare-forecasts", "reserve-forecast", "review-forecasts", "forecast-status"}
         if not forecast and name not in {"prepare-study", "review-study", "review-notices"}:
             source.add_argument("--data", type=Path, help="Local daily OHLCV CSV")
         source.add_argument("--evidence", type=Path, help="Versioned local evidence JSON")
@@ -141,6 +142,9 @@ def parser():
                 sub.add_argument("--study-id", required=True)
             if name == "reserve-forecast":
                 sub.add_argument("--forecasts", required=True, type=Path)
+            if name == "forecast-status":
+                sub.add_argument("--snapshot", type=Path)
+                sub.add_argument("--forecasts", type=Path)
             if name == "review-forecasts":
                 sub.add_argument("--receipts", type=Path)
                 sub.add_argument("--witness-key", help="Independently pinned public key as lowercase hex")
@@ -245,6 +249,9 @@ def run(args):
     if args.command == "reserve-forecast":
         from .forecasts import reserve_forecast
         return reserve_forecast(market, args.book, args.study_id, args.snapshot, args.forecasts)
+    if args.command == "forecast-status":
+        from .forecasts import forecast_status
+        return forecast_status(market, args.book, args.study_id, snapshot=args.snapshot, forecasts=args.forecasts)
     if args.command == "review-forecasts":
         from .forecasts import review_forecasts
         return review_forecasts(market, args.book, args.study_id, receipts=args.receipts,

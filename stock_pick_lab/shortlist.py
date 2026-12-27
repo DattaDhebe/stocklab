@@ -6,11 +6,10 @@ from collections import Counter
 from dataclasses import replace
 from datetime import date
 from decimal import Decimal
-from math import isfinite
+from math import isfinite, ulp
 
 from .arithmetic import research_arithmetic
 from .data import _identity
-from .direction import _metrics
 from .economics import (
     _GAP,
     HORIZON,
@@ -107,27 +106,49 @@ def _ratio(n, d):
     return n / d if d else None
 
 
+# Each finite squared error is an integer multiple of the smallest positive
+# float. Keep the rounded terms exactly, with no retained observations.
+_UNITS_PER_ONE = ulp(0.0).as_integer_ratio()[1]
+
+
+def _loss_units(probability, rose):
+    numerator, denominator = ((probability - rose) ** 2).as_integer_ratio()
+    return numerator << (_UNITS_PER_ONE.bit_length() - denominator.bit_length())
+
+
 class _Directions:
     def __init__(self):
         self.states = Counter()
         self.positive = 0
-        self.known = []
+        self.true_positive = self.false_positive = 0
+        self.loss_units = 0
 
     def add(self, probability, state):
         self.states[state] += 1
-        self.positive += probability >= .5
+        call = probability >= .5
+        self.positive += call
         if state in ("rise", "flat", "fall"):
-            self.known.append((probability, state == "rise"))
+            rose = state == "rise"
+            self.true_positive += call and rose
+            self.false_positive += call and not rose
+            self.loss_units += _loss_units(probability, rose)
 
     def report(self, prior):
-        n, unknown = len(self.known), self.states["unknown"]
-        tp = sum(p >= .5 and y for p, y in self.known)
-        fp = sum(p >= .5 and not y for p, y in self.known)
-        fn = self.states["rise"] - tp
-        tn = n - tp - fp - fn
+        rises, others = self.states["rise"], self.states["fall"] + self.states["flat"]
+        n, unknown = rises + others, self.states["unknown"]
+        total = n + unknown
+        tp, fp = self.true_positive, self.false_positive
+        fn, tn = rises - tp, others - fp
+
+        def metrics(correct, loss):
+            # Match fmean's order of rounding the sum first, then dividing.
+            return {"accuracy": _ratio(correct, n),
+                    "brier": (loss / _UNITS_PER_ONE) / n if n else None,
+                    "accuracy_bounds": [correct / total, (correct + unknown) / total] if total else None}
 
         def constant(p):
-            return {"probability": p, **_metrics([(p, y) for _, y in self.known], unknown)}
+            loss = rises * _loss_units(p, True) + others * _loss_units(p, False)
+            return {"probability": p, **metrics(rises if p >= .5 else others, loss)}
 
         return {
             "scored": self.states.total(), "positive_predictions": self.positive,
@@ -136,7 +157,7 @@ class _Directions:
             "rises": self.states["rise"], "flat": self.states["flat"], "falls": self.states["fall"],
             "true_positive": tp, "false_positive": fp, "true_negative": tn, "false_negative": fn,
             "correct": tp + tn, "precision": _ratio(tp, tp + fp), "recall": _ratio(tp, tp + fn),
-            **_metrics(self.known, unknown), "non_rise": constant(0),
+            **metrics(tp + tn, self.loss_units), "non_rise": constant(0),
             "prior": constant(prior) if prior is not None else None,
         }
 
@@ -183,13 +204,17 @@ class _Schedule:
         self.direction = {case: {arm: _Directions() for arm in (*_ARMS, "scored")} for case in _CASES}
         self.ledgers = {case: {arm: _Ledger() for arm in _ARMS} for case in _CASES}
 
-    def record(self, size, reservation, mature):
+    def record(self, size, reservation, mature, *, still_open=False):
         state = "mature" if mature else "pending"
         count = self.tally
         count["sessions"] += 1
         count["rows"] += size
         count[state + "_sessions"] += 1
         count[state + "_rows"] += size
+        if still_open:
+            count["open_sessions"] += 1
+            count["open_rows"] += size
+            return
         if reservation is None:
             count["missed_sessions"] += 1
             count["missed_rows"] += size
@@ -210,14 +235,14 @@ class _Schedule:
 
     def coverage(self):
         count = self.tally
-        fields = ("sessions rows recorded_sessions recorded_rows missed_sessions missed_rows "
+        fields = ("sessions rows recorded_sessions recorded_rows missed_sessions missed_rows open_sessions open_rows "
                   "mature_sessions mature_rows pending_sessions pending_rows missed_mature_sessions "
                   "missed_mature_rows missed_pending_sessions missed_pending_rows scored abstentions "
                   "positive_predictions negative_predictions empty_watch_sessions")
         return {**{key: count[key] for key in fields.split()},
                 "session_fraction": _ratio(count["recorded_sessions"], count["sessions"]),
                 "row_fraction": _ratio(count["recorded_rows"], count["rows"]),
-                "complete": not count["missed_sessions"] if count["sessions"] else None}
+                "complete": count["recorded_sessions"] == count["sessions"] if count["sessions"] else None}
 
     def report(self, prior, priced):
         count = self.tally
@@ -278,7 +303,7 @@ def _grade(market, day, period, watch, reservation, cases, budget, schedules):
 
 @research_arithmetic()
 def audit_shortlists(market: EvidenceMarket, schedule: dict[date, dict | None], *,
-                     capital=100000.0, prior: float | None = None) -> dict:
+                     capital=100000.0, prior: float | None = None, open_dates=frozenset()) -> dict:
     """Grade a caller-verified complete schedule. Missing captures must be explicit."""
     _require(isinstance(market, EvidenceMarket) and type(schedule) is dict,
              "Expected dated forecast schedule")
@@ -286,6 +311,8 @@ def audit_shortlists(market: EvidenceMarket, schedule: dict[date, dict | None], 
     sessions = _mature_sessions(market)
     positions = {d: i for i, d in enumerate(sessions)}
     _require(all(type(d) is date and d in positions for d in schedule), "Invalid or future signal session")
+    _require(all(d in schedule and schedule[d] is None and positions[d] == len(sessions) - 1
+                 for d in open_dates), "Only a pending current reservation can be open")
     if prior is not None:
         _probability(prior)
     normal = _terms(market, None, capital)
@@ -309,7 +336,7 @@ def audit_shortlists(market: EvidenceMarket, schedule: dict[date, dict | None], 
                      and reservation["shortlists"] == freeze_shortlists(watch, reservation["probabilities"]),
                      "Frozen shortlist or paired population changed")
         for book in books:
-            book.record(len(watch), reservation, len(period) == HORIZON)
+            book.record(len(watch), reservation, len(period) == HORIZON, still_open=day in open_dates)
         if reservation is not None and len(period) == HORIZON:
             _grade(market, day, period, watch, reservation, cases, budget, books)
     normal.check(market, None, capital)

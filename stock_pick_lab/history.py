@@ -84,6 +84,7 @@ class ForecastHistory:
     _market: tuple
     _schedule: tuple[int, ...]
     _records: Mapping[int, _Reservation]
+    current_signal: Mapping[str, str] | None
 
     def _check(self, market, index):
         _require(_stamp(market) == self._market, "Forecast history belongs to a different market or cutoff")
@@ -163,6 +164,10 @@ class ForecastHistory:
             counts["windows"] += 1
             counts["mature" if mature else "pending"] += 1
             if index not in self._records:
+                if (self.current_signal and self.current_signal["state"] == "open"
+                        and index == len(market.sessions) - 1):
+                    counts["open"] += 1
+                    continue
                 counts["missing"] += 1
                 counts["missing_mature"] += mature
                 continue
@@ -190,7 +195,7 @@ class ForecastHistory:
         metrics = {c: {k: prices[c][k].report(self._prior) for k in groups} for c in cases}
         priced = issuer is not None and normal.bps is not None
         money = {c: {k: _amounts(books[c][k], counts, priced) for k in groups} for c in cases}
-        fields = ("scheduled windows mature pending missing missing_mature absent identity_unknown "
+        fields = ("scheduled windows mature pending open missing missing_mature absent identity_unknown "
                   "identity_unknown_mature excluded abstained scored positive_calls negative_predictions")
         return {
             "ticker": ticker, "issuer": issuer, "model_id": self.model_id, "study_id": self.study_id,
@@ -254,23 +259,14 @@ def _rows(record, labels):
             labels.setdefault(issuer, issuer), status, float(p) if p is not None else None, sizing)
 
 
-def _versions(paths):
-    result = {}
-    for path in paths:
-        info = path.stat(follow_symlinks=False)
-        result[path] = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
-    return result
-
-
 def load_forecast_history(market: EvidenceMarket, book: Path, study_id: str) -> ForecastHistory:
     """Verify elapsed reservations and retain only identity and forecast fields."""
     try:
         now, book = forecasts._now(), Path(book)
-        source, plan, days, dates, present = forecasts._open_study(market, book, study_id, now)
+        source, plan, days, dates, present, _ = forecasts._open_study(market, book, study_id, now)
         stamp = _stamp(source)
         _require(stamp == _stamp(market), "Inconsistent forecast market")
         schedule = tuple(i for day, i in dates.items() if day <= source.as_of)
-        versions = _versions(present)
         records, labels = {}, {}
         for index in schedule:
             paths = forecasts._paths(book, days[index])
@@ -278,10 +274,14 @@ def load_forecast_history(market: EvidenceMarket, book: Path, study_id: str) -> 
                 continue
             record, receipt = forecasts._checked(source, plan, study_id, days, index, paths, now)
             records[index] = _digest(receipt), MappingProxyType(dict(_rows(record, labels)))
-        _require(set(book.iterdir()) == present and _versions(present) == versions,
-                 "Forecast history changed during startup")
+        forecasts._unchanged(book, present)
+        index = dates.get(source.as_of)
+        loaded = forecasts._now()
+        _require(loaded >= now, "Reversed forecast startup clock")
+        current = (MappingProxyType(forecasts._signal(source, days, index, loaded, index in records))
+                   if index is not None else None)
         return ForecastHistory(study_id, plan["model_id"], plan["rise_prior"], plan["settings"]["capital"],
-                               stamp, schedule, MappingProxyType(records))
+                               stamp, schedule, MappingProxyType(records), current)
     except ReplayVersionError:
         raise
     except (*forecasts._BAD_INPUT, ValueError, OSError):

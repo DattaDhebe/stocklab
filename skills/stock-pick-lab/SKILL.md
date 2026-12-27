@@ -18,6 +18,8 @@ Use the connected Stock Pick Lab tools for research only. Never place trades, re
 
 Use `pick_stocks` for a change in direction, a new report or a comparison with a prior forecast. Check `current_gap`, `previous_gap`, the two dates, issuer identity and evidence counts. Use a small limit. Inspect a single ticker to explain disagreement.
 
+Read `forecast_window_at_load` before interpreting an absent score. An open window at startup may still receive a forecast. Keep it separate from a missed deadline and from a recorded abstention. Check the CLI's `forecast-status` with the configured evidence, date, selector, book and study ID for the current deadline and pending outcomes.
+
 - For model reversals, try `basis="forecast", previous_direction="rise", direction="non_rise"`. Report the probability change in percentage points. A non-rise includes flat prices. Never infer a model score from technical indicators or reuse a missing forecast.
 - For recent reports, try `updated="either", compare_sessions=5`. Explain review times, revisions and contrary evidence. Compare the separate votes under `basis="combined"`. An improved signal can reflect missing evidence.
 - For declines, use `direction="fall"`. Report rejection reasons. Show long levels only when supplied. Distinguish conditional size from a fill. Compare the target, flat sale, stop, gap below stop, refused opening and blocked exit at both cost levels. Keep unknown losses unknown.

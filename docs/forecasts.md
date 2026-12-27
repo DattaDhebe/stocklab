@@ -24,6 +24,9 @@ def lab(*args):
     return json.loads(subprocess.check_output(["stock-pick-lab", *args]))
 
 demo = lab("demo", "--format", "forecasts", "--market", "us", "--output", "practice")
+status = lab("forecast-status", "--evidence", demo["evidence"], "--selector", "full",
+             "--as-of", "2025-12-24", "--book", demo["book"], "--study-id", demo["study_id"])
+print(status["current"], status["pending_outcomes"], status["capacity"])
 review = lab("review-forecasts", "--evidence", demo["evidence"], "--selector", "full",
              "--as-of", demo["as_of"], "--book", demo["book"], "--study-id", demo["study_id"])
 print(review["reservation_coverage"])
@@ -63,6 +66,36 @@ stock-pick-lab prepare-forecasts --evidence base.evidence.json --selector full -
   cannot establish registration. For a witnessed audit, arrange the
   external receipts below before collecting any scores.
 
+## Check the next deadline
+
+```sh
+stock-pick-lab forecast-status --evidence today.evidence.json --selector full --as-of SIGNAL_DATE --book pilot.forecast-book --study-id STUDY_SHA256
+```
+
+Use the completed session date on the exchange. The command reads the
+plan and elapsed local receipts without grading or writing. For a
+historical cutoff it ignores later scores. It reports the following.
+
+- `current` is null on a day outside the schedule. Otherwise its state
+  is `open`, `missed` or `recorded`. An open slot still needs a valid
+  snapshot and a completed reservation. Clocks in this report use UTC.
+- `next_signal` gives the first scheduled session after the supplied
+  date. `pending_outcomes` pairs each recorded signal with its fifth
+  session. A scheduled maturity date cannot guarantee a usable price.
+- `capacity` counts all candidates in elapsed reservations, including
+  rejected listings, abstentions and outcomes still pending. Allow
+  1,200,000 rows and 4,000,000,000 reservation bytes per book, whichever
+  runs out first. Plans and completion receipts are separate. For example,
+  5,000 candidates per day would use the row allowance in 240 sessions.
+  Check disk space and allow for the per-file limit as well.
+
+The receipt inventory uses local counts, checksums and file sizes.
+This catches accidental receipt edits. It cannot authenticate the records.
+Use `review-forecasts` to reconstruct the original population and verify
+its markers. New books use version 2 completion receipts. Keep the
+previous build for existing studies and start a new study after changing
+the calculation code.
+
 ## Record each signal
 
 After the declared local decision, capture the whole eligible and
@@ -71,6 +104,10 @@ excluded population. Include dates when nothing passes.
 ```sh
 stock-pick-lab capture --evidence today.evidence.json --selector full --as-of SIGNAL_DATE --policy economic --limit 3 --capital 100000 --output today.snapshot.json
 ```
+
+Check `forecast_input.within_limit` on the capture summary. An oversized
+economic snapshot remains available for ordinary replay. Even a snapshot
+that fits may exceed the reservation limit once the forecasts are added.
 
 Have your model adapter read that snapshot and produce a private JSON file.
 The prediction is the probability that the fifth closing price exceeds the
@@ -93,6 +130,20 @@ the placeholders with the values from the original plan and snapshot.
 Include **every** original candidate, with exact ticker and issuer. Give
 rejected listings a null probability. Null on a WATCH listing is an explicit
 abstention. Never infer a probability from the stock's position in the list.
+
+Optionally check the complete batch before writing. Pass both files to
+`forecast-status`. The command checks the requested probabilities,
+population, wrapped record size, capacity and time remaining.
+
+```sh
+stock-pick-lab forecast-status --evidence today.evidence.json --selector full --as-of SIGNAL_DATE --book pilot.forecast-book --study-id STUDY_SHA256 --snapshot today.snapshot.json --forecasts today.forecasts.json
+```
+
+Inspect `preflight.ready` and `preflight.blocked_by`. The snapshot expires
+at the inclusive `complete_by_utc` time. The opening buffer uses a strict
+`complete_before_utc` cutoff. Both apply. This check reserves no space or
+time. The writer repeats the checks with its own timestamp and refuses a
+batch exceeding capacity in full. Keep the original denominator intact.
 
 ```sh
 stock-pick-lab reserve-forecast --evidence today.evidence.json --selector full --as-of SIGNAL_DATE --book pilot.forecast-book --study-id STUDY_SHA256 --snapshot today.snapshot.json --forecasts today.forecasts.json
@@ -117,9 +168,12 @@ delete markers, edit timestamps or backfill a missed forecast.
 stock-pick-lab review-forecasts --evidence latest.evidence.json --selector full --as-of LATEST_DATE --book pilot.forecast-book --study-id STUDY_SHA256
 ```
 
-Read `missed_dates`, `pending_dates`, `decision_coverage` and `limitations`
+Read `open_dates`, `missed_dates`, `pending_dates`, `decision_coverage` and `limitations`
 before looking at accuracy. All elapsed original dates retain their place,
-including unrecorded dates. A missed mature window blocks the corresponding
+including unrecorded dates. Open slots count toward incomplete coverage.
+They become missed when the recording deadline passes. Pending dates
+count elapsed signals whose five-session horizon has yet to finish.
+A missed mature window blocks the corresponding
 economic comparison. The audit ID includes the outcome evidence and the
 receipt inventory. Checking the same inputs twice leaves the files unchanged.
 
