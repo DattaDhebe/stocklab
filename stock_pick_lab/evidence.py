@@ -642,6 +642,11 @@ class Evidence:
     def market(self, min_turnover: float = 0, *, selector: str = "legacy") -> EvidenceMarket:
         return EvidenceMarket(self, min_turnover, selector)
 
+    @cached_property
+    def _decision_market(self) -> EvidenceMarket:
+        """Freeze the raw bars and action ledger on the scheduled decision clock."""
+        return Evidence(self._source, self.as_of, None).market()
+
 
 class EvidenceMarket(Market):
     """Daily screens use the historical prefix. Outcome consumers receive raw bars."""

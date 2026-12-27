@@ -44,6 +44,7 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
             "pick_stocks": {"ticker": "NSE:ALPHA", "limit": 3, "direction": "any",
                             "basis": "combined", "change": "any", "updated": "any", "previous_direction": "any",
                             "prior_accuracy": "any", "prior_result": "any",
+                            "prior_sale": "any", "prior_sale_accuracy": "any", "prior_profit_accuracy": "any",
                             "profit_filter": "any", "min_profit_probability": None, "max_stop_sigma": 4.0,
                             "news_days": 7, "report_days": 90, "compare_sessions": 5, "gross_move_pct": .4,
                             "min_rise_probability": 0.5, "reward_risk": 2, "cost_bps": 20, "capital": 100000},
@@ -61,6 +62,9 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
             ("pick_stocks", {"min_profit_probability": True}),
             ("pick_stocks", {"max_stop_sigma": True}),
             ("pick_stocks", {"profit_filter": "kept"}),
+            ("pick_stocks", {"prior_sale": "rise_no_win"}),
+            ("pick_stocks", {"prior_profit_accuracy": "correct"}),
+            ("pick_stocks", {"prior_sale_accuracy": "incorrect"}),
             ("pick_stocks", {"reward_risk": 0}),
             ("pick_stocks", {"gross_move_pct": -100}),
             ("pick_stocks", {"direction": "buy"}),
@@ -176,6 +180,14 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
             by_ticker = {m["ticker"]: m["current"]["forecast"] for m in excluded.structuredContent["matches"]}
             self.assertFalse(by_ticker["XNAS:SPL_THIN"]["kept_for_joint"])
             self.assertTrue(by_ticker["XNAS:SPL_THIN"]["kept_for_funding"])
+            grades = {"prior_sale": "rise_win", "prior_sale_accuracy": "correct", "prior_profit_accuracy": "incorrect"}
+            reply = await client.call_tool("pick_stocks", grades)
+            self.assertFalse(reply.isError)
+            cli = [*CLI, "pick-stocks", *args, "--prior-sale", "rise_win", "--prior-sale-accuracy", "correct",
+                   "--prior-profit-accuracy", "incorrect"]
+            expected = json.loads(await asyncio.to_thread(subprocess.check_output, cli, timeout=30))
+            self.assertEqual(reply.structuredContent, expected)
+            self.assertEqual([r["ticker"] for r in expected["matches"]], ["XNAS:SPL_TURN"])
             invalid = await client.call_tool("pick_stocks", {"profit_filter": "buy"})
             self.assertTrue(invalid.isError)
 

@@ -106,11 +106,12 @@ def _receipt_count(marker, study_id, market, days, index, now):
 
 
 def _open_study(market, book, study_id, now):
-    _require(isinstance(market, EvidenceMarket) and market.sessions[-1] == market.as_of
+    _require(isinstance(market, EvidenceMarket), "Supply a dated evidence file")
+    market = market.reproject()
+    _require(market.sessions[-1] == market.as_of
              and market.evidence.cutoff == market.evidence.standard_decision <= now,
              "Use the configured decision on a completed session")
     _require(book.is_dir() and not book.is_symlink(), "Choose an existing private forecast directory")
-    market = market.reproject()
     _require((book / _PLAN).is_file() and not (book / _PLAN).is_symlink(), "Missing original forecast plan")
     plan, digest = _load_plan(book / _PLAN)
     _require(digest == study_id, "Study ID differs from the pinned plan")
@@ -397,6 +398,11 @@ def _witness(receipts, key_hex, study_id, calendar, plan, markers, now):
             "witness_evidence_id": receipt_id}
 
 
+def _reservation_set_id(study_id, markers):
+    """Bind the plan to exact dated receipt digests, independent of later price corrections."""
+    return _digest([study_id, sorted(markers)])
+
+
 def review_forecasts(market: EvidenceMarket, book: Path, study_id: str, *,
                      receipts: Path | None = None, witness_key: str | None = None) -> dict:
     """Grade every elapsed signal. Missing files keep their place in the dated schedule."""
@@ -486,6 +492,7 @@ def review_forecasts(market: EvidenceMarket, book: Path, study_id: str, *,
         "implementation": plan["implementation"],
         "study_id": study_id, "model_id": plan["model_id"], "cadence": plan["cadence"],
         "evidence_id": _digest([study_id, market.evidence.input_id, history, proof, results]),
+        "reservation_set_id": _reservation_set_id(study_id, [(day, _digest(m)) for day, (m, _) in markers.items()]),
         "primary": "disjoint.calls", "registration_witnessed": bool(proof),
         "witnessed": bool(proof and markers), "witnessed_dates": len(markers) if proof else 0,
         "limitations": limits,
@@ -498,20 +505,28 @@ def review_forecasts(market: EvidenceMarket, book: Path, study_id: str, *,
     }
 
 
-def write_forecast_demo(output: Path, venue: str, *, funded=False, joint=False) -> dict:
+def write_forecast_demo(output: Path, venue: str, *, funded=False, joint=False, stops=False) -> dict:
     """Create a complete fictional book. Accept only the built-in market generator."""
     from .demo import write_evidence_demo
     from .evidence import load_evidence
 
+    joint = joint or stops
     funded = funded or joint
     folder = Path(output)
     folder.mkdir(mode=0o700)
     evidence, book = folder / "demo.evidence.json", folder / "demo.forecast-book"
-    demo = write_evidence_demo(evidence, venue)
-    market = load_evidence(evidence, _day(demo["last_date"])).market(selector="full")
+    if stops:
+        from .stop_demo import write_stop_demo
+        demo = write_stop_demo(evidence, venue)
+        cadence, last_date = HORIZON, demo["as_of"]
+    else:
+        demo = write_evidence_demo(evidence, venue)
+        cadence, last_date = 1, demo["last_date"]
+    market = load_evidence(evidence, _day(last_date)).market(selector="full")
     _require(market.evidence._source.profile["synthetic"] is True, "Expected built-in fictional evidence")
     days = market.sessions
-    base = len(days) - 12
+    windows = demo["windows"] if stops else 6
+    base = len(days) - 2 - (windows - 1) * cadence - HORIZON
     training = market.at(base).market(selector="full")
     model = _digest(["fictional-alternating-scores-v1", 0.6, 0.4])
     reference = None
@@ -525,10 +540,10 @@ def write_forecast_demo(output: Path, venue: str, *, funded=False, joint=False) 
                       {"date": str(days[base - 10]), "known_on": str(days[base - 5]),
                        "completed": 10, "wins": 3, "sale_rises": 5}],
         })
-    result = prepare_forecasts(training, book, 6, model, days[base], .5, cadence=1,
+    result = prepare_forecasts(training, book, windows, model, days[base], .5, cadence=cadence,
                                profit_reference=reference, joint=joint)
-    for offset in range(6):
-        i = base + 1 + offset
+    for offset in range(windows):
+        i = base + 1 + offset * cadence
         decision = market.at(i).cutoff
         snapshot = _record(market, days[i], decision.isoformat(), 3, HORIZON, None, economic=True)
         supplied = {"format": 1, "date": days[i].isoformat(), "model_id": model,
@@ -553,7 +568,9 @@ def write_forecast_demo(output: Path, venue: str, *, funded=False, joint=False) 
         path, receipt = _paths(book, days[i])
         _save(path, record)
         _save(receipt, _marker(market, days, i, record, decision))
-    return {"synthetic": True, "study_id": result["study_id"], "as_of": demo["last_date"],
+    return {"synthetic": True, "study_id": result["study_id"], "as_of": last_date,
+            **({"base": demo["base"], "windows": windows, "first_signal": demo["first_signal"],
+                "holdout_start": demo["holdout_start"]} if stops else {}),
             **({"profit_reference": str(reference)} if funded else {}),
             "book": str(book), "evidence": str(evidence), "selector": "full",
             "notice": "Fictional timestamps and alternating scores. No model was trained or validated."}

@@ -215,8 +215,9 @@ the calculation. Unpaid dividends cannot finance another purchase.
   sector data disables the sector check for that listing. Use up to 126 aligned
   prior returns and require at least 60. Reject a second exposure if correlation
   is unknown or exceeds 0.8.
-- Release proceeds at window end using the evidence available then. A later
-  correction may resolve an independent historical label. It cannot retroactively
+- Release proceeds at the fifth scheduled decision. Even a receipt arriving
+  one microsecond later on that session stays outside the funded path.
+  A later correction may resolve an independent historical label. It cannot retroactively
   fund another position. Unknown exposure halts new funding and suppresses cash
   totals. A 10% peak-to-window-end decline halts new positions.
 - When funding stops, `first_halt` identifies the original signal, the

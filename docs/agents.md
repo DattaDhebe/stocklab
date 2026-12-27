@@ -104,6 +104,14 @@ The demo should report a 2025-12-31 cutoff. If the agent cannot call the tools, 
 
 ## Compare forecasts and recent reports
 
+When connected to a [profit forecast book](profit.md), an agent can now
+inspect the most recent fully elapsed [sale simulation](picks.md#check-the-last-sale).
+
+> Find stocks with `prior_sale="rise_no_win"`. Which sale prices rose as predicted?
+> Did the profit estimate also anticipate the result? Show the two grades,
+> the cost stress and the latest company reports. Separate names that had a
+> positive direction call from other eligible names.
+
 To investigate changes in the risk of a pick, try this prompt with [dated inputs](picks.md).
 
 > For each rise signal, compare the stop gap and daily volatility with five sessions ago. Which gaps widened even as volatility fell? Show the underlying numbers, the latest report and the gap-down loss scenario. Explain any missing stops.

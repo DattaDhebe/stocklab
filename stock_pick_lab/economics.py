@@ -497,6 +497,11 @@ def _fill(market, plan, signal, period, terms, *, vintage=None, notice_dates=Non
         return _Fill(key, state, plan["reason"], signal, entry_blocker=blocker)
     if vintage is None:
         market = _outcome_view(market, period[-1])
+    elif vintage.cutoff > vintage.standard_decision:
+        # On the review date, at() includes the caller's later cutoff. Shared
+        # cash must use the same bars and actions as a replay on the next day.
+        market = vintage._decision_market
+        vintage = market.evidence
     data = market if vintage is None else vintage
     identity = vintage if vintage is not None else getattr(market, "evidence", None)
     if identity is not None and identity.issuers.get(key) != plan["issuer"]:

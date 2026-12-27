@@ -49,23 +49,31 @@ class _Score:
         }
 
 
-def _compare(models, days, counts, n, cache):
-    result = {name: tally.report(n, counts) for name, tally in models.items()}
-    control, alternative = models["control"].squared, models["with_stop"].squared
+def _difference(control, alternative, days, counts, n, cache):
     # Difference before division avoids losing small changes between near-equal means.
     total = sum(alternative.values()) - sum(control.values())
     daily = tuple((alternative[d] - control[d]) / (_UNITS_PER_ONE * counts[d]) for d in days)
     if daily not in cache:
         cache[daily] = paired_uncertainty(daily, [0.] * len(days))
     paired = deepcopy(cache[daily])
-    result["with_stop_minus_control"] = {
+    return {
         "brier": _ratio(total, _UNITS_PER_ONE * n),
         "equal_date_brier": paired["mean_excess"], "paired": paired,
     }
+
+
+def _compare(models, days, counts, n, cache):
+    result = {name: tally.report(n, counts) for name, tally in models.items()}
+    contrasts = [("with_stop", "control")]
+    if "recorded" in models:
+        contrasts.extend([("control", "recorded"), ("with_stop", "recorded")])
+    for new, old in contrasts:
+        result[new + "_minus_" + old] = _difference(
+            models[old].squared, models[new].squared, days, counts, n, cache)
     return result
 
 
-def stop_scores(rows: Sequence) -> dict:
+def stop_scores(rows: Sequence, *, recorded=False) -> dict:
     """Compare matched (signal day, sale rose, net win, forecasts) records.
 
     A negative Brier difference favors the stop-aware model. Observed net wins
@@ -73,7 +81,9 @@ def stop_scores(rows: Sequence) -> dict:
     """
     _require(isinstance(rows, Sequence) and not isinstance(rows, (str, bytes, bytearray)),
              "Expected a sequence of completed sales")
-    scores = {target: {model: _Score() for model in _MODELS} for target in _TARGETS}
+    _require(type(recorded) is bool, "Expected a boolean control flag")
+    models = (*_MODELS, "recorded") if recorded else _MODELS
+    scores = {target: {model: _Score() for model in models} for target in _TARGETS}
     counts = Counter()
     exceptions = 0
     for row in rows:
@@ -81,8 +91,8 @@ def stop_scores(rows: Sequence) -> dict:
         day, rose, win, forecasts = row
         _require(type(day) is date and type(rose) is bool and type(win) is bool,
                  "Supply a signal date and two observed Boolean outcomes")
-        _require(isinstance(forecasts, dict) and forecasts.keys() == set(_MODELS),
-                 "Every sale requires control, with_stop and prior forecasts")
+        _require(isinstance(forecasts, dict) and forecasts.keys() == set(models),
+                 "Every sale requires the complete set of comparison forecasts")
         counts[day] += 1
         _require(len(counts) <= 10_000, "Expected at most 10000 signal dates")
         exceptions += win and not rose
@@ -91,7 +101,7 @@ def stop_scores(rows: Sequence) -> dict:
             q, p = pair["sale_rise_probability"], pair["profit_probability"]
             _probability(q)
             _probability(p)
-            _require(model == "prior" or p <= q, "Model profit probability exceeds sale-rise probability")
+            _require(model in ("prior", "recorded") or p <= q, "Model profit probability exceeds sale-rise probability")
             scores["sale_rise"][model].add(day, q, rose)
             scores["profit"][model].add(day, p, win)
     days = sorted(counts)

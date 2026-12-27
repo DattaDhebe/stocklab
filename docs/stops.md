@@ -136,3 +136,69 @@ as `wins_without_rise` if observed during evaluation.
 `diagnostic_only` means a historical comparison ran. The scores are
 uncalibrated. The CLI saves no fitted model, changes no ranking and
 does not create externally witnessed [forecast records](forecasts.md).
+
+## Compare against recorded forecasts
+
+Use a joint forecast book for the same exchange, original population,
+selector, capital and dates. This adds a fourth funded account. The
+example below uses fictional records and both of their identifiers.
+It checks the archived forecasts and replays the account without
+changing any inputs.
+
+```python
+import json
+import subprocess
+
+def lab(*args):
+    return json.loads(subprocess.check_output(["stock-pick-lab", *args]))
+
+demo = lab("demo", "--market", "us", "--format", "stop-controls", "--output", "recorded")
+inputs = ["--evidence", demo["evidence"], "--selector", "full"]
+end = ["--as-of", demo["as_of"]]
+audit = lab("review-forecasts", *inputs, *end, "--book", demo["book"],
+            "--study-id", demo["study_id"])
+reference = ["--reference-book", demo["book"]]
+plan = lab("prepare-stops", *inputs, *reference, "--as-of", demo["base"],
+           "--reference-id", demo["study_id"], "--reference-set-id", audit["reservation_set_id"],
+           "--windows", str(demo["windows"]), "--holdout-start", demo["holdout_start"],
+           "--output", "comparison.study.json")
+report = lab("review-stops", *inputs, *reference, *end, "--study", "comparison.study.json",
+             "--study-id", plan["study_id"])
+print(report["status"], report["blocked_by"])
+if report.get("recorded", {}).get("reproduced"):
+    group = report["recorded"]["comparison"]["top_3"]
+    print("Matched sales", group["sales"], "missing pairs", group["without_recorded_pair"])
+    print("Sale Brier change", group["sale_rise"]["with_stop_minus_recorded"]["brier"])
+    for cost, case in report["funded"].items():
+        delta = case["with_stop"]["vs_recorded"]
+        print(cost, delta["last_common_end"], delta["full_net_difference"])
+        if delta["bridge"]:
+            for group in ("omitted", "shared", "added"):
+                print(group, delta["bridge"][group]["net_effect"])
+```
+
+For a study planned before any forecasts arrive, omit `--reference-set-id`.
+The study then binds only the original plan. Preserve the set ID from
+the first completed audit for future checks. A checksum cannot establish
+independent custody. The comparison requires the matching software
+version for both plans. Keep older records with their original installer.
+
+The recorded policy retains its own profit hurdle. The comparison checks
+the benchmark, the original unfiltered account and the recorded joint
+account against a separate [funding replay](profit.md). A missing
+reservation blocks the comparison. An explicit abstention stays in the
+coverage count. Only completed sales with both recorded estimates enter
+the recorded comparison. The primary six-input and seven-input sample
+is unchanged. A daily book can supply the same disjoint windows when its
+first signal and last exit match exactly.
+
+Each `vs_recorded` difference subtracts the recorded account. The
+`attribution` field compares the two fitted models directly. Both use
+the initial run of windows with known cash on both sides. Read
+`first_changed_signal` for the first decision with changed sales and
+`first_changed_sale` for the earliest affected exit. Positive
+`cost_effect` means explicit costs decreased. Gross includes slippage
+and distributions. The quantity component covers proportional changes
+at the same execution terms. Removing the strongest positive listing
+contribution is a sensitivity check with all other fills held fixed.
+It does not reallocate the freed cash.

@@ -27,6 +27,9 @@ ProfitFilter = Literal["any", "above_prior", "at_or_below_prior", "abstained", "
 PROFIT_FILTERS = get_args(ProfitFilter)
 PriorResult = Literal["any", "win", "loss", "breakeven", "unfilled", "unresolved", "skipped", "non_call", "unavailable"]
 PriorAccuracy = Literal["any", "correct", "incorrect", "unknown"]
+PriorSale = Literal["any", "rise_win", "rise_no_win", "no_rise_win", "no_rise_no_win",
+                    "unfilled", "unresolved", "skipped", "unavailable"]
+PRIOR_SALES = get_args(PriorSale)
 Updated = Literal["any", "filing", "news", "either"]
 Basis = Literal["combined", "technical", "reports", "forecast"]
 Direction = Literal["any", "rise", "fall", "non_rise", "mixed", "unavailable"]
@@ -151,10 +154,20 @@ def _order(item, direction):
             -score if score is not None else 1, item["ticker"])
 
 
-def _matches_prior(outcome, accuracy, result):
+def _sale_outcome(sale):
+    if sale.get("status") != "completed":
+        return sale.get("status", "unavailable")
+    return ("rise" if sale["sale_above_entry"] else "no_rise") + ("_win" if sale["net_win"] else "_no_win")
+
+
+def _matches_prior(outcome, accuracy, result, prior_sale, sale_accuracy, profit_accuracy):
     normal = outcome["normal"] or {}
-    correctness = {True: "correct", False: "incorrect", None: "unknown"}[normal.get("correct")]
-    return (accuracy in ("any", correctness)
+    sale = outcome.get("sale_forecast", {}).get("normal", {})
+    grade = {True: "correct", False: "incorrect", None: "unknown"}
+    return (accuracy in ("any", grade[normal.get("correct")])
+            and prior_sale in ("any", _sale_outcome(sale))
+            and sale_accuracy in ("any", grade[sale.get("sale_rise_correct")])
+            and profit_accuracy in ("any", grade[sale.get("profit_correct")])
             and result in ("any", normal.get("result", "unavailable")))
 
 
@@ -163,6 +176,8 @@ def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticke
                 limit: int = 5, basis: Basis = "combined", direction: Direction = "any",
                 change: Change = "any", updated: Updated = "any", previous_direction: Direction = "any",
                 prior_accuracy: PriorAccuracy = "any", prior_result: PriorResult = "any",
+                prior_sale: PriorSale = "any", prior_sale_accuracy: PriorAccuracy = "any",
+                prior_profit_accuracy: PriorAccuracy = "any",
                 profit_filter: ProfitFilter = "any", min_profit_probability: float | None = None,
                 max_stop_sigma: float | None = None,
                 compare_sessions: int | None = None, report_days: int = 120,
@@ -175,18 +190,21 @@ def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticke
     _require(updated in UPDATES, "Unknown report filter")
     _require(previous_direction in DIRECTIONS, "Unknown previous direction filter")
     _require(prior_accuracy in ACCURACIES and prior_result in RESULTS, "Unknown forecast outcome filter")
+    _require(prior_sale in PRIOR_SALES and prior_sale_accuracy in ACCURACIES and prior_profit_accuracy in ACCURACIES,
+             "Unknown prior sale filter")
+    sale_filter = any(value != "any" for value in (prior_sale, prior_sale_accuracy, prior_profit_accuracy))
     _require(profit_filter in PROFIT_FILTERS, "Unknown profit filter")
     _require(max_stop_sigma is None or type(max_stop_sigma) in (float, int)
              and 0 < max_stop_sigma <= float_info.max,
              "Use a finite positive maximum stop distance in daily volatility units")
     _require(min_profit_probability is None or type(min_profit_probability) in (float, int)
              and 0 <= min_profit_probability <= 1, "Use a profit probability from 0 to 1")
-    if profit_filter != "any" or min_profit_probability is not None:
+    if sale_filter or profit_filter != "any" or min_profit_probability is not None:
         _require(history is not None and history.profit_reference is not None,
                  "Profit filters need a forecast book prepared with a profit reference")
         if profit_filter in ("joint_kept", "joint_removed"):
             _require(history.joint_policy, "Use a forecast book registered with the joint comparison")
-    historical_filter = prior_accuracy != "any" or prior_result != "any"
+    historical_filter = sale_filter or prior_accuracy != "any" or prior_result != "any"
     _require(not historical_filter or history is not None, "Prior outcomes require a forecast book and study ID")
     _require(compare_sessions is None or type(compare_sessions) is int and 1 <= compare_sessions <= 10000,
              "Compare 1 to 10000 sessions back")
@@ -248,7 +266,8 @@ def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticke
                 and (row["status"] != "WATCH" or now["direction"] == "unavailable")):
             continue
         last = history.last_mature(market, symbol) if historical_filter else None
-        if historical_filter and not _matches_prior(last, prior_accuracy, prior_result):
+        if historical_filter and not _matches_prior(last, prior_accuracy, prior_result, prior_sale,
+                                                    prior_sale_accuracy, prior_profit_accuracy):
             continue
         changed = [k for k, v in now["signals"].items() if before and
                    (v != before["signals"][k] or k == "forecast" and delta)]
@@ -276,12 +295,16 @@ def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticke
         # Scenario overrides must never rewrite the original historical comparison.
         if history and not historical_filter:
             item["last_mature"] = history.last_mature(market, symbol)
+        item["prior_sale"] = (_sale_outcome(item["last_mature"].get("sale_forecast", {}).get("normal", {}))
+                              if history and history.profit_reference else None)
         item["track_record"] = history.track_record(market, symbol) if history else None
     terms.check(market, cost_bps, capital)
     return {
         "context": market.context(), "method": "direction-comparison-v1", "basis": basis,
         "filters": {"ticker": key, "limit": limit, "direction": direction, "change": change, "updated": updated,
                     "prior_accuracy": prior_accuracy, "prior_result": prior_result,
+                    "prior_sale": prior_sale, "prior_sale_accuracy": prior_sale_accuracy,
+                    "prior_profit_accuracy": prior_profit_accuracy,
                     "previous_direction": previous_direction, "min_rise_probability": min_rise_probability,
                     "profit_filter": profit_filter, "min_profit_probability": min_profit_probability,
                     "max_stop_sigma": max_stop_sigma,

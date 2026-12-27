@@ -41,6 +41,50 @@ class PickTests(unittest.TestCase):
         self.file.write_text(json.dumps(data))
         return load_evidence(self.file, date.fromisoformat(data["sessions"][-1]["date"])).market()
 
+    def test_compare_prior_sale_cost_and_estimates_independently_of_direction(self):
+        from stock_pick_lab.picks import _sale_outcome
+
+        for rose, won, expected in ((True, True, "rise_win"), (True, False, "rise_no_win"),
+                                    (False, True, "no_rise_win"), (False, False, "no_rise_no_win")):
+            self.assertEqual(_sale_outcome({"status": "completed", "sale_above_entry": rose, "net_win": won}), expected)
+        self.assertEqual(_sale_outcome({"status": "unresolved"}), "unresolved")
+        self.assertEqual(_sale_outcome({}), "unavailable")
+        demo = write_forecast_demo(self.root / "practice", "us", joint=True)
+        end = load_evidence(Path(demo["evidence"]), date.fromisoformat(demo["as_of"])).market(selector="full")
+        end_history = load_forecast_history(end, Path(demo["book"]), demo["study_id"])
+        unfilled = pick_stocks(end, history=end_history, prior_sale="unfilled", prior_sale_accuracy="unknown")
+        self.assertEqual([r["ticker"] for r in unfilled["matches"]], ["XNAS:SPL_THIN"])
+        market = load_evidence(Path(demo["evidence"]), date(2025, 12, 29)).market(selector="full")
+        history = load_forecast_history(market, Path(demo["book"]), demo["study_id"])
+        for options in ({"prior_sale": "rise_win"}, {"prior_profit_accuracy": "unknown"},
+                        {"prior_sale_accuracy": "incorrect"}, {"prior_sale": "rise"}):
+            with self.assertRaises(ValueError):
+                pick_stocks(market, **options)
+        with self.assertRaises(ValueError):
+            pick_stocks(market, history=history, prior_sale="win")
+        rows = []
+        for name in ("rise_win", "rise_no_win", "no_rise_win", "no_rise_no_win", "unresolved",
+                     "unfilled", "skipped", "unavailable"):
+            report = pick_stocks(market, history=history, prior_sale=name, limit=50)
+            for row in report["matches"]:
+                self.assertEqual(row["prior_sale"], name)
+                rows.append(row)
+        self.assertEqual(len({r["ticker"] for r in rows}), report["universe"])
+        self.assertEqual(len(rows), report["universe"])
+        graded = [r for r in rows if r["prior_sale"].endswith("_win")]
+        self.assertTrue(graded)
+        for row in graded:
+            verdict = row["last_mature"]["sale_forecast"]["normal"]
+            names = {True: "correct", False: "incorrect", None: "unknown"}
+            query = {"prior_sale": row["prior_sale"], "prior_profit_accuracy": names[verdict["profit_correct"]],
+                     "prior_sale_accuracy": names[verdict["sale_rise_correct"]]}
+            result = pick_stocks(market, history=history, ticker=row["ticker"], capital=1, **query)
+            self.assertEqual(result["matched"], 1)
+            self.assertEqual(result["matches"][0]["last_mature"], row["last_mature"])
+            for key in ("prior_profit_accuracy", "prior_sale_accuracy"):
+                other = {**query, key: "incorrect" if query[key] == "correct" else "correct"}
+                self.assertEqual(pick_stocks(market, history=history, ticker=row["ticker"], **other)["matched"], 0)
+
     def test_secondary_receipt_controls_changed_news_filter_and_explanation(self):
         data = fixture(count=205)
         initial, latest = data["sessions"][-2:]

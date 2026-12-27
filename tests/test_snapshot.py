@@ -6,12 +6,16 @@ import os
 import tempfile
 import unittest
 from dataclasses import replace
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
+from unittest.mock import patch
 
+from stock_pick_lab.archive import review_archive
 from stock_pick_lab.data import Bar
+from stock_pick_lab.evidence import Evidence, _Manifest
 from stock_pick_lab.research import LOOKBACK, Market
-from stock_pick_lab.snapshot import capture, evaluate
+from stock_pick_lab.snapshot import _record, capture, evaluate
+from tests.test_evidence import fixture
 
 
 class SnapshotTest(unittest.TestCase):
@@ -53,6 +57,65 @@ class SnapshotTest(unittest.TestCase):
         self.assertEqual(report["watch_pool"]["resolved_trades"], 2)
         self.assertEqual(report["vs_watch_pool"]["mean_excess_pp"], 0)
         self.assertEqual(report["selected_outcomes"][0]["entry"], 140)
+
+    def test_future_valuation_rejected_before_snapshot_or_archive_grading(self):
+        data = fixture()
+        day = date.fromisoformat(data["sessions"][-1]["date"])
+        market = Evidence(_Manifest(data), day, None).market()
+        signal = market.at(199)
+        with patch("stock_pick_lab.snapshot.datetime") as clock:
+            clock.now.return_value = signal.cutoff
+            capture(signal.market(), self.path, economic=True)
+            before = self.path.read_bytes()
+            clock.now.return_value = market.evidence.cutoff - timedelta(microseconds=1)
+            with (patch("stock_pick_lab.snapshot.evaluate_choices") as grade,
+                  self.assertRaisesRegex(ValueError, "valuation")):
+                evaluate(market, self.path)
+            grade.assert_not_called()
+            for scheduled in (False, True):
+                with (patch("stock_pick_lab.archive.evaluate_choices") as grade,
+                      self.assertRaisesRegex(ValueError, "valuation")):
+                    review_archive(market, [self.path], scheduled=scheduled)
+                grade.assert_not_called()
+            clock.now.return_value = market.evidence.cutoff
+            self.assertEqual(evaluate(market, self.path)["status"], "evaluated")
+            self.assertEqual(review_archive(market, [self.path], scheduled=True)["mature_dates"], 1)
+            self.assertEqual(before, self.path.read_bytes())
+
+    def test_csv_dates_must_be_reached_before_capture_and_evaluation(self):
+        start = datetime.combine(self.base.as_of, time(), UTC)
+        end = datetime.combine(self.later.as_of, time(), UTC)
+        with patch("stock_pick_lab.snapshot.datetime") as clock:
+            clock.now.return_value = start - timedelta(microseconds=1)
+            for economic in (False, True):
+                with self.assertRaisesRegex(ValueError, "session"):
+                    capture(self.base, self.path, economic=economic)
+                self.assertFalse(self.path.exists())
+            clock.now.return_value = start
+            capture(self.base, self.path, horizon=3)
+            clock.now.return_value = end - timedelta(microseconds=1)
+            with self.assertRaisesRegex(ValueError, "valuation"):
+                evaluate(self.later, self.path)
+            clock.now.return_value = end
+            self.assertEqual(evaluate(self.later, self.path)["status"], "evaluated")
+
+    def test_recomputed_csv_snapshot_with_premature_capture_is_invalid(self):
+        early = datetime.combine(self.base.as_of, time(), UTC) - timedelta(microseconds=1)
+        saved = _record(self.base, self.base.as_of, early.isoformat(), 1, 3, 0)
+        self.path.write_text(json.dumps(saved), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "session"):
+            evaluate(self.later, self.path)
+
+    def test_unavailable_decision_cannot_be_replaced_by_custom_same_day_cutoff(self):
+        data = fixture()
+        session = data["sessions"][-1]
+        day = date.fromisoformat(session["date"])
+        early = datetime.fromisoformat(session["close"]).astimezone(UTC)
+        market = Evidence(_Manifest(data), day, early).market()
+        saved = _record(market, day, early.isoformat(), 3, 5, None, economic=True)
+        self.path.write_text(json.dumps(saved), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "decision"):
+            evaluate(market, self.path)
 
     def test_small_positive_survives_snapshot_while_a_fractional_fee_tie_stays_flat(self):
         capture(self.base, self.path, limit=1, horizon=1, cost_bps=.3)

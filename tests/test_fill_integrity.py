@@ -2,11 +2,55 @@
 
 import unittest
 from dataclasses import replace
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from unittest.mock import patch
 
 from stock_pick_lab import economics
+from stock_pick_lab.evidence import Evidence, _Manifest
 from tests.test_economics import Tape
+from tests.test_evidence import fixture
+
+
+class DecisionReceiptTests(unittest.TestCase):
+    def test_late_inputs_only_change_independent_grades_on_the_fifth_day(self):
+        reasons = {"price": "missing_session", "review": "actions_unknown", "revision": "time",
+                   "settlement": "dividend_unresolved"}
+        for kind, reason in reasons.items():
+            with self.subTest(kind=kind):
+                data = fixture(count=206)
+                sessions = data["sessions"]
+                end = date.fromisoformat(sessions[204]["date"])
+                decision = datetime.fromisoformat(sessions[204]["decision"])
+                late = decision + timedelta(microseconds=1)
+                if kind == "price":
+                    data["bars"][2 * 204]["received_at"] = late.isoformat()
+                elif kind == "review":
+                    sessions[202]["actions_reviewed_at"] = late.isoformat()
+                elif kind == "revision":
+                    data["bars"].append(dict(data["bars"][2 * 200], revision=1, low=116,
+                                             received_at=late.isoformat()))
+                else:
+                    data["actions"].append({
+                        "ticker": "XNAS:007.A", "issuer": "CITY", "kind": "dividend", "amount": .1,
+                        "known_at": sessions[200]["decision"], "ex_date": sessions[201]["date"],
+                        "pay_date": end.isoformat(), "settled_at": late.isoformat(),
+                    })
+                source = _Manifest(data)
+                original = Evidence(source, end, decision).market()
+                current = Evidence(source, end, late).market()
+                extended = Evidence(source, date.fromisoformat(sessions[205]["date"]), None).market()
+                choices = economics.capture_choices(original, index=199)
+                outcome, = economics.evaluate_choices(current, choices)["outcomes"]
+                self.assertEqual(outcome["status"], "completed")
+                self.assertEqual(datetime.fromisoformat(outcome["label_available_at"]), late)
+                before, after, tomorrow = map(economics.compare_strategies, (original, current, extended))
+                for cost in ("normal", "doubled"):
+                    frozen = before[cost]["shared_cash"]
+                    self.assertEqual(frozen["outcomes"], {reason: 1})
+                    self.assertEqual(frozen, tomorrow[cost]["shared_cash"])
+                    self.assertEqual(frozen, after[cost]["shared_cash"])
+                    self.assertEqual(after[cost]["top_1"], tomorrow[cost]["top_1"])
 
 
 class FillIntegrityTests(unittest.TestCase):

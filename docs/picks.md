@@ -57,6 +57,7 @@ stock-pick-lab pick-stocks --evidence practice/demo.evidence.json --selector ful
 | Which stocks have both an upward trend and a recorded rise probability of at least 0.6? | `basis="technical", direction="rise", min_rise_probability=0.6` |
 | Which forecast disappeared? | `basis="forecast", change="lost"` |
 | Which earlier forecasts got the direction right but lost money? | `prior_accuracy="correct", prior_result="loss"` |
+| Which sales went up without a net gain? | `prior_sale="rise_no_win"` with a profit forecast book |
 | Which stocks show fresh upward signals after an incorrect prediction? | `direction="rise", prior_accuracy="incorrect", updated="either"` |
 | Which stocks show downside evidence, including screen exclusions? | `direction="fall"` |
 | Would a 0.4% move still cover costs? | `ticker="XNAS:SPL_THIN", gross_move_pct=0.4, capital=100000, reward_risk=2` |
@@ -89,6 +90,8 @@ Check `direction_counts` for the full population and `matched` before the result
 | `direction`, `previous_direction` | `any`, `rise`, `fall`, `non_rise`, `mixed` or `unavailable`. A previous-direction filter requires a comparable previous row. |
 | `prior_accuracy` | `any`, `correct`, `incorrect` or `unknown` for the last fully elapsed forecast window at normal costs. Requires a book when filtering. |
 | `prior_result` | `any`, `win`, `loss`, `breakeven`, `unfilled`, `unresolved`, `skipped`, `non_call` or `unavailable` for the same window. Requires a book when filtering. |
+| `prior_sale` | Last independent [sale outcome](#check-the-last-sale) at normal costs. Requires a profit forecast book. |
+| `prior_sale_accuracy`, `prior_profit_accuracy` | `any`, `correct`, `incorrect` or `unknown` for the separate sale-price and profit estimates. Requires a profit forecast book. |
 | `change` | `any`, `new`, `improved`, `weakened`, `unchanged`, `lost` or `unavailable`. Compares balances, then the probability change if the forecast is part of the basis. |
 | `compare_sessions` | Optional lookback of 1–10,000 supplied sessions. Defaults to the preceding scheduled forecast date with a book, otherwise one session. |
 | `updated` | `any`, `filing`, `news` or `either`. A currently visible review, relevant restatement or story must have become known after the earlier cutoff for an update to count. |
@@ -164,5 +167,51 @@ The fictional `XNAS:SPL_FLAT` forecast on December 22 got the fifth-close direct
 Read `track_record` when a book is attached. It uses the study's original budget and charges even if you change the chart assumptions. It keeps disjoint five-session windows for the current issuer, including missed, pending, excluded and abstained observations. A missed window occupies its full slot.
 
 Compare `direction.normal.scored` with the frozen prior and the always-non-rise baseline. Check the Brier score, precision and recall. Then inspect `economics.normal.calls` and `economics.doubled.calls` for completed profitable fills, unresolved exits and net results. The calls include all recorded probabilities of at least 0.5 for this issuer. A partial completed subtotal cannot replace a missing full result.
+
+## Check the last sale
+
+Ask the agent to separate three predictions for the last fully elapsed
+window. Did the fifth close rise? Was the simulated sale above the entry?
+Did the sale earn money after costs? An early stop can yield a different
+answer from a later closing price.
+
+Try the following example with the [joint forecast demo](profit.md#test-profit-and-sale-price-together).
+
+```python
+import json
+import subprocess
+
+def lab(*args):
+    return json.loads(subprocess.check_output(["stock-pick-lab", *args]))
+
+demo = lab("demo", "--format", "joint", "--market", "us", "--output", "sale-practice")
+report = lab("pick-stocks", "--selector", "full", "--evidence", demo["evidence"],
+             "--book", demo["book"], "--study-id", demo["study_id"], "--as-of", "2025-12-29",
+             "--prior-sale", "rise_no_win", "--prior-sale-accuracy", "correct")
+for row in report["matches"]:
+    last = row["last_mature"]
+    sale = last["sale_forecast"]
+    print(row["ticker"], last["signal_date"], sale["normal"], sale["doubled"])
+```
+
+The fictional example includes `XNAS:SPL_FLAT`. The sale price rose and
+the net result was nonpositive. Read `net_pnl` to distinguish break-even
+from a loss. Change the filters to investigate a different outcome.
+
+| `prior_sale` | Last elapsed window at the original study budget and normal costs |
+| --- | --- |
+| `rise_win`, `rise_no_win` | Higher sale with or without a positive net result |
+| `no_rise_win`, `no_rise_no_win` | Flat or lower sale with or without a positive net result. Distributions can affect this outcome. |
+| `skipped`, `unfilled`, `unresolved` | The simulation could not establish a completed sale. Check its status before interpreting coverage. |
+| `unavailable` | No applicable mature record for this issuer |
+| `any` | Leave this filter off |
+
+Both accuracy filters classify the separate recorded estimates at 0.5.
+Missing estimates and incomplete outcomes get an unknown grade. These
+independent simulations cover eligible names even if the direction model
+abstained or a funding filter excluded the name. Use `original_rank` and
+`joint_reason` to check eligibility before sizing. Only the
+[funded audit](profit.md) can tell you how a shared account performed.
+Changing a scenario budget or target leaves these historical grades alone.
 
 Use `review.reasons` to find missing evidence, weak baseline comparisons and cost sensitivity. Run [the full shortlist review](shortlist.md) for paired controls and [the funded study](study.md) for portfolio drawdown. Freeze any proposed change before evaluating it on new data. This comparison never rewrites earlier predictions or automatically promotes a model.

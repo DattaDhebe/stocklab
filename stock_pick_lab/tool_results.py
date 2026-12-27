@@ -87,6 +87,7 @@ class Pick(_Fields):
     news_updated: bool
     filing_updated: bool
     last_mature: dict | None
+    prior_sale: str | None
     track_record: dict | None
 
 

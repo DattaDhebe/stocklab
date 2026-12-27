@@ -79,6 +79,25 @@ def _call_result(probability, direction, fill):
     return result
 
 
+def _sale_result(item, fill):
+    """Score the simulated sale independently of the direction call or a funding filter."""
+    completed = fill.status == "completed"
+    rose = fill.sale_above_entry if completed else None
+    won = fill.profit > 0 if completed else None
+
+    def correct(probability, outcome):
+        if probability is None or outcome is None:
+            return None
+        return (probability >= .5) == outcome
+
+    return {
+        "status": fill.status, "net_pnl": float(fill.profit) if completed else None,
+        "sale_above_entry": rose, "net_win": won,
+        "profit_correct": correct(item.profit_probability, won),
+        "sale_rise_correct": correct(item.sale_rise_probability, rose),
+    }
+
+
 @dataclass(frozen=True, slots=True, repr=False)
 class ForecastHistory:
     """Compact immutable records. No paths, market objects or open file handles."""
@@ -155,13 +174,22 @@ class ForecastHistory:
         if issuer is None or item.issuer != issuer:
             return dict(result, status="identity_unknown")
         result.update(status=item.status, probability=item.probability)
-        if item.probability is None:
+        if item.sizing is None:
             return result
+        if self.profit_reference is not None:
+            result["sale_forecast"] = {
+                "profit_probability": item.profit_probability,
+                "sale_rise_probability": item.sale_rise_probability,
+                "original_rank": item.original_rank, "joint_reason": item.joint_reason,
+            }
         normal = _terms(market, None, self.study_capital)
         budget = _decimal(self.study_capital) / 10
         for name, terms in (("normal", normal), ("doubled", replace(normal, multiple=2))):
             outcome, fill = _grade(market, index, ticker, item, terms, budget)
-            result[name] = _call_result(item.probability, outcome, fill)
+            if item.probability is not None:
+                result[name] = _call_result(item.probability, outcome, fill)
+            if self.profit_reference is not None:
+                result["sale_forecast"][name] = _sale_result(item, fill)
         normal.check(market, None, self.study_capital)
         return result
 
@@ -275,13 +303,16 @@ def _review(issuer, counts, direction, economics, cost_bps):
 def _rows(record, labels):
     # Share immutable ticker and issuer strings across dates, scoped to this load.
     scores = record["probabilities"]
+    sale_scores = record.get("profit_scores", {})
     ranks = {key: i for i, key in enumerate(record["snapshot"]["selected"], 1)}
     for row in record["snapshot"]["candidates"]:
         ticker, issuer = row["ticker"], row["issuer"]
         p = scores.get(ticker)
         status = "excluded" if row["status"] != "WATCH" else "abstained" if p is None else "scored"
-        sizing = (row["close"], row["stop"], row["volume"], row["lot_size"]) if p is not None else None
-        sale = record.get("profit_scores", {}).get(ticker, {})
+        # Every WATCH row in a sale study has a pair, even when all three estimates abstain.
+        sizing = ((row["close"], row["stop"], row["volume"], row["lot_size"])
+                  if p is not None or ticker in sale_scores else None)
+        sale = sale_scores.get(ticker, {})
         yield labels.setdefault(ticker, ticker), _Forecast(
             labels.setdefault(issuer, issuer), status, float(p) if p is not None else None, sizing,
             sale.get("profit_probability"), sale.get("sale_rise_probability"), ranks.get(ticker),

@@ -283,11 +283,23 @@ class ForecastTests(unittest.TestCase):
 
     def test_outcome_receipt_change_updates_evidence_id_even_with_unchanged_returns(self):
         self.reserve(253)
+        first_set = self.review(253)["reservation_set_id"]
         self.reserve(258)
         original = self.review()
+        self.assertEqual(first_set, self.review(257)["reservation_set_id"])
+        self.assertNotEqual(first_set, original["reservation_set_id"])
         self.data["bars"][-2]["received_at"] = self.data["sessions"][-1]["decision"]
         self.evidence.write_text(json.dumps(self.data), encoding="utf8")
         self.market = load_evidence(self.evidence, self.days[-1]).market(selector="full")
         revised = self.review()
         self.assertEqual(original["disjoint"], revised["disjoint"])
         self.assertNotEqual(original["evidence_id"], revised["evidence_id"])
+        self.assertEqual(original["reservation_set_id"], revised["reservation_set_id"])
+
+    def test_reprojected_receipt_clock_must_be_complete_before_audit(self):
+        self.reserve(253)
+        market = self.view(258)
+        now = market.evidence.cutoff - timedelta(microseconds=1)
+        market.evidence.cutoff = market.evidence.standard_decision = now
+        with patch("stock_pick_lab.forecasts._now", return_value=now), self.assertRaisesRegex(ValueError, "completed"):
+            review_forecasts(market, self.book, self.study_id)

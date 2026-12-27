@@ -11,6 +11,12 @@ listing or session missing from the entire file.
 
 ## What one window measures
 
+Snapshot capture and evaluation reject future CSV session dates using
+the current UTC date. A CSV has no venue clock to verify whether today's
+close is available. For [dated evidence](evidence.md), the configured
+decision instant must have arrived before capture. Evaluation also
+requires the valuation cutoff to have passed.
+
 1. At the close of the last warm-up session, run the screen using information through that date. Freeze the top `limit` WATCH listings and their stop and target levels. Each pick gets one equal slot. Empty slots hold cash at zero interest.
 2. Enter at the next observed session's open only if the price is strictly between the two levels. An opening price outside that range leaves the slot in cash. Never promote another stock based on tomorrow's prices.
 3. Start testing the price range on the entry day. On subsequent days, a gap through either level exits at the open. Otherwise use the touched level. If a daily bar spans both levels and the open is between them, count the stop first. Without a hit, exit at the last close in the window.

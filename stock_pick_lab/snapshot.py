@@ -63,16 +63,23 @@ def _summary(market: Market, record: dict) -> dict:
             **{k: v for k, v in record.items() if k != "candidates"}}
 
 
-def capture(market: Market, output: Path, limit: int = 3, horizon: int = 5,
-            cost_bps: float | None = None, *, economic=False, capital=100000.0) -> dict:
-    """Write a new private file. Never overwrite a previous screen."""
-    captured = datetime.now(UTC)
+def _check_capture_clock(market, day, captured):
     if hasattr(market, "evidence"):
-        evidence = market.evidence
+        evidence = market.evidence if day == market.as_of else market.at(market.sessions.index(day))
         if evidence.cutoff != evidence.standard_decision:
             raise ValueError("Capture requires the recorded calendar decision time")
         if captured < evidence.cutoff:
             raise ValueError("Capture clock precedes the calendar decision")
+    elif day > captured.date():
+        # Daily CSV has no exchange clock. We can check only the UTC calendar date.
+        raise ValueError("Capture clock precedes the CSV session date in UTC")
+
+
+def capture(market: Market, output: Path, limit: int = 3, horizon: int = 5,
+            cost_bps: float | None = None, *, economic=False, capital=100000.0) -> dict:
+    """Write a new private file. Never overwrite a previous screen."""
+    captured = datetime.now(UTC)
+    _check_capture_clock(market, market.as_of, captured)
     if not economic and cost_bps is None:
         cost_bps = 20.0
     record = _record(market, market.as_of, captured.isoformat(), limit, horizon, cost_bps,
@@ -112,6 +119,12 @@ def _check_economic_record(record: dict) -> None:
 
 def _verified_snapshot(market: Market, snapshot: Path) -> dict:
     """Reconstruct the original cross section before looking at any later outcomes."""
+    now = datetime.now(UTC)
+    if hasattr(market, "evidence"):
+        if market.evidence.cutoff > now:
+            raise ValueError("Evaluation clock precedes the valuation cutoff")
+    elif market.as_of > now.date():
+        raise ValueError("Evaluation clock precedes the CSV valuation date in UTC")
     try:
         saved = json.loads(Path(snapshot).read_text(encoding="utf-8"), object_pairs_hook=_unique,
                            parse_float=checked_float)
@@ -121,10 +134,9 @@ def _verified_snapshot(market: Market, snapshot: Path) -> dict:
         cutoff = date.fromisoformat(saved["cutoff"])
         stamp = saved["captured_utc"]
         captured = _record_clock(stamp)
-        if captured > datetime.now(UTC):
+        if captured > now:
             raise ValueError("Evaluation clock precedes capture")
-        if hasattr(market, "evidence") and captured < market.at(market.sessions.index(cutoff)).cutoff:
-            raise ValueError("Capture clock precedes the calendar decision")
+        _check_capture_clock(market, cutoff, captured)
         expected = _record(market, cutoff, stamp, settings["limit"], settings["horizon"],
                            settings["cost_bps"], economic=saved["format"] == 2,
                            capital=settings.get("capital", 100000.0))

@@ -72,6 +72,8 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
                     direction: picks.Direction = "any", change: picks.Change = "any", updated: picks.Updated = "any",
                     previous_direction: picks.Direction = "any",
                     prior_accuracy: picks.PriorAccuracy = "any", prior_result: picks.PriorResult = "any",
+                    prior_sale: picks.PriorSale = "any", prior_sale_accuracy: picks.PriorAccuracy = "any",
+                    prior_profit_accuracy: picks.PriorAccuracy = "any",
                     profit_filter: picks.ProfitFilter = "any", min_profit_probability: StrictFloat | None = None,
                     max_stop_sigma: StrictFloat | None = None,
                     compare_sessions: StrictInt | None = None, report_days: StrictInt = 120, news_days: StrictInt = 7,
@@ -83,6 +85,8 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
         Use updated for events since the comparison date. Only recorded forecasts have probabilities.
         Prior accuracy and result filter the most recent fully elapsed study window, including missing dates.
         Correct direction and profitable fills are different outcomes.
+        Use prior_sale, prior_sale_accuracy and prior_profit_accuracy to inspect the last mature
+        independent sale, even for direction non-calls. These require a profit forecast book.
         Profit filters need a separate model. Kept and removed refer to the original three before sizing.
         Use joint_kept or joint_removed for books registered to test both profit and sale price. Check joint_reason.
         Use max_stop_sigma for a ceiling on the original stop distance in daily volatility units.
@@ -93,6 +97,7 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
             market, history=history, ticker=ticker, limit=limit, basis=basis, direction=direction, change=change,
             updated=updated, previous_direction=previous_direction, compare_sessions=compare_sessions,
             prior_accuracy=prior_accuracy, prior_result=prior_result,
+            prior_sale=prior_sale, prior_sale_accuracy=prior_sale_accuracy, prior_profit_accuracy=prior_profit_accuracy,
             min_profit_probability=min_profit_probability, profit_filter=profit_filter,
             max_stop_sigma=max_stop_sigma,
             report_days=report_days, news_days=news_days,

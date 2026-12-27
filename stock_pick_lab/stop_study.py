@@ -28,9 +28,11 @@ from .profit_metrics import sales_report
 from .replay import _path
 from .research import stop_distance
 from .snapshot import _encode
+from .stop_attribution import attribute_accounts
 from .stop_metrics import stop_scores
 from .stop_model import fit_pair, predict_pair, support
-from .study import _load_plan, _plan
+from .stop_reference import matched_scores, reference_control
+from .study import _hex, _load_plan, _plan
 from .validation import _digest, paired_uncertainty
 
 _POLICY = "annual-stop-distance-v1"
@@ -53,8 +55,15 @@ def _inputs(row):
     return (*(max(-4., min(4., v)) for v in values), distance["capped_input"])
 
 
-def _annual_plan(market, windows, holdout_start, capital):
+def _annual_plan(market, windows, holdout_start, capital, reference_id=None, reference_set_id=None):
     plan = _plan(market, windows, capital)
+    if reference_id is not None:
+        _hex(reference_id, 64)
+        plan["reference_id"] = reference_id
+    if reference_set_id is not None:
+        _require(reference_id is not None, "A reservation set requires its forecast plan")
+        _hex(reference_set_id, 64)
+        plan["reference_set_id"] = reference_set_id
     first = _day(plan["first_signal"])
     last = list(market.evidence._source.calendar)[len(market.sessions) + (windows - 1) * HORIZON]
     _require(first.year == market.as_of.year + 1,
@@ -68,10 +77,13 @@ def _annual_plan(market, windows, holdout_start, capital):
 
 
 def prepare_stops(market: EvidenceMarket, output: Path, windows: int, holdout_start: date,
-                  capital=100000.0) -> dict:
+                  capital=100000.0, *, reference_book: Path | None = None, reference_id: str | None = None,
+                  reference_set_id: str | None = None) -> dict:
     """Freeze the original base evidence, policy and forward calendar. Do no fitting."""
     _require(isinstance(market, EvidenceMarket), "Supply a dated evidence file")
-    plan = _annual_plan(market.reproject(), windows, holdout_start, capital)
+    market = market.reproject()
+    plan = _annual_plan(market, windows, holdout_start, capital, reference_id, reference_set_id)
+    reference_control(market, plan, reference_book)
     raw = _encode(plan) + b"\n"
     with open(output, "xb", opener=lambda p, f: os.open(p, f, 0o600)) as stream:
         stream.write(raw)
@@ -91,7 +103,8 @@ def _open(market, path, study_id):
         _require(_day(plan["through"]) <= market.as_of < holdout, "Review date outside study or in holdout")
         position = market.sessions.index(_day(plan["through"]))
         base = market.at(position).market(market.min_turnover, selector=market.selector)
-        expected = _annual_plan(base, plan["windows"], holdout, plan["settings"]["capital"])
+        expected = _annual_plan(base, plan["windows"], holdout, plan["settings"]["capital"],
+                                plan.get("reference_id"), plan.get("reference_set_id"))
         _require(_encode(plan) == _encode(expected), "Study settings, training inputs or calendar changed")
         return plan, base, market
     except (KeyError, IndexError, TypeError, AttributeError, OverflowError):
@@ -181,9 +194,12 @@ def _prior(records):
 
 
 class _Accounts:
-    def __init__(self, terms, capital):
+    def __init__(self, terms, capital, recorded):
         self.terms = terms
         self.books = {k: _Portfolio(capital) for k in ("original", *_MODELS)}
+        self.recorded = recorded
+        if recorded:
+            self.books["recorded"] = _Portfolio(capital)
         self.sales = {k: [] for k in self.books}
         self.benchmark = []
 
@@ -198,30 +214,42 @@ class _Accounts:
                 if fill.status == "completed":
                     self.sales[name].append((market.sessions[index], row["issuer"], fill, pair))
 
-    def report(self, prior):
+    def _attribute(self, before, after):
+        return attribute_accounts(self.books[before], self.books[after], self.sales[before], self.sales[after])
+
+    def report(self, prior, cost):
         reference = {"profit_prior": prior["profit_probability"], "sale_rise_prior": prior["sale_rise_probability"]}
         result = {"costs": self.terms.report(), "fixed_reference": reference, "benchmark": _path(self.benchmark),
                   "cash": _path([0.] * len(self.benchmark))}
         for name, account in self.books.items():
             _reconcile_windows(account, self.sales[name])
-            result[name] = {"account": account.report(), "sales": sales_report(self.sales[name], reference)}
+            ref = self.recorded.report["reference"] if name == "recorded" else reference
+            result[name] = {"account": account.report(), "sales": sales_report(self.sales[name], ref)}
             series = account.stats.windows
             result[name]["vs_benchmark"] = paired_uncertainty(series, self.benchmark)
             result[name]["vs_cash"] = paired_uncertainty(series, [0.] * len(series))
             if name != "original":
                 result[name]["vs_original"] = _common_horizon(self.books["original"], account, ("original", name))
         result["with_stop_vs_control"] = _common_horizon(self.books["control"], self.books["with_stop"], _MODELS)
+        result["attribution"] = self._attribute("control", "with_stop")
+        if self.recorded:
+            self.recorded.compare(cost, result)
+            for name in _MODELS:
+                result[name]["vs_recorded"] = self._attribute("recorded", name)
+                result[name]["vs_recorded"]["paired"] = paired_uncertainty(
+                    self.books[name].stats.windows, self.books["recorded"].stats.windows)
         result["paired"] = paired_uncertainty(self.books["with_stop"].stats.windows,
                                               self.books["control"].stats.windows)
         return result
 
 
-def _evaluate(market, start, windows, capital):
+def _evaluate(market, start, windows, capital, recorded=None):
     training, annual = _History(), {}
     counts, gaps = Counter(), []
-    accounts = {cost: _Accounts(_terms(market, None, capital, mult), capital)
+    accounts = {cost: _Accounts(_terms(market, None, capital, mult), capital, recorded)
                 for cost, mult in (("normal", 1), ("doubled", 2))}
     pairs = {group: [] for group in _BUCKETS}
+    matched = {group: [] for group in _BUCKETS}
     states = {group: Counter() for group in _BUCKETS}
     verdicts = {name: Counter() for name in _MODELS}
     signals = []
@@ -249,16 +277,26 @@ def _evaluate(market, start, windows, capital):
             observations, history, vintage = _window(market, i, accounts["normal"].terms, _decimal(capital) / 10,
                                                       counts, gaps, model)
             day = market.sessions[i]
-            offers = {name: [] for name in ("original", *_MODELS)}
+            offers = {name: [] for name in accounts["normal"].books}
+            previous = recorded.schedule[day] if recorded else None
             signals.append([day.isoformat(), [[r["ticker"], r["issuer"], scores] for r, _, scores, _ in observations]])
             for rank, (row, _, scores, fill) in enumerate(observations, 1):
+                earlier = previous[row["ticker"]] if recorded else None
                 for group, limit in zip(_BUCKETS, (1, 3, _LIMIT), strict=True):
                     if rank <= limit:
                         states[group][fill.status] += 1
                         if scores is not None and fill.status == "completed":
-                            pairs[group].append((day, fill.sale_above_entry, fill.profit > 0, {**scores, "prior": prior}))
+                            outcome = day, fill.sale_above_entry, fill.profit > 0
+                            predictions = {**scores, "prior": prior}
+                            pairs[group].append((*outcome, predictions))
+                            if earlier is not None and None not in earlier.values():
+                                matched[group].append((*outcome, {**predictions, "recorded": earlier}))
                 if rank <= 3:
                     offers["original"].append((row, dict.fromkeys(prior)))
+                    if recorded:
+                        hurdle = recorded.report["reference"]["profit_prior"]
+                        if joint_verdict(**earlier, profit_prior=hurdle) == "kept":
+                            offers["recorded"].append((row, earlier))
                     for name in _MODELS:
                         pair = scores[name] if scores else dict.fromkeys(prior)
                         verdict = joint_verdict(**pair, profit_prior=prior["profit_probability"])
@@ -279,13 +317,16 @@ def _evaluate(market, start, windows, capital):
     funded = {}
     for cost, case in accounts.items():
         case.terms.check(market, None, capital)
-        funded[cost] = case.report(first_prior)
+        funded[cost] = case.report(first_prior, cost)
+    if recorded:
+        recorded.report.update(reproduced=True, comparison={
+            key: matched_scores(matched[key], len(pairs[key])) for key in _BUCKETS})
     return {"comparison": results, "coverage": _coverage(counts, gaps), "annual": annual, "training": initial,
             "verdicts": {k: dict(v) for k, v in verdicts.items()}, "forecast_id": _digest(signals), "funded": funded}
 
 
 @research_arithmetic()
-def review_stops(market: EvidenceMarket, study: Path, study_id: str) -> dict:
+def review_stops(market: EvidenceMarket, study: Path, study_id: str, *, reference_book: Path | None = None) -> dict:
     """Fit only a supported pre-test cohort, then report aggregate diagnostics without exporting predictions."""
     plan, base, market = _open(market, study, study_id)
     capital = plan["settings"]["capital"]
@@ -308,12 +349,18 @@ def review_stops(market: EvidenceMarket, study: Path, study_id: str) -> dict:
                   "Local evidence and study dates cannot prove independent data, completeness or timing.",
               ]}
     if market.as_of < _day(plan["last_exit"]):
+        reference_control(base, plan, reference_book)
         return {**result, "status": "pending", "blocked_by": ["study_in_progress"]}
     # Reproject both partitions. Later prices and corrections must not repair earlier outcomes.
     end = market.sessions.index(_day(plan["last_exit"]))
     test = market.at(end).market(market.min_turnover, selector=market.selector)
     result["evaluation_input_id"] = test.evidence.input_id
-    result.update(_evaluate(test, len(base.sessions), plan["windows"], capital))
+    recorded = reference_control(test, plan, reference_book, inspect_scores=True)
+    if recorded:
+        result["recorded"] = recorded.report
+        if recorded.report["missing_dates"]:
+            return {**result, "status": "insufficient_evidence", "blocked_by": ["missing_recorded_forecasts"]}
+    result.update(_evaluate(test, len(base.sessions), plan["windows"], capital, recorded))
     if result["comparison"] is None:
         return result
     blocked = []
@@ -323,11 +370,13 @@ def review_stops(market: EvidenceMarket, study: Path, study_id: str) -> dict:
         blocked.append("incomplete_test_decisions")
     if not result["comparison"]["top_3"]["sales"]:
         blocked.append("no_matched_top_three_sales")
+    if recorded and not recorded.report["comparison"]["top_3"]["sales"]:
+        blocked.append("no_matched_recorded_sales")
     if result["comparison"]["eligible_pool"]["wins_without_rise"]:
         blocked.append("win_without_rise")
     for name, case in result["funded"].items():
         if case["benchmark"]["total_return_pct"] is None:
             blocked.append(f"incomplete_{name}_benchmark")
-        if any(case[k]["account"]["ending_cash"] is None for k in ("original", *_MODELS)):
+        if any(case[k]["account"]["ending_cash"] is None for k in ("original", *_MODELS, "recorded") if k in case):
             blocked.append(f"incomplete_{name}_account")
     return {**result, "status": "diagnostic_only", "blocked_by": blocked}

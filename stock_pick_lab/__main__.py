@@ -17,6 +17,7 @@ from .picks import (
     BASES,
     CHANGES,
     DIRECTIONS,
+    PRIOR_SALES,
     PROFIT_FILTERS,
     RESULTS,
     UPDATES,
@@ -43,7 +44,8 @@ def parser():
     demo = commands.add_parser("demo", help="Generate fictional market data or a forecast study")
     demo.add_argument("--output", type=Path, required=True)
     demo.add_argument("--market", choices=DEMO_MARKETS, default="india")
-    demo.add_argument("--format", choices=("csv", "evidence", "forecasts", "funded", "joint", "intraday", "stops"),
+    demo.add_argument("--format", choices=("csv", "evidence", "forecasts", "funded", "joint", "intraday",
+                                          "stops", "stop-controls"),
                       default="csv")
     minutes = commands.add_parser("audit-intraday", help="Verify a recorded setup against local minute bars")
     minutes.add_argument("--input", type=Path, required=True)
@@ -140,6 +142,12 @@ def parser():
                              help="Direction prediction on the last fully elapsed study window")
             sub.add_argument("--prior-result", choices=RESULTS, default="any",
                              help="After-cost positive call outcome on the last fully elapsed study window")
+            sub.add_argument("--prior-sale", choices=PRIOR_SALES, default="any",
+                             help="Last elapsed independent sale outcome, including non-calls")
+            sub.add_argument("--prior-sale-accuracy", choices=ACCURACIES, default="any",
+                             help="Was the latest mature sale-above-entry estimate correct?")
+            sub.add_argument("--prior-profit-accuracy", choices=ACCURACIES, default="any",
+                             help="Was the latest mature after-cost win estimate correct?")
             sub.add_argument("--change", choices=CHANGES, default="any")
             sub.add_argument("--updated", choices=UPDATES, default="any")
             sub.add_argument("--compare-sessions", type=int, help="Look back this many trading sessions")
@@ -178,7 +186,11 @@ def parser():
             sub.add_argument("--capital", type=float, default=100000.0)
         if name in {"prepare-study", "prepare-stops"}:
             sub.add_argument("--output", required=True, type=Path)
+        if name in {"prepare-stops", "review-stops"}:
+            sub.add_argument("--reference-book", type=Path, help="Recorded joint forecasts for the same calendar")
         if name == "prepare-stops":
+            sub.add_argument("--reference-id", help="Study ID of the joint forecast book to freeze as a comparison")
+            sub.add_argument("--reference-set-id", help="Also pin a previously audited set of forecast receipts")
             sub.add_argument("--holdout-start", required=True, type=_session_date,
                              help="First protected date, after all scheduled exits")
         if name in {"review-study", "review-stops"}:
@@ -208,10 +220,10 @@ def run(args):
         if args.format == "stops":
             from .stop_demo import write_stop_demo
             return write_stop_demo(args.output, args.market)
-        if args.format in ("forecasts", "funded", "joint"):
+        if args.format in ("forecasts", "funded", "joint", "stop-controls"):
             from .forecasts import write_forecast_demo
             return write_forecast_demo(args.output, args.market, funded=args.format == "funded",
-                                       joint=args.format == "joint")
+                                       joint=args.format == "joint", stops=args.format == "stop-controls")
         if args.format == "intraday":
             from .intraday import demo_intraday
             data = demo_intraday(args.market)
@@ -287,10 +299,12 @@ def run(args):
         return prepare_study(market, args.output, args.windows, args.capital)
     if args.command == "prepare-stops":
         from .stop_study import prepare_stops
-        return prepare_stops(market, args.output, args.windows, args.holdout_start, capital)
+        return prepare_stops(market, args.output, args.windows, args.holdout_start, capital,
+                             reference_book=args.reference_book, reference_id=args.reference_id,
+                             reference_set_id=args.reference_set_id)
     if args.command == "review-stops":
         from .stop_study import review_stops
-        return review_stops(market, args.study, args.study_id)
+        return review_stops(market, args.study, args.study_id, reference_book=args.reference_book)
     if args.command == "prepare-forecasts":
         from .forecasts import prepare_forecasts
         return prepare_forecasts(market, args.book, args.windows, args.model_id, args.trained_through,
@@ -321,6 +335,8 @@ def run(args):
                            basis=args.basis, direction=args.direction, change=args.change, updated=args.updated,
                            previous_direction=args.previous_direction, compare_sessions=args.compare_sessions,
                            prior_accuracy=args.prior_accuracy, prior_result=args.prior_result,
+                           prior_sale=args.prior_sale, prior_sale_accuracy=args.prior_sale_accuracy,
+                           prior_profit_accuracy=args.prior_profit_accuracy,
                            profit_filter=args.profit_filter, min_profit_probability=args.min_profit_probability,
                            max_stop_sigma=args.max_stop_sigma,
                            report_days=args.report_days,

@@ -169,6 +169,13 @@ delete markers, edit timestamps or backfill a missed forecast.
 
 ## Audit as new sessions arrive
 
+Save the returned `reservation_set_id` alongside the study ID. It binds
+all recorded dates and receipt digests visible in this review. A newly
+recorded forecast changes the set ID. A subsequent price correction alone
+leaves it unchanged. Use the final set ID to [compare against this
+book](stops.md#compare-against-recorded-forecasts). Witnessing still uses
+the individual `reservation_id` for each date.
+
 ```sh
 stock-pick-lab review-forecasts --evidence latest.evidence.json --selector full --as-of LATEST_DATE --book pilot.forecast-book --study-id STUDY_SHA256
 ```

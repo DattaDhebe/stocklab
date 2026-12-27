@@ -84,6 +84,10 @@ def _record(raw):
            and _day(data["through"]) < _day(data["first_signal"]) < _day(data["last_exit"]), "Invalid plan")
     _encode(data)  # Reject non-finite numeric fields anywhere in the plan.
     if data.get("experiment") == "annual-stop-distance-v1":
+        if "reference_id" in data or "reference_set_id" in data:
+            _check(_hex(data.get("reference_id"))
+                   and ("reference_set_id" not in data or _hex(data["reference_set_id"])),
+                   "Invalid recorded forecast control")
         _check(data.get("primary") == "top_3" and data.get("year") == _day(data["first_signal"]).year
                and _day(data["last_exit"]) < _day(data["holdout_start"]), "Invalid stop study plan")
         return "stop_plan", pin
