@@ -112,6 +112,13 @@ each original market prefix and recomputes each screen. Duplicate dates,
 inconsistent inputs, reversed capture clocks and incompatible settings stop
 the review. A manifest capture must also follow the calendar decision time.
 
+For dated economic captures, keep the supplied future sessions through
+the planned exit. The snapshot binds their dates and opening, closing and
+decision times. You can extend a partial calendar. Changing a supplied
+session can move the simulated trade and stops the review. On a holiday,
+the last completed decision remains the evidence cutoff. The requested
+review date must also have arrived in the exchange time zone.
+
 Local checks cannot verify when a file was made or whether the supplied set
 omits losses. Treat results as historical diagnostics. The 80% hypothesis
 remains unverified.

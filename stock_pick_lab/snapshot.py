@@ -5,6 +5,7 @@ import json
 import os
 from copy import copy
 from datetime import UTC, date, datetime
+from itertools import islice
 from pathlib import Path
 
 from .arithmetic import checked_float, research_arithmetic
@@ -23,8 +24,24 @@ def _encode(value: object) -> bytes:
     return json.dumps(value, allow_nan=False, sort_keys=True, separators=(",", ":")).encode()
 
 
+def _execution_calendar(market, index, horizon, count):
+    """Keep the supplied session boundaries fixed while allowing an incomplete schedule to grow."""
+    calendar = market.evidence._source.calendar
+    future = list(islice(calendar.items(), index + 1, index + 1 + horizon))
+    if count is None:
+        count = len(future)
+    if type(count) is not int or not 0 <= count <= len(future):
+        raise ValueError("Invalid or shortened execution calendar")
+    # Review availability is evaluated separately. Forecast reservations
+    # also bind which review terms were known at their original decisions.
+    clocks = [(str(day), s.opening.isoformat(), s.close.isoformat(), s.decision.isoformat())
+              for day, s in future[:count]]
+    return {"sessions": count, "through": clocks[-1][0] if clocks else None,
+            "sha256": hashlib.sha256(_encode(clocks)).hexdigest()}
+
+
 def _record(market: Market, cutoff: date, stamp: str, limit: int, horizon: int,
-            cost_bps: float | None, *, economic=False, capital=100000.0) -> dict:
+            cost_bps: float | None, *, economic=False, capital=100000.0, calendar_sessions=None) -> dict:
     if type(limit) is not int or not 1 <= limit <= 50:
         raise ValueError("limit must be an integer from 1 to 50")
     if type(horizon) is not int or not 1 <= horizon <= 252:
@@ -37,7 +54,8 @@ def _record(market: Market, cutoff: date, stamp: str, limit: int, horizon: int,
         raise ValueError("cost_bps must be a number from 0 to 1000")
     if cutoff not in market.sessions:
         raise ValueError("The saved cutoff must be an observed exchange session in this dataset")
-    rows = market.candidates(market.sessions.index(cutoff))
+    index = market.sessions.index(cutoff)
+    rows = market.candidates(index)
     watch = [r["ticker"] for r in rows if r["status"] == "WATCH"]
     record = {
         "format": 2 if economic else 1, "policy": market.policy,
@@ -51,8 +69,9 @@ def _record(market: Market, cutoff: date, stamp: str, limit: int, horizon: int,
     }
     if economic:
         record["implementation"] = implementation_pin()
-        record["choices"] = capture_choices(market, limit, cost_bps, capital,
-                                            index=market.sessions.index(cutoff))
+        if isinstance(market, EvidenceMarket):
+            record["execution_calendar"] = _execution_calendar(market, index, horizon, calendar_sessions)
+        record["choices"] = capture_choices(market, limit, cost_bps, capital, index=index)
         record["settings"].update(capital=capital, cost_bps=record["choices"]["cost_bps"])
     else:
         record["settings"]["cost_bps"] = float(cost_bps)
@@ -136,6 +155,10 @@ def _verified_snapshot(market: Market, snapshot: Path) -> dict:
     """Reconstruct the original cross section before looking at any later outcomes."""
     now = datetime.now(UTC)
     if hasattr(market, "evidence"):
+        # A holiday uses the preceding decision, which may already be past
+        # even when the requested exchange-local review date is still ahead.
+        if market.as_of > now.astimezone(market.evidence._source.zone).date():
+            raise ValueError("Evaluation clock precedes the local valuation date")
         if market.evidence.cutoff > now:
             raise ValueError("Evaluation clock precedes the valuation cutoff")
     elif market.as_of > now.date():
@@ -143,8 +166,14 @@ def _verified_snapshot(market: Market, snapshot: Path) -> dict:
     try:
         saved = json.loads(Path(snapshot).read_text(encoding="utf-8"), object_pairs_hook=_unique,
                            parse_float=checked_float)
+        calendar_sessions = None
         if saved["format"] == 2:
             _check_economic_record(saved)
+            if isinstance(market, EvidenceMarket):
+                scope = saved.get("execution_calendar")
+                if not isinstance(scope, dict) or type(scope.get("sessions")) is not int:
+                    raise ValueError("Missing original execution calendar. Use the original release.")
+                calendar_sessions = scope["sessions"]
         settings = saved["settings"]
         cutoff = date.fromisoformat(saved["cutoff"])
         stamp = saved["captured_utc"]
@@ -154,7 +183,7 @@ def _verified_snapshot(market: Market, snapshot: Path) -> dict:
         _check_capture_clock(market, cutoff, captured)
         expected = _record(market, cutoff, stamp, settings["limit"], settings["horizon"],
                            settings["cost_bps"], economic=saved["format"] == 2,
-                           capital=settings.get("capital", 100000.0))
+                           capital=settings.get("capital", 100000.0), calendar_sessions=calendar_sessions)
         matches = _encode(expected) == _encode(saved)
     except ReplayVersionError:
         raise

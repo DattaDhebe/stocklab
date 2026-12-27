@@ -7,6 +7,7 @@ import os
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
+from . import forecast_codec
 from .coverage import decision_coverage, decision_gap
 from .economics import HORIZON
 from .evidence import EvidenceMarket, _day, _record_clock, _require
@@ -21,9 +22,10 @@ from .horizons import HorizonAudit, configure, freeze_horizons
 from .profit_reference import check_profit_reference, load_profit_reference
 from .snapshot import _check_economic_record, _encode, _record
 from .study import _calendar_rows, _hex, _load, _load_plan, _plan, _verify
-from .validation import _LIMIT, _digest, _read
+from .validation import _LIMIT, _decode, _digest, _read
 
 _PLAN = "plan.study.json"
+_GZIP = "gzip-v1"
 _VERSION = "fifth-close-direction-v1"
 _SALE_FIELDS = ("profit_probability", "sale_rise_probability")
 _WINDOW = timedelta(minutes=5)
@@ -39,6 +41,10 @@ def _now():
 def _save(path, data):
     raw = _encode(data) + b"\n"
     _require(len(raw) <= _LIMIT, "Forecast file exceeds 16 MB")
+    return _save_bytes(path, raw)
+
+
+def _save_bytes(path, raw):
     with open(path, "xb", opener=lambda p, f: os.open(p, f, 0o600)) as stream:
         stream.write(raw)
         stream.flush()
@@ -46,8 +52,19 @@ def _save(path, data):
     return hashlib.sha256(raw).hexdigest()
 
 
+def _save_record(path, record, plan):
+    if "reservation_encoding" not in plan:
+        return _save(path, record), None
+    raw = _encode(record) + b"\n"
+    _require(len(raw) <= _LIMIT, "Forecast file exceeds 16 MB")
+    stored = forecast_codec.compress(raw, limit=len(raw))
+    digest = _save_bytes(path, stored)
+    return digest, {"encoding": _GZIP, "stored_bytes": len(stored), "stored_sha256": digest,
+                    "original_bytes": len(raw), "original_sha256": hashlib.sha256(raw).hexdigest()}
+
+
 def _spec(market, windows, model, trained, prior, capital, cadence, reference=None, joint=False, horizons=None,
-          *, original_span=None):
+          *, original_span=None, compress=False):
     _hex(model, 64)
     _require(type(cadence) is int and cadence in (1, HORIZON), "Expected a one or five session cadence")
     _require(type(trained) is date and trained <= market.as_of, "Training must finish by the base session")
@@ -55,6 +72,9 @@ def _spec(market, windows, model, trained, prior, capital, cadence, reference=No
     _require(type(joint) is bool and (not joint or reference is not None),
              "The joint comparison requires a profit reference and a boolean flag")
     plan = _plan(market, windows, capital, cadence=cadence)
+    _require(type(compress) is bool, "Expected a boolean compression option")
+    if compress:
+        plan["reservation_encoding"] = _GZIP
     if reference is not None:
         plan.update(profit_reference=check_profit_reference(reference, market.as_of),
                     profit_policy="funded-top-three-above-prior-v1")
@@ -80,29 +100,36 @@ def _spec(market, windows, model, trained, prior, capital, cadence, reference=No
 def prepare_forecasts(market: EvidenceMarket, book: Path, windows: int, model_id: str,
                       trained_through: date, prior: float, *, capital=100000.0, cadence=5,
                       profit_reference: Path | None = None, joint: bool = False,
-                      horizon_models: Path | None = None) -> dict:
+                      horizon_models: Path | None = None, compress: bool = False) -> dict:
     """Create an exclusive directory for one frozen experiment."""
     _require(isinstance(market, EvidenceMarket), "Supply dated evidence")
     market = market.reproject()
     reference = load_profit_reference(profit_reference, market.as_of) if profit_reference is not None else None
     horizons = _read(Path(horizon_models)) if horizon_models is not None else None
     _require(horizon_models is None or isinstance(horizons, dict), "Supply a frozen horizon model file")
-    plan = _spec(market, windows, model_id, trained_through, prior, capital, cadence, reference, joint, horizons)
+    plan = _spec(market, windows, model_id, trained_through, prior, capital, cadence, reference, joint, horizons,
+                 compress=compress)
     book = Path(book)
     book.mkdir(mode=0o700)
     visible = {k: v for k, v in plan.items() if k != "horizon_models"}
     return {"plan": visible, "study_id": _save(book / _PLAN, plan), "registered": False}
 
 
-def _paths(book, day):
-    return book / f"{day}.reservation.json", book / f"{day}.receipt.json"
+def _paths(book, day, plan=None):
+    suffix = ".gz" if plan and "reservation_encoding" in plan else ""
+    return book / f"{day}.reservation.json{suffix}", book / f"{day}.receipt.json"
 
 
-def _capacity(rows, size):
+def _capacity(rows, size, stored=None):
     _require(rows <= _ROW_LIMIT and size <= _BYTE_LIMIT, "Forecast book capacity exceeded")
-    return {"row_limit": _ROW_LIMIT, "used_rows": rows, "remaining_rows": _ROW_LIMIT - rows,
-            "byte_limit": _BYTE_LIMIT, "used_bytes": size, "remaining_bytes": _BYTE_LIMIT - size,
-            "file_limit_bytes": _LIMIT}
+    result = {"row_limit": _ROW_LIMIT, "used_rows": rows, "remaining_rows": _ROW_LIMIT - rows,
+              "byte_limit": _BYTE_LIMIT, "used_bytes": size, "remaining_bytes": _BYTE_LIMIT - size,
+              "file_limit_bytes": _LIMIT}
+    if stored is not None:
+        result["storage"] = {"encoding": _GZIP, "stored_bytes": stored, "original_bytes": size,
+                             "saved_bytes": size - stored,
+                             "savings_pct": round(100 * (size - stored) / size, 2) if size else None}
+    return result
 
 
 def _versions(paths):
@@ -113,12 +140,27 @@ def _versions(paths):
     return result
 
 
-def _receipt_count(marker, study_id, market, days, index, now):
+def _storage(marker, physical):
+    info = marker["storage"]
+    _require(set(info) == {"encoding", "original_bytes", "original_sha256", "stored_bytes", "stored_sha256"}
+             and info["encoding"] == _GZIP and type(info["original_bytes"]) is int
+             and 0 < info["original_bytes"] <= _LIMIT and type(info["stored_bytes"]) is int
+             and 0 < info["stored_bytes"] == physical <= info["original_bytes"] + forecast_codec.STORED_OVERHEAD,
+             "Invalid compressed forecast inventory")
+    for key in ("original_sha256", "stored_sha256"):
+        _hex(info[key], 64)
+    return info
+
+
+def _receipt_count(marker, study_id, market, days, index, now, compressed):
     # Check the small inventory for accidental edits. Only replay verifies the body.
     day = days[index]
     checksum = marker.pop("receipt_sha256")
-    _require(set(marker) == {"format", "study_id", "date", "candidate_rows", "forecast_sha256", "completed_utc"}
-             and checksum == _digest(marker) and type(marker["format"]) is int and marker["format"] == 2,
+    fields = {"format", "study_id", "date", "candidate_rows", "forecast_sha256", "completed_utc"}
+    if compressed:
+        fields.add("storage")
+    _require(set(marker) == fields and checksum == _digest(marker) and type(marker["format"]) is int
+             and marker["format"] == (3 if compressed else 2),
              "Invalid forecast receipt inventory")
     _hex(marker["forecast_sha256"], 64)
     count = marker["candidate_rows"]
@@ -146,32 +188,37 @@ def _open_study(market, book, study_id, now):
     expected = _spec(prefix, plan["windows"], plan["model_id"], _day(plan["trained_through"]),
                      plan["rise_prior"], plan["settings"]["capital"], plan["cadence"], plan.get("profit_reference"),
                      "joint_policy" in plan, plan.get("horizon_models"),
-                     original_span=plan.get("horizon_calendar", {}).get("sessions"))
+                     original_span=plan.get("horizon_calendar", {}).get("sessions"),
+                     compress="reservation_encoding" in plan)
     _require(_encode(plan) == _encode(expected), "Study settings, input history or calendar changed")
     days = list(market.evidence._source.calendar)
     indexes = range(base + 1, base + 2 + (plan["windows"] - 1) * plan["cadence"], plan["cadence"])
     dates = {days[i]: i for i in indexes}
     allowed = {plan_path}
     for day in dates:
-        allowed.update(_paths(book, day))
+        allowed.update(_paths(book, day, plan))
     present = set(book.iterdir())
     _require(present <= allowed and all(p.is_file() and not p.is_symlink() for p in present),
              "Unexpected file in forecast directory")
-    rows = size = 0
+    rows = size = stored = 0
+    compressed = "reservation_encoding" in plan
     versions = _versions(present)
     _require(versions.get(plan_path) == plan_version, "Forecast plan changed during inspection")
     for day, index in dates.items():
-        record, receipt = _paths(book, day)
+        record, receipt = _paths(book, day, plan)
         _require((record in present) == (receipt in present), "Incomplete forecast record")
         if record not in present or day > market.as_of:
             continue
         # The small receipt lets the writer check capacity without reading years of
         # screens. Both readers reconstruct the receipt from the original rows.
-        _require(versions[receipt][2] <= 2048 and versions[record][2] <= _LIMIT,
+        physical = versions[record][2]
+        _require(versions[receipt][2] <= 2048 and (compressed or physical <= _LIMIT),
                  "Oversized forecast record or receipt")
-        rows += _receipt_count(_read(receipt), study_id, market, days, index, now)
-        size += versions[record][2]
-    return market, plan, days, dates, versions, _capacity(rows, size)
+        marker = _read(receipt, limit=2048)
+        rows += _receipt_count(marker, study_id, market, days, index, now, compressed)
+        stored += physical
+        size += _storage(marker, physical)["original_bytes"] if compressed else physical
+    return market, plan, days, dates, versions, _capacity(rows, size, stored if compressed else None)
 
 
 def _unchanged(book, versions):
@@ -185,13 +232,13 @@ def _confirm_writes(book, expected, hashes):
     for path, digest in hashes.items():
         _require(path.is_file() and not path.is_symlink(), "Missing original forecast write")
         with path.open("rb") as stream:
-            _require(hashlib.sha256(stream.read(_LIMIT + 1)).hexdigest() == digest,
+            _require(hashlib.sha256(stream.read(_LIMIT + forecast_codec.STORED_OVERHEAD + 1)).hexdigest() == digest,
                      "Forecast file changed during recording")
     _unchanged(book, expected)
 
 
-def _later_recording(book, dates, present, day):
-    return any(_paths(book, d)[0] in present for d in dates if d > day)
+def _later_recording(book, dates, present, day, plan):
+    return any(_paths(book, d, plan)[0] in present for d in dates if d > day)
 
 
 def _reservation(market, plan, study_id, index, snapshot, request, started):
@@ -280,22 +327,41 @@ def _deadline(market, days, index, captured, started, completed):
              "Forecast missed its recording deadline")
 
 
-def _marker(market, days, index, record, clock):
+def _marker(market, days, index, record, clock, storage=None):
     _deadline(market, days, index, _record_clock(record["snapshot"]["captured_utc"]),
               _record_clock(record["started_utc"]), clock)
     body = {"format": 2, "study_id": record["study_id"], "date": record["date"],
             "candidate_rows": len(record["snapshot"]["candidates"]),
             "forecast_sha256": _digest(record), "completed_utc": clock.isoformat()}
+    if storage is not None:
+        body.update(format=3, storage=storage)
     return {**body, "receipt_sha256": _digest(body)}
+
+
+def _compressed_record(path, receipt):
+    with path.open("rb") as stream:
+        stored = stream.read(_LIMIT + forecast_codec.STORED_OVERHEAD + 1)
+    storage = _storage(receipt, len(stored))
+    _require(hashlib.sha256(stored).hexdigest() == storage["stored_sha256"], "Stored forecast changed")
+    raw = forecast_codec.decompress(stored, limit=storage["original_bytes"])
+    _require(len(raw) == storage["original_bytes"] and hashlib.sha256(raw).hexdigest() == storage["original_sha256"],
+             "Original forecast changed")
+    record = _decode(raw)
+    _require(raw == _encode(record) + b"\n", "Expected canonical forecast bytes")
+    return record, storage
 
 
 def _checked(market, plan, study_id, days, index, paths, now):
     _require(not unavailable(market, days, index), "Unusable forecast calendar at original decision")
-    record, receipt = map(_read, paths)
+    receipt = _read(paths[1], limit=2048)
+    if "reservation_encoding" in plan:
+        record, storage = _compressed_record(paths[0], receipt)
+    else:
+        record, storage = _read(paths[0]), None
     _check_economic_record(record["snapshot"])
     completed = _record_clock(receipt["completed_utc"])
     _require(completed <= now, "Forecast completion is in the future")
-    expected = _marker(market, days, index, record, completed)
+    expected = _marker(market, days, index, record, completed, storage)
     _require(_encode(receipt) == _encode(expected), "Invalid forecast completion receipt")
     source = record["snapshot"]
     request = {"format": 1, "date": source["cutoff"], "record_sha256": source["record_sha256"],
@@ -324,12 +390,15 @@ def forecast_status(market: EvidenceMarket, book: Path, study_id: str, *,
         current = upcoming = check = None
         pending, missed = [], []
         if snapshot is not None:
-            _require(market.as_of in dates and _paths(book, market.as_of)[0] not in present,
+            _require(market.as_of in dates and _paths(book, market.as_of, plan)[0] not in present,
                      "Choose an unrecorded signal date")
             index = dates[market.as_of]
             record = _reservation(market, plan, study_id, index, _read(snapshot), _read(forecasts), now)
             expires = _record_clock(record["snapshot"]["captured_utc"]) + _WINDOW
-            size = len(_encode(record)) + 1
+            raw = _encode(record) + b"\n"
+            size = len(raw)
+            estimate = (len(forecast_codec.compress(raw, limit=_LIMIT))
+                        if "reservation_encoding" in plan and size <= _LIMIT else None)
             # A later start can add the fractional part of started_utc.
             size_max = size + (0 if now.microsecond else len(".000000"))
             count = len(record["snapshot"]["candidates"])
@@ -338,7 +407,7 @@ def forecast_status(market: EvidenceMarket, book: Path, study_id: str, *,
         checked = _now()
         _require(checked >= now, "Reversed forecast inspection clock")
         for day, i in dates.items():
-            signal = _signal(market, days, i, checked, _paths(book, day)[0] in present)
+            signal = _signal(market, days, i, checked, _paths(book, day, plan)[0] in present)
             if day > market.as_of:
                 upcoming = signal
                 break
@@ -356,7 +425,7 @@ def forecast_status(market: EvidenceMarket, book: Path, study_id: str, *,
                 reasons.append("opening_buffer")
             if unavailable(market, days, index):
                 reasons.append("calendar_unavailable")
-            if _later_recording(book, dates, present, market.as_of):
+            if _later_recording(book, dates, present, market.as_of, plan):
                 reasons.append("later_reservation")
             if size_max > _LIMIT:
                 reasons.append("file_too_large")
@@ -364,6 +433,8 @@ def forecast_status(market: EvidenceMarket, book: Path, study_id: str, *,
                 reasons.append("book_capacity")
             check = {"ready": not reasons, "blocked_by": reasons, "complete_by_utc": expires.isoformat(),
                      "reservation_bytes": size, "reservation_bytes_max": size_max, "candidate_rows": count}
+            if estimate is not None:
+                check["stored_bytes_estimate"] = estimate
             if "horizon_policy" in plan:
                 check["horizon_listings"] = len(record["horizon_forecasts"])
         return {"study_id": study_id, "as_of": market.as_of.isoformat(), "checked_utc": checked.isoformat(),
@@ -388,7 +459,7 @@ def reserve_forecast(market: EvidenceMarket, book: Path, study_id: str,
         market, plan, days, dates, present, capacity = _open_study(market, book, study_id, started)
         day = market.as_of
         _require(day in dates, "Signal date outside forecast schedule")
-        paths = _paths(book, day)
+        paths = _paths(book, day, plan)
         reuse = paths[0] in present
         index = dates[day]
         if reuse:
@@ -399,19 +470,23 @@ def reserve_forecast(market: EvidenceMarket, book: Path, study_id: str,
         if reuse:
             _require(_encode(record) == _encode(previous), "Changed forecast for a reserved date")
         else:
-            _require(not _later_recording(book, dates, present, day),
+            _require(not _later_recording(book, dates, present, day, plan),
                      "Cannot insert a forecast before a later recording")
             _require(not unavailable(market, days, index), "Unusable forecast calendar at original decision")
+            previous_storage = capacity.get("storage")
             capacity = _capacity(capacity["used_rows"] + len(record["snapshot"]["candidates"]),
                                  capacity["used_bytes"] + len(_encode(record)) + 1)
             # Recheck after assembling the whole population, before touching the book.
             ready = _now()
             _deadline(market, days, index, _record_clock(record["snapshot"]["captured_utc"]), started, ready)
-            body_hash = _save(paths[0], record)
+            body_hash, storage = _save_record(paths[0], record, plan)
             # An interrupted write or a deadline crossed during the flush must never grade.
             saved = _now()
             _require(saved >= ready, "Reversed forecast save clock")
-            receipt = _marker(market, days, index, record, saved)
+            receipt = _marker(market, days, index, record, saved, storage)
+            if storage is not None:
+                capacity = _capacity(capacity["used_rows"], capacity["used_bytes"],
+                                     previous_storage["stored_bytes"] + storage["stored_bytes"])
             pending = paths[1].with_suffix(".pending")
             # Leave the sentinel on any failure. Both the original and the final clock
             # check must succeed before a reader can accept the completion record.
@@ -491,7 +566,7 @@ def review_forecasts(market: EvidenceMarket, book: Path, study_id: str, *,
         for day, i in dates.items():
             if day > market.as_of:
                 break
-            paths = _paths(book, day)
+            paths = _paths(book, day, plan)
             signal = day.isoformat()
             finished = days[i + HORIZON] <= market.as_of
             mature += finished
@@ -596,7 +671,7 @@ def review_forecasts(market: EvidenceMarket, book: Path, study_id: str, *,
 
 
 def write_forecast_demo(output: Path, venue: str, *, funded=False, joint=False, stops=False, horizons=False,
-                        replay=False, interrupted=False) -> dict:
+                        replay=False, interrupted=False, compress=False) -> dict:
     """Create a complete fictional book. Accept only the built-in market generator."""
     from .demo import write_evidence_demo
     from .evidence import load_evidence
@@ -641,7 +716,7 @@ def write_forecast_demo(output: Path, venue: str, *, funded=False, joint=False, 
         profiles = folder / "demo.horizons.json"
         _save(profiles, fictional_models(days[base]))
     result = prepare_forecasts(training, book, windows, model, days[base], .5, cadence=cadence,
-                               profit_reference=reference, joint=joint, horizon_models=profiles)
+                               profit_reference=reference, joint=joint, horizon_models=profiles, compress=compress)
     plan, digest = _load_plan(book / _PLAN)
     _require(result["study_id"] == digest, "Fictional plan changed")
     for offset in range(windows):
@@ -667,9 +742,9 @@ def write_forecast_demo(output: Path, venue: str, *, funded=False, joint=False, 
                 item.update(profit_probability=profit, sale_rise_probability=sale)
             supplied["forecasts"].append(item)
         record = _reservation(market, plan, result["study_id"], i, snapshot, supplied, decision)
-        path, receipt = _paths(book, days[i])
-        _save(path, record)
-        _save(receipt, _marker(market, days, i, record, decision))
+        path, receipt = _paths(book, days[i], plan)
+        _, storage = _save_record(path, record, plan)
+        _save(receipt, _marker(market, days, i, record, decision, storage))
     return {"synthetic": True, "study_id": result["study_id"], "as_of": last_date,
             **({"gap_date": demo["gap_date"]} if interrupted else {}),
             **({"first_signal": str(days[base + 1]), "last_signal": str(days[base + windows]),

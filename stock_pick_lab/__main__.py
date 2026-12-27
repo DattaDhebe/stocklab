@@ -78,6 +78,7 @@ def parser():
     demo = commands.add_parser("demo", help="Generate fictional market data or a forecast study")
     demo.add_argument("--output", type=Path, required=True)
     demo.add_argument("--market", choices=DEMO_MARKETS, default="india")
+    demo.add_argument("--compress", action="store_true", help="Store fictional forecast reservations as gzip")
     demo.add_argument("--format", choices=("csv", "evidence", "forecasts", "funded", "joint", "intraday",
                                           "stops", "stop-controls", "horizons", "horizon-replay", "interrupted",
                                           "quotes", "sales", "forecast-sales", "sale-chain", "minute-panel"),
@@ -279,6 +280,7 @@ def parser():
         if forecast:
             sub.add_argument("--book", required=True, type=Path, help="Private forecast directory")
             if name == "prepare-forecasts":
+                sub.add_argument("--compress", action="store_true", help="Store forecast reservations as gzip")
                 sub.add_argument("--model-id", required=True, help="SHA-256 of the frozen model")
                 sub.add_argument("--trained-through", type=_session_date, required=True)
                 sub.add_argument("--rise-prior", type=float, required=True)
@@ -303,6 +305,7 @@ def parser():
             sub.add_argument("--cadence", type=int, choices=(1, 5), help="Sessions between new signals (default 5)")
             sub.add_argument("--candidate-rows", type=int, help="Full population per new reservation")
             sub.add_argument("--reservation-bytes", type=int, help="Bytes per original, excluding the receipt")
+            sub.add_argument("--stored-bytes", type=int, help="Projected compressed bytes per reservation")
             sub.add_argument("--free-bytes", type=int, help="Usable additional space after existing files and reserve")
             sub.add_argument("--source-bytes", type=int, help="Price and evidence growth per future venue session")
             sub.add_argument("--source-free-bytes", type=int, help="Optional separate space for evidence growth")
@@ -348,6 +351,10 @@ def parser():
 
 def run(args):
     if args.command == "demo":
+        forecast_demo = args.format in ("forecasts", "funded", "joint", "stop-controls", "horizons",
+                                        "horizon-replay", "interrupted")
+        if args.compress and not forecast_demo:
+            raise ValueError("Use --compress with a forecast book demo")
         if args.format == "forecast-sales":
             from .forecast_sales import write_linked_demo
             return write_linked_demo(args.output, args.market)
@@ -363,13 +370,12 @@ def run(args):
         if args.format == "quotes":
             from .quotes import write_quote_demo
             return write_quote_demo(args.output, args.market)
-        if args.format in ("forecasts", "funded", "joint", "stop-controls", "horizons", "horizon-replay",
-                           "interrupted"):
+        if forecast_demo:
             from .forecasts import write_forecast_demo
             return write_forecast_demo(args.output, args.market, funded=args.format == "funded",
                                        joint=args.format == "joint", stops=args.format == "stop-controls",
                                        horizons=args.format == "horizons", replay=args.format == "horizon-replay",
-                                       interrupted=args.format == "interrupted")
+                                       interrupted=args.format == "interrupted", compress=args.compress)
         if args.format == "minute-panel":
             from .minute_panel import demo_panel
             data = demo_panel(args.market)
@@ -477,6 +483,7 @@ def run(args):
         from .forecast_capacity import forecast_capacity
         return forecast_capacity(market, history=history, windows=args.windows, cadence=args.cadence,
                                  candidate_rows=args.candidate_rows, reservation_bytes=args.reservation_bytes,
+                                 stored_bytes=args.stored_bytes,
                                  free_bytes=args.free_bytes, source_bytes=args.source_bytes,
                                  source_free_bytes=args.source_free_bytes)
     sales = None
@@ -527,7 +534,7 @@ def run(args):
         return prepare_forecasts(market, args.book, args.windows, args.model_id, args.trained_through,
                                  args.rise_prior, capital=capital, cadence=args.cadence,
                                  profit_reference=args.profit_reference, joint=args.joint,
-                                 horizon_models=args.horizon_models)
+                                 horizon_models=args.horizon_models, compress=args.compress)
     if args.command == "reserve-forecast":
         from .forecasts import reserve_forecast
         return reserve_forecast(market, args.book, args.study_id, args.snapshot, args.forecasts)

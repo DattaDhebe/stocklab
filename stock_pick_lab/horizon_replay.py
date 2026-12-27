@@ -2,6 +2,9 @@
 
 from collections import Counter, deque
 from dataclasses import replace
+from heapq import merge
+from itertools import groupby
+from operator import itemgetter
 
 from .arithmetic import research_arithmetic
 from .coverage import decision_coverage, decision_gap
@@ -203,7 +206,45 @@ def _benchmark_terms(model, capital):
     return replace(model, benchmark_gross=_decimal(capital)) if model.charges else model
 
 
-def _observe(market, i, name, audit, ranked, terms, history, batches, context, indicators=None, orders=None, pools=None):
+def _cohorts(schedule, *, independent):
+    """Merge two ordered walks by end date, placing the longer window first."""
+    if independent:
+        # External index writers observe both projections in signal order.
+        for i in schedule:
+            for name in _PERIODS:
+                yield [(i, name)]
+        return
+
+    def ends(name, length):
+        for i in schedule:
+            yield i + length, i, name
+
+    timelines = merge(*(ends(name, length) for name, length in _PERIODS.items()))
+    for _, group in groupby(timelines, key=itemgetter(0)):
+        yield [(i, name) for _, i, name in group]
+
+
+def _reader(market):
+    """Share one scheduled and one latest vintage only for this terminal date."""
+    views = None
+
+    def read(i, length):
+        nonlocal views
+        _require(type(i) is int and i >= 0 and type(length) is int and length in _PERIODS.values(),
+                 "Invalid horizon window")
+        if views is None:
+            views = window_views(market, i, length)
+        days, original, latest = views
+        period = days[-length:]
+        _require(len(period) == length and period == market.sessions[i + 1:i + length + 1],
+                 "Mismatched horizon window")
+        return period, original, latest
+
+    return read
+
+
+def _observe(market, i, name, audit, ranked, terms, history, batches, context, indicators=None, orders=None, pools=None,
+             *, read=None):
     audit.reservations += len(ranked)
     if i + audit.length >= history._schedule[0] + history.horizon_calendar_sessions:
         audit.outside_calendar += len(ranked)
@@ -254,7 +295,7 @@ def _observe(market, i, name, audit, ranked, terms, history, batches, context, i
     if not ranked:
         return
     capital = history.study_capital
-    period, original, latest = window_views(market, i, audit.length)
+    period, original, latest = (read if read is not None else _reader(market))(i, audit.length)
     views = {"original": original, "latest": latest}
     benchmarks = {
         key: {cost: _benchmark_terms(model, capital).benchmark_return(view, period) if view.benchmark else None
@@ -338,26 +379,38 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
                for name, length in _PERIODS.items()}
     batches = {name: {} for name in periods} if funding is not None else {}
     gaps, missing, empty = [], [], []
-    for i in history._schedule:
-        day = dates[i].isoformat()
-        for audit in periods.values():
+    # Each walk still receives every signal in its original order. The short
+    # horizon encounters each signal first. Retain only its ranked offers and
+    # original indicators for the other walk, at most 75 intervening sessions.
+    pending = {}
+    independent = _feedback_index is not None or _quantity_index is not None
+    for group in _cohorts(history._schedule, independent=independent):
+        read = _reader(market)
+        for i, name in group:
+            day = dates[i].isoformat()
+            audit = periods[name]
             audit.begin(dates[i])
-        candidates = market.candidates(i)
-        indicators = {} if rsi_momentum else None
-        ranked = list(_ranked(market, history, i, candidates, indicators)) if i in history._records else None
-        if gap := decision_gap(market, i, candidates, len(ranked) if ranked is not None else None):
-            gaps.append(gap)
-        if ranked is None:
-            if day not in history.open_dates:
-                missing.append(day)
-            continue
-        if not ranked:
-            empty.append(day)
-        panel = None
-        if peer_momentum and ranked:
-            panel = peer_context(market, i, {row["ticker"]: row["issuer"] for _, row, _, _ in ranked})
-        for name, audit in periods.items():
-            _observe(market, i, name, audit, ranked, terms, history, batches.get(name), panel, indicators, orders, pools)
+            if i in pending:
+                ranked, panel, indicators = pending.pop(i)
+            else:
+                candidates = market.candidates(i)
+                indicators = {} if rsi_momentum else None
+                ranked = list(_ranked(market, history, i, candidates, indicators)) if i in history._records else None
+                if gap := decision_gap(market, i, candidates, len(ranked) if ranked is not None else None):
+                    gaps.append(gap)
+                if ranked is None:
+                    if day not in history.open_dates:
+                        missing.append(day)
+                elif not ranked:
+                    empty.append(day)
+                panel = None
+                if peer_momentum and ranked:
+                    panel = peer_context(market, i, {row["ticker"]: row["issuer"] for _, row, _, _ in ranked})
+                pending[i] = ranked, panel, indicators
+            if ranked is None:
+                continue
+            _observe(market, i, name, audit, ranked, terms, history, batches.get(name), panel, indicators,
+                     orders, pools, read=read)
             if positive_feedback and _feedback_index is not None:
                 _feedback_index.record(name, day, audit.recovery.feedback.projections())
     for model in terms.values():

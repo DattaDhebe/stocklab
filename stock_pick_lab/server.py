@@ -80,18 +80,21 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
         @server.tool(annotations=readonly)
         def forecast_capacity(windows: StrictInt | None = None, cadence: StrictInt | None = None,
                               candidate_rows: StrictInt | None = None, reservation_bytes: StrictInt | None = None,
-                              free_bytes: StrictInt | None = None, source_bytes: StrictInt | None = None,
+                              stored_bytes: StrictInt | None = None, free_bytes: StrictInt | None = None,
+                              source_bytes: StrictInt | None = None,
                               source_free_bytes: StrictInt | None = None) -> schema.ForecastCapacity:
             """Estimate how many full forecast records and later price dates might fit.
 
             For a new study supply windows (1 to 2000) and optionally cadence (1 or 5 sessions).
-            For an existing book omit both. Candidate rows include exclusions. Reservation bytes exclude
-            the receipt. Free bytes are additional space. Source bytes accrue per future venue session
+            For an existing book omit both. Candidate rows include exclusions. Use reservation_bytes for
+            the original record. For a new or compressed book, stored_bytes estimates the gzip file on
+            disk. Both exclude the receipt. Free bytes are additional space. Source bytes accrue per venue session
             on the same budget unless a separate source budget is given. Never infer trades or accuracy.
             """
             return schema.ForecastCapacity.model_validate(project(
                 market, history=history, windows=windows, cadence=cadence, candidate_rows=candidate_rows,
-                reservation_bytes=reservation_bytes, free_bytes=free_bytes, source_bytes=source_bytes,
+                reservation_bytes=reservation_bytes, stored_bytes=stored_bytes, free_bytes=free_bytes,
+                source_bytes=source_bytes,
                 source_free_bytes=source_free_bytes))
 
     if forecast_review is not None:

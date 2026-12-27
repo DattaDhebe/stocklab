@@ -154,6 +154,11 @@ source_bytes=200, free_bytes=250000)` for a fictional scenario. With a
 verified startup book, omit `windows` and `cadence`. The tool uses the
 frozen schedule, never reads client paths and cannot reserve space.
 
+For a proposed gzip book, add `stored_bytes=8000` to model an 8,000-byte
+file per 30,000-byte original. For a loaded compressed book, examine
+`inventory.storage` for measured savings and use `assumptions.stored_basis`
+to explain the projection. Keep the full original size for research limits.
+
 > Can we save the full population on each date and still keep enough
 > prices to assess the 90-session forecasts? Show the first limit,
 > the missing dates and the count of non-overlapping windows.

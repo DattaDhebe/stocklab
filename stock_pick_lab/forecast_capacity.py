@@ -8,6 +8,7 @@ from . import forecasts
 from .economics import HORIZON
 from .evidence import EvidenceMarket, _require
 from .forecast_calendar import _PERIODS, _review, forecast_calendar
+from .forecast_codec import STORED_OVERHEAD
 from .history import ForecastHistory
 from .validation import _digest
 
@@ -53,6 +54,22 @@ def _terminal_limits(indexes, days, history):
     return limits
 
 
+def _compressed_sizes(inventory, assumptions, stored_bytes):
+    """Budget physical bytes separately without relaxing the original record limits."""
+    if stored_bytes is not None:
+        basis = "supplied"
+    elif assumptions["reservation_basis"] == "observed_maximum":
+        stored_bytes = inventory["largest_stored_bytes"]
+        basis = "observed_maximum"
+    else:
+        stored_bytes = assumptions["reservation_bytes"] + STORED_OVERHEAD
+        basis = "original_plus_overhead"
+    _amount("stored bytes", stored_bytes, 1)
+    ceiling = min(assumptions["reservation_bytes"], inventory["file_limit_bytes"])
+    assumptions.update(reservation_encoding="gzip-v1", stored_bytes=stored_bytes, stored_basis=basis,
+                       stored_limit_bytes=ceiling + STORED_OVERHEAD)
+
+
 def _project(market, days, indexes, history, inventory, assumptions, limits):
     """Retain each new decision's source first. Prices can continue after the last feasible reservation."""
     current = len(market.sessions) - 1
@@ -61,7 +78,8 @@ def _project(market, days, indexes, history, inventory, assumptions, limits):
     calendar = market.evidence._source.calendar
     free, dedicated = assumptions["free_bytes"], assumptions["source_free_bytes"]
     rows, size = assumptions["candidate_rows"], assumptions["reservation_bytes"]
-    storage = size + _RECEIPT_BYTES
+    stored = assumptions.get("stored_bytes", size)
+    storage = stored + _RECEIPT_BYTES
     source = assumptions["source_bytes"] or 0
     future, missed, unavailable = set(), 0, 0
     for i in indexes:
@@ -104,6 +122,8 @@ def _project(market, days, indexes, history, inventory, assumptions, limits):
             continue
         if size > inventory["file_limit_bytes"]:
             blocked.append("file_limit")
+        if "stored_limit_bytes" in assumptions and stored > assumptions["stored_limit_bytes"]:
+            blocked.append("stored_file_limit")
         if rows * (len(accepted) + 1) > inventory["remaining_rows"]:
             blocked.append("row_limit")
         if size * (len(accepted) + 1) > inventory["remaining_bytes"]:
@@ -136,6 +156,8 @@ def _project(market, days, indexes, history, inventory, assumptions, limits):
         "source_through": str(days[through]), "blocked_by": blocked, "first_limit_date": first_failure,
         "remaining_free_bytes": free, "remaining_source_free_bytes": dedicated,
     }
+    if "stored_bytes" in assumptions:
+        projection["new_stored_bytes"] = stored * extra
     return counts, projection, recorded | accepted, through
 
 
@@ -173,8 +195,8 @@ def _horizon(indexes, accepted, days, through, history, length, limits):
 def forecast_capacity(market: EvidenceMarket, *, history: ForecastHistory | None = None,
                       windows: int | None = None, cadence: int | None = None,
                       candidate_rows: int | None = None, reservation_bytes: int | None = None,
-                      free_bytes: int | None = None, source_bytes: int | None = None,
-                      source_free_bytes: int | None = None) -> dict:
+                      stored_bytes: int | None = None, free_bytes: int | None = None,
+                      source_bytes: int | None = None, source_free_bytes: int | None = None) -> dict:
     """Count possible recording dates and terminal data dates, never outcomes or independent trials."""
     _require(isinstance(market, EvidenceMarket), "Supply dated market evidence")
     market = market.reproject()
@@ -187,12 +209,13 @@ def forecast_capacity(market: EvidenceMarket, *, history: ForecastHistory | None
     _require(source_free_bytes is None or source_bytes is not None,
              "Supply the source size when setting a separate source budget")
     book = history._inventory if history else None
-    if book:
-        inventory = forecasts._capacity(book.rows, book.reservation_bytes)
-        inventory.update(retained_bytes=book.retained_bytes, largest_rows=book.largest_rows,
-                         largest_reservation_bytes=book.largest_bytes)
-    else:
-        inventory = dict(forecasts._capacity(0, 0), retained_bytes=0, largest_rows=0, largest_reservation_bytes=0)
+    compressed = book.reservation_encoding == "gzip-v1" if book else stored_bytes is not None
+    _require(stored_bytes is None or compressed, "Stored bytes require a proposed or compressed study")
+    retained = book.stored_reservation_bytes if book else 0
+    inventory = forecasts._capacity(book.rows if book else 0, book.reservation_bytes if book else 0,
+                                    stored=retained if compressed else None)
+    inventory.update(retained_bytes=book.retained_bytes if book else 0, largest_rows=book.largest_rows if book else 0,
+                     largest_reservation_bytes=book.largest_bytes if book else 0)
     observed = len(market.candidates(len(market.sessions) - 1))
     population = max(inventory["largest_rows"], observed)
     _require(candidate_rows is None or candidate_rows >= population,
@@ -206,6 +229,9 @@ def forecast_capacity(market: EvidenceMarket, *, history: ForecastHistory | None
         "receipt_allowance_bytes": _RECEIPT_BYTES, "free_bytes": free_bytes, "source_bytes": source_bytes,
         "source_free_bytes": source_free_bytes, "separate_source_budget": source_free_bytes is not None,
     }
+    if compressed:
+        inventory["largest_stored_bytes"] = book.largest_stored_bytes if book else 0
+        _compressed_sizes(inventory, assumptions, stored_bytes)
     days = list(market.evidence._source.calendar)
     limits = _terminal_limits(indexes, days, history)
     schedule, projection, accepted, through = _project(market, days, indexes, history, inventory, assumptions, limits)
@@ -227,4 +253,8 @@ def forecast_capacity(market: EvidenceMarket, *, history: ForecastHistory | None
             "A separate follow-up study needs five more sessions. Overlapping dates need not be independent.",
         ],
     }
+    if compressed:
+        report["limitations"].append(
+            "Gzip affects disk space only. Future stored sizes may differ. Without a supplied size, use the "
+            "largest observed gzip file or allow 65,536 extra bytes for a new original size estimate.")
     return {**report, "projection_id": _digest(report)}

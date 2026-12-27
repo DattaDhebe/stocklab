@@ -32,6 +32,62 @@ The seven 90-session windows overlap. They cannot establish seven independent
 results. Compare the estimate with a different budget, then check how
 [the actual book](forecasts.md) handles late records and unpriced sales.
 
+## Compare compressed storage
+
+Suppose the same 30,000-byte original fits in an 8,000-byte gzip file. Set
+both sizes to model this assumption. The command leaves the study untouched.
+
+```sh
+stocklab forecast-capacity --evidence planning.evidence.json --selector full --as-of 2025-06-30 --windows 40 --cadence 1 --reservation-bytes 30000 --stored-bytes 8000 --source-bytes 200 --free-bytes 250000
+```
+
+Under this assumption **24 records fit**, using 241,152 bytes including
+receipt allowances. That leaves room for only 44 daily source updates.
+None of the 90-session windows can reach its terminal date on this budget.
+Adding `--source-free-bytes 30000` gives prices a separate budget and makes
+room for all 24 terminal dates. Actual gzip sizes depend on the records.
+
+Compression changes the disk estimate. The per-file and full-study limits
+still count the complete original bytes, including the final newline.
+To store compressed reservations, choose `--compress` when preparing a new
+forecast book. Existing books keep the format chosen at registration.
+
+### Measure the savings on a fictional book
+
+The six daily reservations in each [offline demo](forecasts.md#try-an-offline-example)
+gave these results on Windows with Python 3.11.9 and zlib 1.3.1. Each row
+compares the same records before and after compression. All 24 reservations
+passed full review. The measurements exclude the plan, receipts and price
+history. Records and library versions can change the ratio.
+
+| Fictional market | Original bytes | Gzip bytes | Space saved |
+| --- | ---: | ---: | ---: |
+| India | 88,083 | 23,873 | 72.90% |
+| Japan | 91,601 | 24,324 | 73.45% |
+| UK | 90,302 | 24,485 | 72.89% |
+| US | 89,287 | 24,189 | 72.91% |
+
+To measure your installation, run this in Python after installing StockLab.
+The example uses a temporary directory and deletes only its own fictional files.
+
+```python
+import json
+import subprocess
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+def stocklab(*args):
+    return json.loads(subprocess.check_output(["stocklab", *args]))
+
+with TemporaryDirectory() as folder:
+    for venue in ("india", "japan", "uk", "us"):
+        demo = stocklab("demo", "--format", "forecasts", "--compress",
+                        "--market", venue, "--output", str(Path(folder) / venue))
+        report = stocklab("review-forecasts", "--evidence", demo["evidence"], "--selector", "full",
+                          "--as-of", demo["as_of"], "--book", demo["book"], "--study-id", demo["study_id"])
+        print(venue, report["recorded_dates"], report["capacity"]["storage"])
+```
+
 ## Check a retained book
 
 Supply the same selector, turnover filter and evidence through at least
@@ -61,6 +117,13 @@ stocklab forecast-capacity --evidence latest.evidence.json --selector full --as-
   or the per-file limit when there is no record. It budgets another 2,048
   bytes per receipt. Use `preflight.reservation_bytes_max` from
   [forecast-status](forecasts.md#check-the-next-deadline) for a current estimate.
+- `--stored-bytes` estimates one gzip file before the receipt allowance.
+  Use it for a proposed study or a book registered with compression. For
+  a compressed book with both size options omitted, the planner uses the
+  largest observed original and the largest stored file independently.
+  With no recorded size, or when only the original size is supplied, it
+  allows 65,536 extra bytes per record for possible gzip expansion.
+  `assumptions.stored_basis` identifies which estimate was used.
 - `--free-bytes` means usable additional space after existing files, the plan,
   backups, temporary writes and a safety margin. Omit it to test internal
   limits alone. The tool never reads the host's free-space counters.
@@ -75,6 +138,14 @@ stocklab forecast-capacity --evidence latest.evidence.json --selector full --as-
 additional and storage-constrained dates. `projection.blocked_by` and
 `first_limit_date` explain where the budget runs out. Separate the internal
 row and reservation-byte limits from the space for all retained files.
+
+For compressed books, `inventory.storage` compares the verified original
+and stored reservation totals. `projection.new_reservation_bytes` counts
+the additional originals toward the study limit. `projection.new_stored_bytes`
+estimates the gzip files on disk. `projection.book_growth_bytes` adds the
+receipt allowances. `stored_file_limit` flags an estimate larger than the
+reader's maximum stored file size, the lesser of the assumed original size
+and 16,000,000 bytes plus a 65,536-byte allowance for gzip overhead.
 
 For each horizon, `with_terminal` counts the recorded or projected signals
 that could have a terminal observation. `outside_calendar` and

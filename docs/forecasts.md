@@ -21,6 +21,33 @@ To preserve separate estimates for two longer holding periods, supply
 the direction model's original ranking. The five-session audit leaves
 their performance ungraded.
 
+## Store complete forecasts in less space
+
+Add `--compress` to `prepare-forecasts` for a new study. To try it offline,
+add the same flag to the demo command below. Python callers can pass
+`compress=True` to `prepare_forecasts`. Plain JSON remains the default.
+The plan fixes the format for the whole experiment. Keep existing books
+and their original builds unchanged.
+
+Each compressed reservation is one `.reservation.json.gz` file. It includes
+the full screen, rejected listings, abstentions and original probabilities.
+Keep the plan, the compressed files and the small JSON receipts together.
+Gzip offers no confidentiality. Store the directory privately.
+
+- Before recording, `forecast-status` with both inputs estimates
+  `preflight.stored_bytes_estimate` using the current timestamp.
+- After recording, `capacity.storage` reports original bytes, stored bytes,
+  bytes saved and the percentage saved for elapsed reservations. A negative
+  saving means gzip used more space. Status reads the receipt inventory.
+- Run `review-forecasts` to check both byte counts and SHA-256 digests,
+  decode each file and reconstruct the original decisions. The reader
+  rejects extra gzip members, truncation and unexpected files. Local
+  receipts alone cannot prove when a prediction was recorded.
+
+The 16 MB file limit and 4 GB book limit apply to the full JSON, including
+its final newline. Use the [capacity planner](forecast_capacity.md) to
+budget separately for receipts and the prices needed to evaluate outcomes.
+
 ## Try an offline example
 
 Use a new directory. This Python example works on Windows, macOS and Linux

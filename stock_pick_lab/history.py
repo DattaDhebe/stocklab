@@ -50,6 +50,9 @@ class _Inventory(NamedTuple):
     reservation_bytes: int
     largest_rows: int
     largest_bytes: int
+    stored_reservation_bytes: int
+    largest_stored_bytes: int
+    reservation_encoding: str | None
 
 
 def _stamp(market):
@@ -389,12 +392,16 @@ def load_forecast_history(market: EvidenceMarket, book: Path, study_id: str) -> 
         schedule = tuple(i for day, i in dates.items() if day <= source.as_of)
         records, labels, receipts = {}, {}, {}
         rows = largest_rows = size = largest_bytes = 0
+        stored = largest_stored = 0
         for index in schedule:
-            paths = forecasts._paths(book, days[index])
+            paths = forecasts._paths(book, days[index], plan)
             if paths[0] not in present:
                 continue
             record, receipt = forecasts._checked(source, plan, study_id, days, index, paths, now)
-            count, length = len(record["snapshot"]["candidates"]), present[paths[0]][2]
+            count, physical = len(record["snapshot"]["candidates"]), present[paths[0]][2]
+            length = receipt.get("storage", {}).get("original_bytes", physical)
+            stored += physical
+            largest_stored = max(largest_stored, physical)
             rows += count
             size += length
             largest_rows, largest_bytes = max(largest_rows, count), max(largest_bytes, length)
@@ -420,7 +427,8 @@ def load_forecast_history(market: EvidenceMarket, book: Path, study_id: str) -> 
                                calendar,
                                MappingProxyType(receipts),
                                _Inventory(loaded, plan["cadence"], len(present) != 1 + 2 * len(records),
-                                          sum(v[2] for v in present.values()), rows, size, largest_rows, largest_bytes))
+                                          sum(v[2] for v in present.values()), rows, size, largest_rows, largest_bytes,
+                                          stored, largest_stored, plan.get("reservation_encoding")))
     except ReplayVersionError:
         raise
     except (*forecasts._BAD_INPUT, ValueError, OSError):

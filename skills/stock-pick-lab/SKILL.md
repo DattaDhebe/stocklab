@@ -18,6 +18,7 @@ Use the connected Stock Pick Lab tools for research only. Never place trades, re
 ## Compare picks
 
 - For a proposed study use `forecast_capacity(windows=40, cadence=1)` when enabled. With a loaded book omit both arguments. Give full population and file size assumptions, count potential terminal dates and report disjoint windows separately. A capacity estimate cannot prove an outcome. In a horizon audit check registered elapsed, pending and outside-calendar counts before discussing performance.
+- For compressed forecasts report measured savings from `inventory.storage` separately from projected `stored_bytes`. Use the original `reservation_bytes` for study limits. Include receipts and future evidence in the disk budget.
 
 - When `review_forecasts()` is available, trace the original ranks in `window_audit`. Check recording status, fifth-session maturity and the disjoint sample before comparing direction with after-cost wins. Pending picks, missed dates and unsold holdings have no win label. Use the full totals even when detail is limited.
 - For a visual benchmark, the local CLI can produce `stocklab dashboard --demo us` on fictional data. For supplied data use the requested exchange, cutoff and benchmark. Compare normal and doubled costs and note missing windows. Never treat a historical screen as a verified forward result.

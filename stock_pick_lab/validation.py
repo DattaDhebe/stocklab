@@ -310,17 +310,20 @@ def _digest(value):
 def _read(path, *, limit=None):
     if limit is None:
         limit = _LIMIT
+    with path.open("rb") as stream:
+        raw = stream.read(limit + 1)
+    if len(raw) > limit:
+        raise ValueError(f"Review file exceeds {limit // 1_000_000} MB")
+    return _decode(raw)
 
+
+def _decode(raw):
     def unique(pairs):
         result = dict(pairs)
         if len(result) != len(pairs):
             raise ValueError("Duplicate JSON field")
         return result
 
-    with path.open("rb") as stream:
-        raw = stream.read(limit + 1)
-    if len(raw) > limit:
-        raise ValueError(f"Review file exceeds {limit // 1_000_000} MB")
     try:
         return json.loads(raw, object_pairs_hook=unique, parse_float=checked_float)
     except RecursionError:

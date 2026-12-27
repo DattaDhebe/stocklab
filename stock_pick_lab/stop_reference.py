@@ -55,7 +55,7 @@ def reference_control(market, plan, book: Path | None, *, inspect_scores=False) 
         schedule, markers, missing = {}, [], []
         count = 0
         for day, index in dates.items():
-            paths = forecasts._paths(book, day)
+            paths = forecasts._paths(book, day, original)
             if paths[0] not in present:
                 missing.append(day.isoformat())
                 continue

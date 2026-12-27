@@ -33,6 +33,7 @@ private/
 *.training.json
 *.forecasts.json
 *.reservation.json
+*.reservation.json.gz
 *.receipt.json
 *.receipt.pending
 *.forecast-book/
