@@ -222,3 +222,87 @@ Overlapping observations can make the descriptive Wilson interval too
 narrow. These independent positions have no shared portfolio return or
 drawdown. Daily prices cannot prove a fill or the intraday sequence.
 This report cannot establish forward accuracy or authorize a model change.
+
+## Learn from earlier forecast errors
+
+The historical replay compares each recorded estimate with two adjustments
+learned from older price and profit forecasts. The original book stays
+unchanged. The exercise runs locally when you request a replay. It does
+not update the ranking, trade plan or model files.
+
+Continue with the `report` from the example above. The six fictional dates
+overlap. Even with all outcomes visible at the end of the example, none
+had matured before those six decisions. The correct result is zero
+released sales and no measured benefit.
+
+```python
+for name in ("swing", "positional"):
+    section = report[name]
+    walk = section["walk_forward"]
+    print(name, "Outside original calendar", section["outside_calendar"])
+    print("Last signal", walk["last_signal"], "Learned through", walk["training_through"])
+    print("Earlier sales", walk["released_sales"], "Dates", walk["released_dates"])
+    for row in walk["last_projections"]:
+        print(row["ticker"], row["status"], row["models"])
+    for cost in ("normal", "doubled"):
+        comparison = walk[cost]
+        change = comparison["score_minus_original"]
+        print(cost, "Matched sales", comparison["completed"],
+              "Change in squared error", change["gross_mse_change_pp2"])
+        print("Added sales", change["added"]["count"], "Removed sales", change["removed"]["count"])
+```
+
+### Which sales can teach the next forecast?
+
+When preparing a book, supply the prospective calendar through the last
+signal plus 90 sessions. Preparation records the dates and clocks available
+then. A shorter calendar still supports the five-session study. Longer
+windows beyond its end count as `outside_calendar`, separate from pending
+or mature windows. Appending dates later cannot repair them. A change to
+a pinned session invalidates the calendar check. Retain the original build
+for books recorded before this check.
+
+Each horizon learns separately. A signal's eligible sales become available
+as a group **after** their scheduled last session. A stop on day one, a
+sale due today or a later correction cannot affect today's forecast.
+Only completed normal-cost simulations with complete original paths and
+recorded estimates contribute. The first planned signal year is reserved
+for warmup. Adjustments start in a later year with at least 300 sales from
+120 distinct signal dates. Those counts measure sample size. Overlapping
+positions still share market conditions.
+
+### What does the comparison measure?
+
+Each date contributes one unit of weight divided among its eligible sales.
+The errors are realized minus original gross return, rise probability and
+profit probability. Each later forecast uses all eligible earlier dates.
+
+| Estimate | How to read it |
+| --- | --- |
+| `prior` | The original model's training averages. The profit average alone cannot clear its own hurdle. |
+| `original` | The unchanged estimate for the originally ranked listing. |
+| `offset` | Add the mean past error, shrinking it toward zero with 120 extra dates of zero error. |
+| `score` | Estimate error from an intercept and the original five-session probability's difference from its training average, measured in tenths and capped at ±4. Squared coefficient penalties are 120 and 25 respectively. |
+
+Corrections keep probabilities between zero and one and repeat the original
+profit and sale-rise checks. `last_projections` shows up to the detail
+limit for the last elapsed planned signal, including pending outcomes.
+A missed or empty date has no substitute. Each mature detail includes
+the estimate and training counts that applied on its own signal date.
+
+Read `normal`, `doubled` and `by_signal_year` within `walk_forward`.
+Only adjustment-eligible completed sales enter these comparisons.
+Each cost case scores all four estimates on identical sales. A negative
+`gross_mse_change_pp2` means the score adjustment reduced mean squared
+gross-return error in squared percentage points. Positive bias means the
+forecast was too high. Check Brier scores, profit factor and the signed
+net returns on added, removed and shared sales separately. A model may
+lower its errors while selecting losing positions.
+
+For the broader complete-path sample, `conditional_coverage_pct` divides
+completed sales by completed plus unresolved outcomes. The binary
+`accuracy_bounds_pct` values show what happens if every unresolved
+prediction is wrong or every one is right. They exclude abstentions,
+unfilled entries, unavailable paths and pending windows. Show those
+counts alongside the bounds. These scenarios are descriptive and do
+not provide a confidence interval or independent validation.

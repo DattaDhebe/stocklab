@@ -166,6 +166,15 @@ computes the report once at startup. Restart after updating the evidence.
 > attempted exits were blocked? Did any later corrections change the
 > sample? Show the doubled-cost result and explain what remains unknown.
 
+To [compare estimates learned from earlier errors](horizons.md#learn-from-earlier-forecast-errors),
+ask the following with the same tool enabled.
+
+> On the most recent planned signal, how many earlier sales were available
+> to each model? Compare the original forecast with both adjustments. If
+> there is enough history, identify the additional and removed stocks and
+> compare matched errors and after-cost results. Explain any warmup,
+> missing sessions or unresolved outcomes. Keep the original call visible.
+
 To add [a price check](quotes.md), supply `--quotes` at server startup.
 Ask the agent to use `data_health` for coverage and `analyze_stock` for the
 comparison time and any discrepancy on a particular listing.

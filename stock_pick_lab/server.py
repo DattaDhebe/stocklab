@@ -79,6 +79,7 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
 
             Compare original terminal evidence with later corrections. Report pending observations,
             full-path exclusions, profitable fills and benchmark matches under both cost assumptions.
+            Inspect walk_forward for prior error corrections, training dates and matched sales.
             """
             return saved_replay
 

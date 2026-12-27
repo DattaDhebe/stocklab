@@ -13,7 +13,7 @@ from .evidence import EvidenceMarket, _day, _record_clock, _require
 from .horizons import HorizonAudit, configure, freeze_horizons
 from .profit_reference import check_profit_reference, load_profit_reference
 from .snapshot import _check_economic_record, _encode, _record
-from .study import _hex, _load, _load_plan, _plan, _verify
+from .study import _calendar_rows, _hex, _load, _load_plan, _plan, _verify
 from .validation import _LIMIT, _digest, _read
 
 _PLAN = "plan.study.json"
@@ -40,7 +40,8 @@ def _save(path, data):
     return hashlib.sha256(raw).hexdigest()
 
 
-def _spec(market, windows, model, trained, prior, capital, cadence, reference=None, joint=False, horizons=None):
+def _spec(market, windows, model, trained, prior, capital, cadence, reference=None, joint=False, horizons=None,
+          *, original_span=None):
     _hex(model, 64)
     _require(type(cadence) is int and cadence in (1, HORIZON), "Expected a one or five session cadence")
     _require(type(trained) is date and trained <= market.as_of, "Training must finish by the base session")
@@ -55,6 +56,15 @@ def _spec(market, windows, model, trained, prior, capital, cadence, reference=No
         plan["joint_policy"] = "top-three-above-prior-sale-half-ordered-v1"
     if horizons is not None:
         plan.update(configure(horizons, market.as_of, capital, market.evidence.currency))
+        # A direction study can start with only five sessions after the
+        # last signal. Later additions must not repair its longer schedule.
+        last = 1 + (windows - 1) * cadence
+        if original_span is not None:
+            _require(type(original_span) is int and last + HORIZON <= original_span <= last + 90,
+                     "Invalid original horizon calendar length")
+        schedule = _calendar_rows(market, original_span or last + 90)
+        plan["horizon_calendar"] = {"sessions": len(schedule), "through": schedule[-1][0],
+                                    "sha256": _digest(schedule)}
     return {**plan, "primary": "calls", "experiment": _VERSION, "model_id": model,
             "trained_through": trained.isoformat(), "rise_prior": prior, "cadence": cadence,
             "minimum_score": .5, "funding": "independent_slots", "opening_buffer_seconds": 30,
@@ -127,7 +137,8 @@ def _open_study(market, book, study_id, now):
     prefix = market.at(base).market(market.min_turnover, selector=market.selector)
     expected = _spec(prefix, plan["windows"], plan["model_id"], _day(plan["trained_through"]),
                      plan["rise_prior"], plan["settings"]["capital"], plan["cadence"], plan.get("profit_reference"),
-                     "joint_policy" in plan, plan.get("horizon_models"))
+                     "joint_policy" in plan, plan.get("horizon_models"),
+                     original_span=plan.get("horizon_calendar", {}).get("sessions"))
     _require(_encode(plan) == _encode(expected), "Study settings, input history or calendar changed")
     days = list(market.evidence._source.calendar)
     indexes = range(base + 1, base + 2 + (plan["windows"] - 1) * plan["cadence"], plan["cadence"])

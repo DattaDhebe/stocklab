@@ -50,6 +50,89 @@ class HorizonMetricTests(unittest.TestCase):
             self.assertEqual(totals[key]["scored"], 2)
         json.dumps(totals, allow_nan=False)
 
+    def test_expected_gross_and_prior_use_identical_sales_and_percentage_points(self):
+        model = dict(profile(), gross=fixed(.06), gross_prior=.01)
+        original = estimate(model, watch())
+        original.update({key: model[key] for key in ("sale_rise_prior", "profit_prior", "gross_prior")})
+        rows = [
+            (original, dict(sale(), gross_return=.02), None),
+            (dict(original, expected_gross=-.01, gross_prior=.03),
+             dict(sale(-2., -.02), gross_return=.01), .4),
+            (dict(original, expected_gross=None), dict(sale(), gross_return=.5), .2),
+            (dict(original, gross_prior=None), dict(sale(), gross_return=.5), .2),
+            (original, sale(), .2),
+            (original, {"status": "unresolved"}, None),
+        ]
+        with localcontext() as context:
+            context.prec = 2
+            context.traps[Inexact] = True
+            result = summarize(iter(rows))
+        gross = result["gross_forecast"]
+        self.assertEqual((gross["matched"], gross["unmatched"]), (2, 3))
+        self.assertEqual((gross["mean_actual_pct"], gross["mean_expected_pct"], gross["mean_prior_pct"]),
+                         (1.5, 2.5, 2))
+        self.assertEqual((gross["bias_pp"], gross["prior_bias_pp"]), (1., .5))
+        self.assertEqual((gross["mse_pp2"], gross["prior_mse_pp2"]), (10., 2.5))
+        self.assertEqual(result["benchmark"]["matched"], 4)
+        self.assertEqual(result["profit_forecast"]["scored"], 5)
+
+    def test_controls_bounds_and_conditional_coverage_have_distinct_denominators(self):
+        rows = [
+            (estimate_pair(.5, .5), sale(9., .03), None),
+            (estimate_pair(.6, .1), sale(-4., -.01), None),
+            (estimate_pair(None, None), sale(0., 0., False), None),
+            (estimate_pair(.4, None), {"status": "unresolved"}, None),
+            (estimate_pair(None, .3), {"status": "unresolved"}, None),
+            (estimate_pair(.8, None), {"status": "unresolved"}, None),
+            (estimate_pair(None, None), {"status": "unresolved"}, None),
+            (estimate_pair(), {"status": "skipped"}, None),
+            (estimate_pair(), {"status": "unfilled"}, None),
+        ]
+        result = summarize(rows)
+        self.assertEqual(result["completed_or_unresolved"], 7)
+        self.assertAlmostEqual(result["conditional_coverage_pct"], 300 / 7)
+        self.assertEqual((result["mean_win_pnl"], result["mean_loss_pnl"]), (9., -4.))
+        self.assertEqual((result["mean_win_return_pct"], result["mean_loss_return_pct"]), (3., -1.))
+        p, q = result["profit_forecast"], result["sale_rise_forecast"]
+        self.assertEqual((p["predictions"], p["unresolved_predictions"], p["unresolved_abstentions"]), (4, 2, 2))
+        self.assertEqual((q["predictions"], q["unresolved_predictions"], q["unresolved_abstentions"]), (3, 1, 3))
+        self.assertEqual((p["scored"], p["abstained"], q["scored"], q["abstained"]), (2, 1, 2, 1))
+        self.assertEqual(p["accuracy_bounds_pct"], [25., 75.])
+        self.assertEqual(q["accuracy_bounds_pct"], [100 / 3, 200 / 3])
+        self.assertEqual(q["prior_accuracy_bounds_pct"], [200 / 3, 100.])
+        self.assertEqual(q["always_negative_accuracy_bounds_pct"], [0., 100 / 3])
+        self.assertEqual((p["prior_accuracy_pct"], p["always_negative_accuracy_pct"]), (50., 50.))
+        self.assertEqual((q["prior_accuracy_pct"], q["always_negative_accuracy_pct"]), (100., 0.))
+        self.assertEqual((p["always_negative_brier"], q["always_negative_brier"]), (.5, 1.))
+        self.assertEqual((p["prior_brier"], q["prior_brier"]), (.29, .16))
+
+    def test_unknown_only_predictions_have_bounds_and_no_observed_accuracy(self):
+        result = summarize([(estimate_pair(.4, None), {"status": "unresolved"}, None)])
+        self.assertEqual(result["conditional_coverage_pct"], 0.)
+        self.assertEqual(result["profit_forecast"]["accuracy_bounds_pct"], [0., 100.])
+        self.assertIsNone(result["sale_rise_forecast"]["accuracy_bounds_pct"])
+        for target in ("profit_forecast", "sale_rise_forecast"):
+            for key in ("accuracy_pct", "prior_accuracy_pct", "always_negative_accuracy_pct",
+                        "brier", "prior_brier", "always_negative_brier"):
+                self.assertIsNone(result[target][key])
+        self.assertIsNone(summarize([])["conditional_coverage_pct"])
+        for key in ("mean_win_pnl", "mean_loss_pnl", "mean_win_return_pct", "mean_loss_return_pct"):
+            self.assertIsNone(result[key])
+        gross = summarize([(estimate_pair(), sale(), .1)])["gross_forecast"]
+        self.assertEqual((gross["matched"], gross["unmatched"]), (0, 1))
+        for key in ("mean_actual_pct", "mean_expected_pct", "mean_prior_pct",
+                    "bias_pp", "prior_bias_pp", "mse_pp2", "prior_mse_pp2"):
+            self.assertIsNone(gross[key])
+
+    def test_invalid_gross_data_never_becomes_an_error_score(self):
+        for key in ("expected_gross", "gross_prior", "gross_return"):
+            for value in (math.nan, math.inf, False, -1.1):
+                forecast = dict(estimate_pair(), expected_gross=.1, gross_prior=.01)
+                actual = dict(sale(), gross_return=.12)
+                (actual if key == "gross_return" else forecast)[key] = value
+                with self.subTest(field=key, value=value), self.assertRaises(ValueError):
+                    summarize([(forecast, actual, None)])
+
     def test_priors_and_positive_calls_use_each_targets_paired_sales_only(self):
         totals = summarize([
             (estimate_pair(.8, .3), sale(8., .08, False), None),

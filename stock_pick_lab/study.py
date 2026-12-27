@@ -18,17 +18,9 @@ from .provenance import implementation_pin, require_implementation
 from .snapshot import _encode, _unique
 
 
-def _plan(market, windows, capital, *, cadence=HORIZON):
-    _require(type(windows) is int and 1 <= windows <= 2000, "Choose 1 to 2000 windows")
-    _require(isinstance(market, EvidenceMarket) and market.benchmark and market.cost_bps is not None,
-             "Supply dated evidence, a benchmark and a local cost assumption")
+def _calendar_rows(market, count):
+    """Freeze only the available prefix of the prospective exchange schedule."""
     evidence = market.evidence
-    _require(market.sessions[-1] == market.as_of and evidence.cutoff == evidence.standard_decision
-             and evidence.cutoff <= datetime.now(UTC)
-             and len(market.sessions) >= market.lookback,
-             "Use a completed base session with full warmup and a standard decision time")
-    terms = _terms(market, None, capital)
-    count = 1 + (windows - 1) * cadence + HORIZON
     schedule = []
     for day, session in evidence._source.calendar.items():
         if day <= market.as_of:
@@ -41,6 +33,21 @@ def _plan(market, windows, capital, *, cadence=HORIZON):
                          canonical(received) if received and available_by(received, evidence.cutoff) else None))
         if len(schedule) == count:
             break
+    return schedule
+
+
+def _plan(market, windows, capital, *, cadence=HORIZON):
+    _require(type(windows) is int and 1 <= windows <= 2000, "Choose 1 to 2000 windows")
+    _require(isinstance(market, EvidenceMarket) and market.benchmark and market.cost_bps is not None,
+             "Supply dated evidence, a benchmark and a local cost assumption")
+    evidence = market.evidence
+    _require(market.sessions[-1] == market.as_of and evidence.cutoff == evidence.standard_decision
+             and evidence.cutoff <= datetime.now(UTC)
+             and len(market.sessions) >= market.lookback,
+             "Use a completed base session with full warmup and a standard decision time")
+    terms = _terms(market, None, capital)
+    count = 1 + (windows - 1) * cadence + HORIZON
+    schedule = _calendar_rows(market, count)
     _require(len(schedule) == count, "Study requires a prospective calendar through the final exit")
     return {
         "format": 1, "through": market.as_of.isoformat(), "base_input_id": evidence.input_id,

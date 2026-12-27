@@ -12,6 +12,7 @@ from .history import ForecastHistory
 from .horizon_coverage import coverage, window_views
 from .horizon_metrics import summarize
 from .horizon_sale import replay_sale
+from .horizon_walk import WalkForward
 from .provenance import implementation_pin
 from .research import protection_levels
 from .validation import _digest
@@ -61,6 +62,9 @@ class _Period:
         self.reservations = self.mature = self.changed = self.coverage_gained = self.coverage_lost = 0
         self.elapsed_dates = 0
         self.identifiers = []
+        self.outside_calendar = 0
+        self.walk = WalkForward()
+        self.preview = []
 
     def include(self, item):
         self.mature += 1
@@ -78,7 +82,9 @@ class _Period:
         return {
             "horizon_sessions": self.length, "reservations": self.reservations,
             "elapsed_recorded_dates": self.elapsed_dates,
-            "mature": self.mature, "pending": self.reservations - self.mature,
+            "mature": self.mature, "pending": self.reservations - self.mature - self.outside_calendar,
+            "outside_calendar": self.outside_calendar,
+            "walk_forward": {**self.walk.report(), "last_projections": self.preview[:self.details.maxlen]},
             "changed_observations": self.changed, "coverage_gained": self.coverage_gained,
             "coverage_lost": self.coverage_lost,
             **{name: view.report() for name, view in self.views.items()},
@@ -110,14 +116,24 @@ def _benchmark_terms(model, capital):
     return replace(model, benchmark_gross=_decimal(capital)) if model.charges else model
 
 
-def _observe(market, i, name, audit, ranked, terms, capital):
+def _observe(market, i, name, audit, ranked, terms, history):
     audit.reservations += len(ranked)
+    if i + audit.length >= history._schedule[0] + history.horizon_calendar_sessions:
+        audit.outside_calendar += len(ranked)
+        return
+    day = market.sessions[i]
+    projected = {}
+    for rank, row, prediction, _ in ranked:
+        estimate = audit.walk.project(prediction.probability, history._prior, dict(prediction.horizons[name]))
+        projected[rank] = estimate
+        audit.preview.append({"signal_date": day.isoformat(), "ticker": row["ticker"], "issuer": row["issuer"],
+                              "rank": rank, "direction_probability": prediction.probability, **estimate.report()})
     if i + audit.length >= len(_mature_sessions(market)):
         return
     audit.elapsed_dates += 1
     if not ranked:
         return
-    day = market.sessions[i]
+    capital = history.study_capital
     period, original, latest = window_views(market, i, audit.length)
     views = {"original": original, "latest": latest}
     benchmarks = {
@@ -129,11 +145,13 @@ def _observe(market, i, name, audit, ranked, terms, capital):
         entry = {"signal_date": day.isoformat(), "end_date": period[-1].isoformat(),
                  "rank": rank, "ticker": row["ticker"], "issuer": row["issuer"],
                  "initial_stop": row["stop"], "initial_target": row["target"],
+                 "walk_forward": projected[rank].report(),
                  "forecast": dict(prediction.horizons[name])}
         for key, view in views.items():
             entry[key] = {"coverage": coverage(view, row, day, period), "benchmark": benchmarks[key],
                           **{cost: replay_sale(view, row, day, period, model, capital, levels)
                              for cost, model in terms.items()}}
+        audit.walk.record(projected[rank], period[-1], entry["original"])
         audit.include(entry)
 
 
@@ -156,6 +174,9 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
     gaps, missing, empty = [], [], []
     for i in history._schedule:
         day = dates[i].isoformat()
+        for audit in periods.values():
+            audit.walk.begin(dates[i])
+            audit.preview.clear()
         candidates = market.candidates(i)
         ranked = list(_ranked(market, history, i, candidates)) if i in history._records else None
         if gap := decision_gap(market, i, candidates, len(ranked) if ranked is not None else None):
@@ -167,7 +188,7 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
         if not ranked:
             empty.append(day)
         for name, audit in periods.items():
-            _observe(market, i, name, audit, ranked, terms, capital)
+            _observe(market, i, name, audit, ranked, terms, history)
     for model in terms.values():
         model.check(market, None, capital)
     context = market.context()
@@ -179,6 +200,7 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
     return {
         "kind": "historical_horizon_replay", "context": context, "implementation": pin,
         "study_id": history.study_id, "horizon_models_id": history.horizon_models_id,
+        "horizon_calendar_sessions": history.horizon_calendar_sessions,
         "reservation_set_id": inventory, "reservation_set_pinned": reservation_set_id is not None,
         "evidence_id": identifier, "capital_per_listing": capital, "currency": market.evidence.currency,
         "costs": {name: _benchmark_terms(model, capital).report() for name, model in terms.items()},
@@ -194,5 +216,6 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
             "Daily bars cannot prove execution order or auction liquidity. Overlaps can narrow Wilson intervals.",
             "Each listing has its own budget. No shared portfolio return or drawdown can be inferred.",
             "The benchmark holds through the full window. Only completed matched results enter its comparison.",
+            "Forecast corrections use only earlier original sales. Historical comparisons cannot verify a model.",
         ],
     }

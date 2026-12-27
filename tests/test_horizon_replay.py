@@ -2,6 +2,7 @@
 
 import json
 import unittest
+from datetime import datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -96,9 +97,15 @@ class HistoricalHorizonTests(unittest.TestCase):
             self.assertEqual(section["mature"], 0)
             self.assertEqual(section["details"], [])
             self.assertIsNone(section["original"]["normal"]["all"]["net_win_rate_pct"])
+            preview = section["walk_forward"]["last_projections"]
+            self.assertTrue(preview)
+            self.assertTrue(all(r["signal_date"] == "2025-08-27" and r["training_sales"] == 0 for r in preview))
+            self.assertTrue(all("net_return" not in r and "win" not in r for r in preview))
         partial = self.replay(day="2025-10-01")
         self.assertEqual(partial["swing"]["pending"], 0)
         self.assertEqual(partial["positional"]["mature"], 0)
+        self.assertEqual(partial["swing"]["walk_forward"]["last_projections"],
+                         pending["swing"]["walk_forward"]["last_projections"])
 
     def test_missed_date_and_edited_reservation_cannot_be_hidden(self):
         self.create()
@@ -140,6 +147,8 @@ class HistoricalHorizonTests(unittest.TestCase):
                 self.assertEqual(after["original"], after["latest"])
         self.assertGreater(revised["original"]["excluded_paths"], 0)
         self.assertGreater(revised["coverage_lost"], 0)
+        self.assertEqual(revised["walk_forward"]["last_projections"],
+                         section["walk_forward"]["last_projections"])
         self.assertLess(revised["latest"]["complete_paths"], section["latest"]["complete_paths"])
         audit = next(v for v in revised["details"] if v["signal_date"] == row["signal_date"]
                      and v["ticker"] == row["ticker"])
@@ -151,4 +160,51 @@ class HistoricalHorizonTests(unittest.TestCase):
     def test_book_without_horizon_forecasts_is_rejected(self):
         self.create("forecasts")
         with self.assertRaisesRegex(ValueError, "horizon"):
+            self.replay()
+
+    def test_calendar_cannot_be_extended_after_the_signal_to_unblock_learning(self):
+        from stock_pick_lab.forecasts import prepare_forecasts
+        from stock_pick_lab.horizons import fictional_models
+        from tests import test_forecasts
+        from tests.test_evidence import fixture
+
+        case = test_forecasts.ForecastTests()
+        self.addCleanup(case.doCleanups)
+        case.setUp()
+        through = case.base.as_of
+        models = self.root / "models.json"
+        models.write_text(json.dumps(fictional_models(through)))
+        case.book = self.root / "limited"
+        plan = prepare_forecasts(case.base, case.book, 2, case.model_id, through, .4, horizon_models=models)
+        case.study_id = plan["study_id"]
+        self.assertEqual(plan["plan"]["horizon_calendar"]["sessions"], 11)
+        case.reserve(253)
+        extended = fixture(count=354)
+        case.evidence.write_text(json.dumps(extended))
+        replay = self.invoke("replay-horizons", "--as-of", extended["sessions"][-1]["date"],
+                             "--selector", "full", "--book", str(case.book), "--study-id", case.study_id,
+                             "--evidence", str(case.evidence))
+        for name in ("swing", "positional"):
+            period = replay[name]
+            self.assertGreater(period["reservations"], 0)
+            self.assertEqual(period["outside_calendar"], period["reservations"])
+            self.assertEqual(period["pending"] + period["mature"], 0)
+            self.assertEqual(period["walk_forward"]["released_sales"], 0)
+            self.assertFalse(period["walk_forward"]["last_projections"])
+
+    def test_replay_changes_beyond_the_fifth_session_require_the_original_calendar(self):
+        self.create()
+        report = self.replay()
+        for name in ("swing", "positional"):
+            view = report[name]
+            self.assertEqual(view["outside_calendar"], 0)
+            self.assertEqual(view["walk_forward"]["released_sales"], 0)
+            self.assertEqual(view["walk_forward"]["normal"]["completed"], 0)
+            self.assertIn("gross_prior", view["details"][0]["forecast"])
+            self.assertEqual(view["details"][0]["walk_forward"]["status"], "warmup_year")
+        data = json.loads(self.evidence.read_bytes())
+        last = data["sessions"][-1]
+        last["decision"] = (datetime.fromisoformat(last["decision"]) + timedelta(seconds=1)).isoformat()
+        self.evidence.write_text(json.dumps(data))
+        with self.assertRaisesRegex(ValueError, "verify forecast history"):
             self.replay()

@@ -118,6 +118,7 @@ class ForecastHistory:
     horizon_models_id: str | None
     planned_dates: int
     open_dates: tuple[str, ...]
+    horizon_calendar_sessions: int
 
     def _check(self, market, index):
         _require(_stamp(market) == self._market, "Forecast history belongs to a different market or cutoff")
@@ -358,7 +359,7 @@ def load_forecast_history(market: EvidenceMarket, book: Path, study_id: str) -> 
                                stamp, schedule, MappingProxyType(records), current,
                                MappingProxyType(plan["profit_reference"]) if "profit_reference" in plan else None,
                                plan.get("joint_policy"), plan.get("horizon_policy", {}).get("models_id"),
-                               plan["windows"], opened)
+                               plan["windows"], opened, plan.get("horizon_calendar", {}).get("sessions", 0))
     except ReplayVersionError:
         raise
     except (*forecasts._BAD_INPUT, ValueError, OSError):

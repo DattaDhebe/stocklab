@@ -44,7 +44,7 @@ def freeze_horizons(bundle, pool, rank):
             item[name] = {**estimate(profile, row), "model_id": profile["model_id"],
                           "trained_through": profile["trained_through"], "released_on": profile["released_on"],
                           "profit_prior": profile["profit_prior"], "sale_rise_prior": profile["sale_rise_prior"],
-                          "horizon_sessions": profile["horizon_sessions"]}
+                          "gross_prior": profile["gross_prior"], "horizon_sessions": profile["horizon_sessions"]}
         items.append(item)
     return items
 
