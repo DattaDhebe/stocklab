@@ -124,6 +124,7 @@ class ForecastHistory:
     planned_indexes: tuple[int, ...]
     horizon_calendar_id: str | None
     _calendar: str
+    _receipts: Mapping[int, tuple[str, tuple[str, ...]]]
 
     @property
     def forecast_calendar(self):
@@ -178,9 +179,14 @@ class ForecastHistory:
             result[ticker] = prediction
         return result
 
-    @research_arithmetic()
     def last_mature(self, market: EvidenceMarket, ticker: str) -> dict:
         """Latest elapsed scheduled window, including overlaps. Never skip an inconvenient outcome."""
+        self._check(market, len(market.sessions) - 1)
+        return self._last_mature(market.reproject(), ticker)
+
+    @research_arithmetic()
+    def _last_mature(self, market, ticker):
+        """Use a fresh projection, shared by all tickers in a pick request."""
         latest = len(market.sessions) - 1
         self._check(market, latest)
         issuer = _issuer(market, ticker)
@@ -223,9 +229,14 @@ class ForecastHistory:
         normal.check(market, None, self.study_capital)
         return result
 
-    @research_arithmetic()
     def track_record(self, market: EvidenceMarket, ticker: str, *, capital=None, cost_bps=None) -> dict:
         """Monitor one issuer's past scores and positive calls without changing its forecasts."""
+        self._check(market, len(market.sessions) - 1)
+        return self._track_record(market.reproject(), ticker, capital=capital, cost_bps=cost_bps)
+
+    @research_arithmetic()
+    def _track_record(self, market, ticker, *, capital=None, cost_bps=None):
+        """Check the rebuilt evidence ID before applying explicit scenario overrides."""
         self._check(market, len(market.sessions) - 1)
         issuer = _issuer(market, ticker)
         capital = self.study_capital if capital is None else capital
@@ -360,13 +371,14 @@ def load_forecast_history(market: EvidenceMarket, book: Path, study_id: str) -> 
         stamp = _stamp(source)
         _require(stamp == _stamp(market), "Inconsistent forecast market")
         schedule = tuple(i for day, i in dates.items() if day <= source.as_of)
-        records, labels = {}, {}
+        records, labels, receipts = {}, {}, {}
         for index in schedule:
             paths = forecasts._paths(book, days[index])
             if paths[0] not in present:
                 continue
             record, receipt = forecasts._checked(source, plan, study_id, days, index, paths, now)
             records[index] = _digest(receipt), MappingProxyType(dict(_rows(record, labels)))
+            receipts[index] = receipt["completed_utc"], tuple(record["shortlists"]["calls"])
         forecasts._unchanged(book, present)
         index = dates.get(source.as_of)
         loaded = forecasts._now()
@@ -381,7 +393,8 @@ def load_forecast_history(market: EvidenceMarket, book: Path, study_id: str) -> 
                                plan.get("joint_policy"), plan.get("horizon_policy", {}).get("models_id"),
                                plan["windows"], opened, plan.get("horizon_calendar", {}).get("sessions", 0),
                                tuple(dates.values()), plan.get("horizon_calendar", {}).get("sha256"),
-                               json.dumps(forecasts.forecast_calendar(source, plan=plan), allow_nan=False))
+                               json.dumps(forecasts.forecast_calendar(source, plan=plan), allow_nan=False),
+                               MappingProxyType(receipts))
     except ReplayVersionError:
         raise
     except (*forecasts._BAD_INPUT, ValueError, OSError):

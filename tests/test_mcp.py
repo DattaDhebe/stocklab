@@ -46,7 +46,7 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
                             "prior_accuracy": "any", "prior_result": "any",
                             "prior_sale": "any", "prior_sale_accuracy": "any", "prior_profit_accuracy": "any",
                             "horizon": "any", "horizon_filter": "any",
-                            "sector_review": "any",
+                            "sector_review": "any", "call_filter": "any",
                             "profit_filter": "any", "min_profit_probability": None, "max_stop_sigma": 4.0,
                             "news_days": 7, "report_days": 90, "compare_sessions": 5, "gross_move_pct": .4,
                             "min_rise_probability": 0.5, "reward_risk": 2, "cost_bps": 20, "capital": 100000},
@@ -64,6 +64,7 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
             ("pick_stocks", {"min_profit_probability": True}),
             ("pick_stocks", {"max_stop_sigma": True}),
             ("pick_stocks", {"profit_filter": "kept"}),
+            ("pick_stocks", {"call_filter": "called"}),
             ("pick_stocks", {"prior_sale": "rise_no_win"}),
             ("pick_stocks", {"horizon": "swing"}),
             ("pick_stocks", {"sector_review": "approved"}),
@@ -150,6 +151,10 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(calendar["horizons"]["swing"]["registered"])
             self.assertEqual(calendar["entry"]["date"], "2025-12-25")
             self.assertEqual(pick["current"]["direction"], "non_rise")
+            self.assertEqual(pick["call_change"], "removed")
+            removed = await client.call_tool("pick_stocks", {"call_filter": "removed"})
+            self.assertFalse(removed.isError)
+            self.assertIn(pick["ticker"], [row["ticker"] for row in removed.structuredContent["matches"]])
             self.assertIsNone(pick["current"]["levels"])
             self.assertFalse(pick["track_record"]["verified_accuracy"])
             past = await client.call_tool("pick_stocks", {"prior_accuracy": "correct", "prior_result": "win"})
@@ -283,6 +288,30 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(response.structuredContent, expected)
             self.assertEqual(expected["details_omitted"], 3)
             self.assertEqual(expected["economic"]["breakeven"], 1)
+
+    async def test_linked_sales_keep_the_startup_forecasts_and_receipts(self):
+        async def cli(*args):
+            return json.loads(await asyncio.to_thread(subprocess.check_output, [*CLI, *args], timeout=60))
+
+        folder = Path(self.snapshot[1]).parent / "linked"
+        demo = await cli("demo", "--format", "forecast-sales", "--market", "japan", "--output", str(folder))
+        args = ["--evidence", demo["evidence"], "--as-of", demo["as_of"], "--selector", "full",
+                "--book", demo["book"], "--study-id", demo["study_id"], "--paper-sales", demo["paper_sales"]]
+        expected = await cli("review-sales", *args)
+        params = StdioServerParameters(command=CLI[0], args=[*CLI[1:], "serve", *args])
+        async with stdio_client(params) as streams, ClientSession(*streams) as client:
+            await client.initialize()
+            tool = next(t for t in (await client.list_tools()).tools if t.name == "review_sales")
+            self.assertTrue(tool.annotations.readOnlyHint)
+            self.assertEqual(tool.inputSchema["properties"], {})
+            self.assertIn("decisions", tool.outputSchema["required"])
+            Path(demo["paper_sales"]).write_text("{}")
+            (Path(demo["book"]) / "plan.study.json").write_text("{}")
+            result = await client.call_tool("review_sales", {})
+            self.assertFalse(result.isError)
+            self.assertEqual(result.structuredContent, expected)
+            self.assertEqual(expected["decisions"]["linked_lots"], 2)
+            self.assertEqual(expected["decisions"]["disputed_lots"], 2)
 
     async def test_historical_horizon_tool_is_opt_in_and_only_uses_the_startup_book(self):
         async def cli(*args):

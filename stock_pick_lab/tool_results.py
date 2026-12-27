@@ -80,6 +80,7 @@ class Pick(_Fields):
     current: Signal
     previous: Signal | None
     change: str
+    call_change: Literal["added", "retained", "removed", "neither"] | None
     stop_distance_change_sigma: float | None
     changed_signals: list[str]
     added_signals: list[str]
@@ -177,9 +178,25 @@ class SaleSummary(_Fields):
     net_pnl: str | None
 
 
+class PaperDecisions(_Fields):
+    study_id: str
+    model_id: str
+    policy: Literal["calls"]
+    elapsed_signals: int
+    missing_signals: int
+    recorded_calls: int
+    calls_without_lot: int
+    linked_lots: int
+    disputed_lots: int
+    visible_receipts: int
+    unmatched_receipts: int
+    forecast_digest: str
+
+
 class PaperSales(_Report):
     kind: Literal["paper_sales_review"]
-    version: Literal[1]
+    version: Literal[1, 2]
+    decisions: PaperDecisions | None
     synthetic: bool
     review_id: str
     visible_lots: int

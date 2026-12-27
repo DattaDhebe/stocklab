@@ -32,12 +32,13 @@ def _row(day, session, cutoff):
             status, interval, canonical(receipt) if receipt and available_by(receipt, cutoff) else None)
 
 
-def window_digest(market, index):
-    """Bind only the original five sessions and the terms visible at reservation."""
+def window_digest(market, index, *, through=None):
+    """Bind decision-visible terms through the longest registered forecast window."""
     schedule = market.evidence._source.calendar
     decision = schedule[market.sessions[index]].decision
-    days = islice(schedule, index + 1, index + HORIZON + 1)
-    return _digest([_row(day, schedule[day], decision) for day in days])
+    length = HORIZON if through is None else max(_PERIODS.values())
+    days = islice(schedule, index + 1, index + length + 1)
+    return _digest([_row(day, schedule[day], decision) for day in days if through is None or day <= through])
 
 
 def forecast_calendar(market, *, plan=None):

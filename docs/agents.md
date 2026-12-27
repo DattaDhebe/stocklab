@@ -161,6 +161,12 @@ no arguments. Use `--sales-limit 0` for totals or request up to 100 lots
 distributions before comparing price and economic results. Selected
 receipts alone cannot measure how well the agent picked stocks.
 
+For [sales linked to original forecasts](sales.md#trace-a-purchase-to-the-original-forecast),
+also supply `--book`, `--study-id` and the original selector. Ask the agent
+to show the calls with no matching lot, disputed receipts and after-fee
+results. A version 1 sales file stays independent even when the server also
+loads a forecast book. Its `decisions` field is null.
+
 For a [disclosure review](reactions.md), start the server with dated
 evidence and `--reactions --reaction-limit 10`. This enables
 `review_reactions()`. The limit applies separately to each source and

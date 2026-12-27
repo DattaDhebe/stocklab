@@ -110,7 +110,9 @@ With a book, inspect `calendar` in `forecast-status` for the original
 registration limits. A window has `registered: true` only on a scheduled
 signal covered by that plan. Appending dates cannot expand a registration.
 Each new reservation binds the next five dates and review information
-visible at the signal. Later receipts stay outside that comparison.
+visible at the signal. For longer forecasts this extends through the
+earlier of session 90 and the original calendar end. Later receipts stay
+outside that comparison. Keep the matching installed build for each book.
 
 ## Check the next deadline
 
@@ -143,6 +145,9 @@ historical cutoff it ignores later scores. It reports the following.
 
 The receipt inventory uses local counts, checksums and file sizes.
 This catches accidental receipt edits. It cannot authenticate the records.
+The full review checks open slots after reading all receipts. If the
+deadline passes during scoring, rerun the review to obtain consistent
+counts of open and missed dates.
 Use `review-forecasts` to reconstruct the original population and verify
 its markers. New books use version 2 completion receipts. Keep the
 previous build for existing studies and start a new study after changing

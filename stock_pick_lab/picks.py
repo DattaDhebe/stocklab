@@ -24,6 +24,8 @@ CHANGES = ("any", "new", "improved", "weakened", "unchanged", "lost", "unavailab
 UPDATES = ("any", "filing", "news", "either")
 RESULTS = ("any", "win", "loss", "breakeven", "unfilled", "unresolved", "skipped", "non_call", "unavailable")
 ACCURACIES = ("any", "correct", "incorrect", "unknown")
+CallFilter = Literal["any", "called", "added", "retained", "removed"]
+CALL_FILTERS = get_args(CallFilter)
 ProfitFilter = Literal["any", "above_prior", "at_or_below_prior", "abstained", "kept", "removed",
                        "joint_kept", "joint_removed"]
 PROFIT_FILTERS = get_args(ProfitFilter)
@@ -83,6 +85,8 @@ def _view(market, index, basis, history, report_days, news_days):
         prediction = forecasts.get(key)
         if prediction is not None:
             _require(prediction["issuer"] == r.get("issuer"), "Forecast belongs to a different issuer")
+            recorded, calls = history._receipts[index]
+            prediction.update(recorded_utc=recorded, call_rank=calls.index(key) + 1 if key in calls else None)
         p = prediction["probability"] if prediction else None
         features = r["features"]
         votes = {"technical": _trend(r["close"], features),
@@ -110,6 +114,16 @@ def _view(market, index, basis, history, report_days, news_days):
 
 def _probability(view):
     return view["forecast"]["probability"] if view and view["forecast"] else None
+
+
+def _call_change(now, before):
+    """A missing reservation or incomparable issuer cannot establish a change."""
+    if not before or not before["forecast"] or not now["forecast"]:
+        return None
+    old, new = before["forecast"]["call_rank"], now["forecast"]["call_rank"]
+    if old is not None:
+        return "retained" if new is not None else "removed"
+    return "added" if new is not None else "neither"
 
 
 def _profit_match(view, selection, minimum):
@@ -226,7 +240,7 @@ def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticke
                 prior_sale: PriorSale = "any", prior_sale_accuracy: PriorAccuracy = "any",
                 prior_profit_accuracy: PriorAccuracy = "any",
                 horizon: Horizon = "any", horizon_filter: HorizonFilter = "any",
-                sector_review: SectorReview = "any",
+                sector_review: SectorReview = "any", call_filter: CallFilter = "any",
                 profit_filter: ProfitFilter = "any", min_profit_probability: float | None = None,
                 max_stop_sigma: float | None = None,
                 compare_sessions: int | None = None, report_days: int = 120,
@@ -245,6 +259,8 @@ def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticke
     _require(profit_filter in PROFIT_FILTERS, "Unknown profit filter")
     _require(horizon in HORIZON_CHOICES and horizon_filter in HORIZON_FILTERS, "Unknown horizon or condition")
     _require(sector_review in SECTOR_REVIEWS, "Unknown sector review state")
+    _require(call_filter in CALL_FILTERS, "Unknown call filter")
+    _require(call_filter == "any" or history is not None, "Call filters require a forecast book and study ID")
     if horizon_filter != "any" or horizon != "any":
         _require(horizon != "any" and history is not None and history.horizon_models_id,
                  "Select swing or positional and use a book prepared with horizon models")
@@ -305,6 +321,11 @@ def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticke
             before = None
         if previous_direction != "any" and (not before or previous_direction != before["direction"]):
             continue
+        call_change = _call_change(now, before)
+        if call_filter == "called" and (not now["forecast"] or now["forecast"]["call_rank"] is None):
+            continue
+        if call_filter not in ("any", "called") and call_filter != call_change:
+            continue
         if not _profit_match(now, profit_filter, min_profit_probability):
             continue
         if not _horizon_match(now, horizon, horizon_filter):
@@ -328,12 +349,12 @@ def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticke
             continue
         # Only the default list is confined to the watchlist. Explicit sector
         # reviews can also explain exclusions without suggesting an entry.
-        if (key is None and horizon == sector_review == "any" and not historical_filter
+        if (key is None and horizon == sector_review == call_filter == "any" and not historical_filter
                 and min_profit_probability is None and profit_filter == "any"
                 and direction == previous_direction == change == updated == "any"
                 and (row["status"] != "WATCH" or now["direction"] == "unavailable")):
             continue
-        last = history.last_mature(market, symbol) if historical_filter else None
+        last = history._last_mature(market, symbol) if historical_filter else None
         if historical_filter and not _matches_prior(last, prior_accuracy, prior_result, prior_sale,
                                                     prior_sale_accuracy, prior_profit_accuracy):
             continue
@@ -341,7 +362,7 @@ def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticke
                    (v != before["signals"][k] or k == "forecast" and delta)]
         matches.append({
             "ticker": symbol, "issuer": row.get("issuer"), "current": now, "previous": before,
-            "last_mature": last,
+            "last_mature": last, "call_change": call_change,
             "horizon_changes": _horizon_changes(now, before),
             "change": movement, "changed_signals": changed, "forecast_change_pp": delta,
             "stop_distance_change_sigma": (distance["sigma"] - prior_distance["sigma"]
@@ -352,7 +373,10 @@ def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticke
             "lost_signals": [k for k in changed if now["signals"][k] is None],
             "filing_updated": filing, "news_updated": news,
         })
-    if horizon == "any":
+    if call_filter != "any" and horizon == "any":
+        date_key = "previous" if call_filter == "removed" else "current"
+        matches.sort(key=lambda item: item[date_key]["forecast"]["call_rank"])
+    elif horizon == "any":
         matches.sort(key=lambda item: _order(item, direction))
     else:
         matches.sort(key=lambda item: item["current"]["forecast"]["model_rank"])
@@ -366,10 +390,10 @@ def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticke
                                   if view["direction"] == "rise" and view["screen_status"] == "WATCH" else None)
         # Scenario overrides must never rewrite the original historical comparison.
         if history and not historical_filter:
-            item["last_mature"] = history.last_mature(market, symbol)
+            item["last_mature"] = history._last_mature(market, symbol)
         item["prior_sale"] = (_sale_outcome(item["last_mature"].get("sale_forecast", {}).get("normal", {}))
                               if history and history.profit_reference else None)
-        item["track_record"] = history.track_record(market, symbol) if history else None
+        item["track_record"] = history._track_record(market, symbol) if history else None
     terms.check(market, cost_bps, capital)
     return {
         "context": market.context(), "method": "direction-comparison-v1", "basis": basis,
@@ -378,7 +402,7 @@ def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticke
                     "prior_sale": prior_sale, "prior_sale_accuracy": prior_sale_accuracy,
                     "prior_profit_accuracy": prior_profit_accuracy,
                     "horizon": horizon, "horizon_filter": horizon_filter,
-                    "sector_review": sector_review,
+                    "sector_review": sector_review, "call_filter": call_filter,
                     "previous_direction": previous_direction, "min_rise_probability": min_rise_probability,
                     "profit_filter": profit_filter, "min_profit_probability": min_profit_probability,
                     "max_stop_sigma": max_stop_sigma,

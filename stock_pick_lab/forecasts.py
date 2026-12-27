@@ -221,8 +221,10 @@ def _reservation(market, plan, study_id, index, snapshot, request, started):
             if reference is not None:
                 profit_scores[ticker] = {name: item[name] for name in _SALE_FIELDS}
     watch = [r for r in rows if r["status"] == "WATCH"]
+    through = _day(plan["horizon_calendar"]["through"]) if "horizon_calendar" in plan else None
     result = {"format": expected["format"], "study_id": study_id, "date": day.isoformat(),
-              "started_utc": started.isoformat(), "snapshot": original, "window_sha256": window_digest(market, index),
+              "started_utc": started.isoformat(), "snapshot": original,
+              "window_sha256": window_digest(market, index, through=through),
               "probabilities": scores, "shortlists": freeze_shortlists(watch, scores)}
     if "horizon_models" in plan:
         result["horizon_forecasts"] = freeze_horizons(plan["horizon_models"], watch, result["shortlists"]["rank"])
@@ -459,7 +461,7 @@ def review_forecasts(market: EvidenceMarket, book: Path, study_id: str, *,
         schedule, markers, funding = {}, {}, {}
         reference = plan.get("profit_reference")
         horizons = HorizonAudit(plan["horizon_policy"]) if "horizon_policy" in plan else None
-        history, missed, gaps, open_dates = [], [], [], []
+        history, gaps, unrecorded = [], [], {}
         labels = {}
         mature = scheduled_rows = recorded_rows = 0
         for day, i in dates.items():
@@ -487,10 +489,7 @@ def review_forecasts(market: EvidenceMarket, book: Path, study_id: str, *,
                 identifier = _digest(marker)
             else:
                 rows = market.candidates(i)
-                if now < _cutoff(market, days, i):
-                    open_dates.append(day)
-                else:
-                    missed.append(signal)
+                unrecorded[day] = _cutoff(market, days, i)
                 identifier = None
             scheduled_rows += len(rows)
             selected = len(schedule[day]["shortlists"]["calls"]) if schedule[day] else None
@@ -501,6 +500,12 @@ def review_forecasts(market: EvidenceMarket, book: Path, study_id: str, *,
                  if receipts is not None else {})
         _require(recorded_rows == capacity["used_rows"], "Forecast inventory differs from recorded rows")
         _unchanged(book, present)
+        # Reading a long book can consume the last seconds of a recording window.
+        # Classify every denominator at the same instant after checking the receipts.
+        checked = _now()
+        _require(checked >= now, "Reversed forecast review clock")
+        open_dates = [day for day, deadline in unrecorded.items() if checked < deadline]
+        missed = [day.isoformat() for day, deadline in unrecorded.items() if checked >= deadline]
         results = audit_shortlists(market, schedule, capital=plan["settings"]["capital"],
                                    prior=plan["rise_prior"], open_dates=frozenset(open_dates))
         if horizons:
@@ -517,6 +522,11 @@ def review_forecasts(market: EvidenceMarket, book: Path, study_id: str, *,
                     trial["joint"]["blocked_by"].append("study_in_progress")
             results["funded_profit"] = {**trial, "reference": reference, "all_windows_mature": all_mature}
         _unchanged(book, present)
+        if open_dates:
+            finished = _now()
+            _require(finished >= checked, "Reversed forecast review clock")
+            _require(all(finished < unrecorded[day] for day in open_dates),
+                     "Recording deadline crossed during grading. Retry the review.")
     except _BAD_INPUT:
         raise ValueError("Malformed forecast, receipt or study") from None
     limits = ["external_model_unverified", "charges_and_data_unverified", "outcomes_unwitnessed",

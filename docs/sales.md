@@ -160,6 +160,78 @@ The reviewer marks this case `legacy_binary64` and keeps the exact label.
 It applies no tolerance. A conflicting claim leaves the lot ungraded with
 `price_pnl_conflict`. Reconcile each order separately.
 
+## Trace a purchase to the original forecast
+
+Ask “Which simulated purchases came from a recorded rise call? Which
+sales did you leave out of the profit calculation, and why?” A version 2
+book connects simulated fills to a [forecast study](forecasts.md). The
+study fixes what was selected before the next session opened. Supply
+the original forecast book, its independently saved study ID and the
+same selector and turnover floor.
+
+Run this example in a new directory after installation.
+
+```python
+import json
+import subprocess
+
+def lab(*args):
+    return json.loads(subprocess.check_output(["stock-pick-lab", *args]))
+
+demo = lab("demo", "--market", "japan", "--format", "forecast-sales", "--output", "linked")
+args = ["--evidence", demo["evidence"], "--selector", demo["selector"],
+        "--book", demo["book"], "--study-id", demo["study_id"]]
+report = lab("review-sales", *args, "--as-of", demo["as_of"], "--paper-sales", demo["paper_sales"])
+print(report["decisions"])
+for row in report["details"]:
+    print(row["ticker"], row["status"], row["reason"], row["forecast"])
+first = lab("pick-stocks", *args, "--as-of", "2025-12-17", "--call-filter", "called")
+print([item["ticker"] for item in first["matches"]])
+```
+
+The four fictional lots give one closed result and one open position.
+A decision that took 301 seconds and two conflicting receipts leave
+the other two lots unavailable. Both remain in the counts. Neither
+contributes a profit, loss or quantity estimate. The simulated exits
+are independent of the model's five-session evaluation.
+
+To use your own book, keep the lot and fill fields from version 1. Set
+`format` to the integer `2` and add `study_id` and a `decisions` array at
+the top level. The generated `linked/demo.sales.json` shows the full shape.
+Each decision requires the following fields.
+
+| Fields | Checks |
+| --- | --- |
+| `lot_id`, `entry_id` | Exactly one visible receipt for both the lot and its entry fill. |
+| `ticker`, `issuer`, `quantity` | Match the original listing and simulated purchase. Quantity is an integer. |
+| `signal_date`, `reservation_id` | Match the preceding venue session and its saved reservation. The ticker must be in that session's original rise calls. Each call can support only one lot. |
+| `requested_at`, `decided_at` | Request at or after forecast completion. Decide within zero to 300 seconds, inclusive. |
+| `accepted`, `received_at` | Require the JSON boolean `true` and a receipt at or after the decision, strictly before the entry session opens. |
+| `expires_at` | The simulated purchase must occur strictly before expiry. |
+
+Give exact zoned clocks with seconds. Extra fractional digits beyond
+microseconds must be zero. Invalid receipt dates prevent reliable
+inventory checks. A receipt received after the review cutoff stays
+outside the review, including duplicate detection. Preserve the actual
+recording times. Local consistency cannot establish independent custody.
+
+Check `decisions` before interpreting a result.
+
+- `recorded_calls` counts the original rise calls whose next session
+  has elapsed. It equals `linked_lots + calls_without_lot`. An open
+  purchase can have a valid link. `missing_signals` counts scheduled
+  dates without records, so the number of calls on them is unknown.
+- `linked_lots + disputed_lots` equals `visible_lots`. Inspect each
+  disputed lot's reason. `unmatched_receipts` counts visible decisions
+  whose lot and entry IDs match no visible purchase.
+- Look up the original rank, probability and reservation under
+  `details[].forecast`. The optional sale and profit estimates apply to
+  the original model policy. An arbitrary simulated exit cannot grade them.
+
+Version 1 reviews have `decisions` set to null. Use them without
+`--book` on the CLI. A server can load an unrelated version 1 sales
+file alongside a forecast book, with no link inferred.
+
 ## Compare with historical research
 
 Completed [five-session simulations](economics.md) and

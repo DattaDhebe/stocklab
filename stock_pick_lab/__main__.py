@@ -15,6 +15,7 @@ from .evidence import _day, load_evidence
 from .picks import (
     ACCURACIES,
     BASES,
+    CALL_FILTERS,
     CHANGES,
     DIRECTIONS,
     HORIZON_CHOICES,
@@ -50,7 +51,7 @@ def parser():
     demo.add_argument("--market", choices=DEMO_MARKETS, default="india")
     demo.add_argument("--format", choices=("csv", "evidence", "forecasts", "funded", "joint", "intraday",
                                           "stops", "stop-controls", "horizons", "horizon-replay", "interrupted",
-                                          "quotes", "sales"),
+                                          "quotes", "sales", "forecast-sales"),
                       default="csv")
     minutes = commands.add_parser("audit-intraday", help="Verify a recorded setup against local minute bars")
     minutes.add_argument("--input", type=Path, required=True)
@@ -172,13 +173,15 @@ def parser():
                              help="Compare all supported allocations, stops and supplied issuer review schedules")
             sub.add_argument("--reservation-set-id", help="Check the exact reservation set from review-forecasts")
             sub.add_argument("--detail-limit", type=int, help="Last 0 to 100 mature rows per horizon (default 20)")
-        if name in {"serve", "pick-stocks"}:
+        if name in {"serve", "pick-stocks", "review-sales"}:
             sub.add_argument("--book", type=Path, help="Preload a private forecast directory with --study-id")
             sub.add_argument("--study-id", help="Pinned SHA-256 of the forecast plan")
         if name == "pick-stocks":
             sub.add_argument("--ticker", help="Inspect one EXCHANGE:SYMBOL, including excluded stocks")
             sub.add_argument("--limit", type=int, default=5)
             sub.add_argument("--basis", choices=BASES, default="combined")
+            sub.add_argument("--call-filter", choices=CALL_FILTERS, default="any",
+                             help="Compare membership of the original rise calls across two recorded dates")
             sub.add_argument("--horizon", choices=HORIZON_CHOICES, default="any",
                              help="View recorded 15- or 90-session estimates in direction model rank order")
             sub.add_argument("--sector-review", choices=SECTOR_REVIEWS, default="any",
@@ -268,6 +271,9 @@ def parser():
 
 def run(args):
     if args.command == "demo":
+        if args.format == "forecast-sales":
+            from .forecast_sales import write_linked_demo
+            return write_linked_demo(args.output, args.market)
         if args.format == "sales":
             from .paper_sales import write_sales_demo
             return write_sales_demo(args.output, args.market)
@@ -351,11 +357,20 @@ def run(args):
     if args.command == "review-notices":
         from .notices import review_notices
         return review_notices(market, args.notices, args.cost_bps, capital)
+    history = None
+    if args.command in {"serve", "pick-stocks", "replay-horizons", "review-sales"}:
+        if (args.book is None) != (args.study_id is None):
+            raise ValueError("Supply --book and --study-id together")
+        if args.book:
+            from .history import load_forecast_history
+            history = load_forecast_history(market, args.book, args.study_id)
     sales = None
     if args.command in ("serve", "review-sales"):
         if args.paper_sales:
             from .paper_sales import review_sales
-            sales = review_sales(market, args.paper_sales, detail_limit=20 if args.sales_limit is None else args.sales_limit)
+            sales = review_sales(market, args.paper_sales, history=history,
+                                 allow_unlinked=args.command == "serve",
+                                 detail_limit=20 if args.sales_limit is None else args.sales_limit)
             if args.command == "review-sales":
                 return sales
         elif args.sales_limit is not None:
@@ -413,7 +428,6 @@ def run(args):
         return review_study(market, args.study, args.receipts, args.snapshots,
                             args.study_id, args.witness_key)
     if args.command in {"serve", "pick-stocks", "replay-horizons"}:
-        from .history import load_forecast_history
         funding = None
         if args.command != "pick-stocks":
             if args.funded_horizons:
@@ -426,9 +440,6 @@ def run(args):
             elif any((args.scenario_grid, args.notices, args.allocation, args.review_delay,
                       args.stop_case, args.split_on)):
                 raise ValueError("Use --funded-horizons with shared account options")
-        if (args.book is None) != (args.study_id is None):
-            raise ValueError("Supply --book and --study-id together")
-        history = load_forecast_history(market, args.book, args.study_id) if args.book else None
         comparison = None
         if args.command == "replay-horizons" or args.command == "serve" and args.horizon_replay:
             from .horizon_replay import replay_horizons
@@ -451,7 +462,7 @@ def run(args):
                              prior_sale=args.prior_sale, prior_sale_accuracy=args.prior_sale_accuracy,
                              prior_profit_accuracy=args.prior_profit_accuracy,
                              horizon=args.horizon, horizon_filter=args.horizon_filter,
-                             sector_review=args.sector_review,
+                             sector_review=args.sector_review, call_filter=args.call_filter,
                              profit_filter=args.profit_filter, min_profit_probability=args.min_profit_probability,
                              max_stop_sigma=args.max_stop_sigma,
                              report_days=args.report_days,

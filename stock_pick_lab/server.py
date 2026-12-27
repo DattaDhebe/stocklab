@@ -72,12 +72,18 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
         if sales.get("context") != market.context():
             raise ValueError("Paper sales do not belong to the configured market")
         saved_sales = schema.PaperSales.model_validate(sales)
+        if saved_sales.version == 2:
+            from .forecast_sales import call_inventory
+            inventory = call_inventory(market, history)
+            if saved_sales.decisions is None or saved_sales.decisions.model_dump(include=set(inventory)) != inventory:
+                raise ValueError("Paper sales require the original forecast receipts")
 
         @server.tool(annotations=readonly)
         def review_sales() -> schema.PaperSales:
             """Reconcile the configured simulated lots. Separate price rises from after-fee and income results.
 
-            Report breakeven sales, conflicts, open positions and unsettled income. These selected
+            When decisions are supplied, report missing calls and disputed lots separately.
+            Compare the original forecast with the sale after fees. These selected
             sales cannot establish forecast accuracy or authorize a trade.
             """
             return saved_sales
@@ -136,7 +142,7 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
                     prior_sale: picks.PriorSale = "any", prior_sale_accuracy: picks.PriorAccuracy = "any",
                     prior_profit_accuracy: picks.PriorAccuracy = "any",
                     horizon: picks.Horizon = "any", horizon_filter: picks.HorizonFilter = "any",
-                    sector_review: picks.SectorReview = "any",
+                    sector_review: picks.SectorReview = "any", call_filter: picks.CallFilter = "any",
                     profit_filter: picks.ProfitFilter = "any", min_profit_probability: StrictFloat | None = None,
                     max_stop_sigma: StrictFloat | None = None,
                     compare_sessions: StrictInt | None = None, report_days: StrictInt = 120, news_days: StrictInt = 7,
@@ -146,6 +152,7 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
         """Compare latest and prior signals, filings and news. Inspect one ticker or filter the full market.
 
         Use updated for events since the comparison date. Only recorded forecasts have probabilities.
+        Use call_filter for original rise calls or stocks added, retained or removed between recorded dates.
         Prior accuracy and result filter the most recent fully elapsed study window, including missing dates.
         Correct direction and profitable fills are different outcomes.
         Use prior_sale, prior_sale_accuracy and prior_profit_accuracy to inspect the last mature
@@ -167,7 +174,7 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
             prior_accuracy=prior_accuracy, prior_result=prior_result,
             prior_sale=prior_sale, prior_sale_accuracy=prior_sale_accuracy, prior_profit_accuracy=prior_profit_accuracy,
             horizon=horizon, horizon_filter=horizon_filter,
-            sector_review=sector_review,
+            sector_review=sector_review, call_filter=call_filter,
             min_profit_probability=min_profit_probability, profit_filter=profit_filter,
             max_stop_sigma=max_stop_sigma,
             report_days=report_days, news_days=news_days,

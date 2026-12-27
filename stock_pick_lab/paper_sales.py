@@ -23,9 +23,15 @@ _ZERO = Decimal(0)
 
 def _book(market, path):
     doc = _read(Path(path))
-    _require(isinstance(doc, dict) and set(doc) == _HEADER and type(doc["format"]) is int
-             and doc["format"] == 1 and doc["kind"] == "paper_sales" and type(doc["synthetic"]) is bool
-             and isinstance(doc["lots"], list) and len(doc["lots"]) <= 10000, "Expected a version 1 paper sales book")
+    _require(isinstance(doc, dict) and type(doc.get("format")) is int and doc["format"] in (1, 2),
+             "Expected a version 1 or 2 paper sales book")
+    linked = doc["format"] == 2
+    header = _HEADER | {"study_id", "decisions"} if linked else _HEADER
+    _require(set(doc) == header and doc["kind"] == "paper_sales" and type(doc["synthetic"]) is bool
+             and isinstance(doc["lots"], list) and len(doc["lots"]) <= 10000, "Invalid paper sales book")
+    if linked:
+        _require(isinstance(doc["decisions"], list) and len(doc["decisions"]) <= 20000,
+                 "Invalid paper decision inventory")
     profile = market.evidence._source.profile
     _require(type(doc["unit_scale"]) in (int, float) and all(doc[k] == profile[k] for k in
              ("source_id", "calendar_id", "exchange", "currency", "unit_scale")), "Book differs from dated evidence")
@@ -107,12 +113,16 @@ def _income(market, ticker, first, last, shares, scale):
     return shares, None if pending else paid, None
 
 
-def _inspect(market, first, last, lot, totals):
+def _inspect(market, first, last, lot, totals, link=None):
     ticker, issuer = lot["ticker"], lot["issuer"]
     buy, sale = lot["entry"], lot["exit"]
     row = {"id": lot["id"], "ticker": ticker, "issuer": issuer, "entry": first.isoformat(),
            "exit": last.isoformat() if last else None, "status": "unavailable", "reason": None,
            "reconciliation": None, "sale_labels": None}
+    if link is not None:
+        row["forecast"], row["reason"] = link
+        if row["reason"]:
+            return row
     # Preserve the closed lot if a ticker was unambiguously reassigned after sale.
     # Later corrections about its own holding period still belong to the audit.
     if last:
@@ -177,15 +187,23 @@ def _summary(rows, kind):
 
 
 @research_arithmetic()
-def review_sales(market: EvidenceMarket, path: Path, *, detail_limit: int = 20) -> dict:
+def review_sales(market: EvidenceMarket, path: Path, *, detail_limit: int = 20, history=None,
+                 allow_unlinked=False) -> dict:
     """Price-only and distribution-inclusive outcomes, conditional on supplied paper lots."""
     _require(isinstance(market, EvidenceMarket), "Use --evidence for paper sales")
     _require(type(detail_limit) is int and 0 <= detail_limit <= 100, "Choose 0 to 100 sale details")
     market = market.reproject()
     _require(market.evidence.cutoff <= datetime.now(UTC), "Cannot review a future cutoff")
     source = _book(market, path)
+    _require(history is None or source["format"] == 2 or allow_unlinked is True,
+             "Use a version 2 sales book to review original forecasts")
+    links, decisions = {}, None
     try:
         lots = _visible(market, source["lots"])
+        if source["format"] == 2:
+            from .forecast_sales import match_decisions
+            links, decisions, visible = match_decisions(market, history, source, lots)
+            source["decisions"] = visible
     except (TypeError, AttributeError, KeyError, OverflowError):
         raise ValueError("Invalid paper lot or receipt") from None
     totals = Counter()
@@ -197,11 +215,12 @@ def review_sales(market: EvidenceMarket, path: Path, *, detail_limit: int = 20) 
     context = market.context()
     visible_id = _digest({**source, "lots": [lot for _, _, lot in lots]})
     with localcontext(prec=600):
-        rows = [_inspect(market, first, last, lot, totals) for first, last, lot in lots]
+        rows = [_inspect(market, first, last, lot, totals, links.get(lot["id"])) for first, last, lot in lots]
         summaries = {name: _summary(rows, name) for name in ("price", "economic")}
     return {
-        "kind": "paper_sales_review", "version": 1, "implementation": pin, "context": context,
-        "review_id": _digest([pin, context["input_id"], visible_id, rows]), "visible_book_id": visible_id,
+        "kind": "paper_sales_review", "version": source["format"], "implementation": pin, "context": context,
+        "review_id": _digest([pin, context["input_id"], visible_id, decisions, rows]), "visible_book_id": visible_id,
+        "decisions": decisions,
         "synthetic": market.synthetic or source["synthetic"], "visible_lots": len(rows),
         "states": dict(Counter(r["status"] for r in rows)), **summaries,
         "reasons": dict(Counter(r["reason"] for r in rows if r["reason"])),
@@ -210,6 +229,8 @@ def review_sales(market: EvidenceMarket, path: Path, *, detail_limit: int = 20) 
         "verified_accuracy": False, "verified_forward": False, "trading_authority": False, "automatic_promotion": False,
         "limitations": [
             "Conditional on the supplied simulated lots. A price rise can still lose money.",
+            ("Forecast links check local consistency only. Paper exits can differ from the five-session policy."
+             if decisions else "No original forecast or decision is required for this book."),
             "Daily ranges cannot prove fills, tariff accuracy or a complete trade history.",
             "Overlapping lots may narrow Wilson intervals. The sums do not model shared cash or drawdown.",
         ],

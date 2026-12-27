@@ -42,6 +42,23 @@ Check `forecast_window_at_load` before interpreting an absent score. An `open` w
 
 Ask “When does this stock next open locally, and can I track it for 15 or 90 sessions?” Read [forecast_calendar](forecasts.md#check-calendar-coverage) for the next opening, review gaps and missing dates at each horizon. Compare `registered` with the available dates when a book is connected. These are planning details at the selected decision. CSV files and cutoffs outside a scheduled decision return null.
 
+### Follow the original rise calls
+
+Ask “Which stocks entered or left the model's shortlist? Did a new filing arrive, or did another stock move ahead?” Use `call_filter` in `pick_stocks` or `--call-filter` in the CLI. Supply the forecast book and study ID. The filter uses the original top three scored WATCH stocks with a rise probability of at least 0.50. The combined direction can disagree.
+
+| Filter | What it returns |
+| --- | --- |
+| `called` | Current calls in their recorded order. |
+| `added` | Current calls absent from the earlier list. |
+| `retained` | Stocks called on both dates. |
+| `removed` | Earlier calls missing from the current list, in their earlier order. |
+
+In the example above, `pick_stocks(call_filter="removed", basis="forecast")` includes `XNAS:SPL_THIN`. Inspect `previous.forecast.call_rank`, `current.forecast` and `call_change`. Compare `recorded_utc` and `reservation_id` with the [simulated purchase receipt](sales.md#trace-a-purchase-to-the-original-forecast).
+
+An explicit abstention or rejection can explain a change. A missing record or changed issuer leaves the comparison unknown. Both dates must contain the same issuer to establish a change. A stock absent from both lists has `call_change` of `neither` when both records exist. Selecting a longer horizon keeps its original forecast ranking.
+
+### Use the evidence alone
+
 You can also use the generated evidence file alone. These two commands need no forecast book.
 
 ```sh
