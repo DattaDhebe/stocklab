@@ -14,8 +14,8 @@ FORECAST = {
 }
 START = date(2023, 1, 1)
 NEXT = date(2024, 1, 1)
-WIN = {"status": "completed", "sale_rise": True, "win": True}
-LOSS = {"status": "completed", "sale_rise": False, "win": False}
+WIN = {"status": "completed", "reason": "time", "sale_rise": True, "win": True}
+LOSS = {"status": "completed", "reason": "time", "sale_rise": False, "win": False}
 SALE = {"coverage": {"complete": True}, "normal": WIN, "doubled": LOSS}
 
 

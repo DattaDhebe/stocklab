@@ -12,6 +12,7 @@ from .data import collect, read_bars
 from .demo import DEMO_MARKETS, write_demo
 from .economics import compare_strategies, paper_plan
 from .evidence import _day, load_evidence
+from .feedback_picks import FEEDBACK_FILTERS, FeedbackIndex
 from .picks import (
     ACCURACIES,
     BASES,
@@ -78,7 +79,7 @@ def parser():
     demo.add_argument("--market", choices=DEMO_MARKETS, default="india")
     demo.add_argument("--format", choices=("csv", "evidence", "forecasts", "funded", "joint", "intraday",
                                           "stops", "stop-controls", "horizons", "horizon-replay", "interrupted",
-                                          "quotes", "sales", "forecast-sales", "minute-panel"),
+                                          "quotes", "sales", "forecast-sales", "sale-chain", "minute-panel"),
                       default="csv")
     minutes = commands.add_parser("audit-intraday", help="Verify a recorded setup against local minute bars")
     minutes.add_argument("--input", type=Path, required=True)
@@ -197,6 +198,8 @@ def parser():
                              help="Require retry openings to follow refusal receipts in all configured replays")
             sub.add_argument("--recover-sales", action="store_true",
                              help="Compare completed sales before a later price gap on a separate historical sample")
+            sub.add_argument("--positive-feedback", action="store_true",
+                             help="Test earlier positive calls against the unmodified score refit")
             sub.add_argument("--peer-momentum", action="store_true",
                              help="Compare frozen forecasts with prior market and peer momentum corrections")
             sub.add_argument("--rsi-momentum", action="store_true",
@@ -216,6 +219,8 @@ def parser():
             sub.add_argument("--book", type=Path, help="Preload a private forecast directory with --study-id")
             sub.add_argument("--study-id", help="Pinned SHA-256 of the forecast plan")
         if name == "pick-stocks":
+            sub.add_argument("--retry-after-receipt", action="store_true",
+                             help="Use receipt-based retries in the positive feedback comparison")
             sub.add_argument("--ticker", help="Inspect one EXCHANGE:SYMBOL, including excluded stocks")
             sub.add_argument("--limit", type=int, default=5)
             sub.add_argument("--basis", choices=BASES, default="combined")
@@ -229,6 +234,8 @@ def parser():
                              help="Filter by the sector classification review at the signal cutoff")
             sub.add_argument("--horizon-filter", choices=HORIZON_FILTERS, default="any",
                              help="Filter judgments for the selected horizon without changing the rank")
+            sub.add_argument("--feedback-filter", choices=FEEDBACK_FILTERS, default="any",
+                             help="Compare prior and current feedback estimates for a selected horizon")
             sub.add_argument("--direction", choices=DIRECTIONS, default="any")
             sub.add_argument("--previous-direction", choices=DIRECTIONS, default="any")
             sub.add_argument("--prior-accuracy", choices=ACCURACIES, default="any",
@@ -318,6 +325,9 @@ def run(args):
         if args.format == "sales":
             from .paper_sales import write_sales_demo
             return write_sales_demo(args.output, args.market)
+        if args.format == "sale-chain":
+            from .sale_chain import write_chain_demo
+            return write_chain_demo(args.output, args.market)
         if args.format == "stops":
             from .stop_demo import write_stop_demo
             return write_stop_demo(args.output, args.market)
@@ -497,24 +507,31 @@ def run(args):
                       args.stop_case, args.split_on)):
                 raise ValueError("Use --funded-horizons with shared account options")
         comparison = None
+        feedback_index = None
         if args.command == "replay-horizons" or args.command == "serve" and args.horizon_replay:
             from .horizon_replay import replay_horizons
+            if args.command == "serve" and args.positive_feedback:
+                feedback_index = FeedbackIndex()
             comparison = replay_horizons(market, history, reservation_set_id=args.reservation_set_id,
                                          funding=funding, peer_momentum=args.peer_momentum,
                                          recover_sales=args.recover_sales, rsi_momentum=args.rsi_momentum,
+                                         positive_feedback=args.positive_feedback, _feedback_index=feedback_index,
                                          retry_after_receipt=args.retry_after_receipt,
                                          detail_limit=args.detail_limit if args.detail_limit is not None else 20)
             if args.command == "replay-horizons":
                 return comparison
+            if feedback_index is not None:
+                feedback_index.bind(comparison)
         if args.command == "serve":
             if args.retry_after_receipt and comparison is None and not args.minute_panel:
                 raise ValueError("Use --retry-after-receipt with --horizon-replay or --minute-panel")
             if comparison is None and (args.detail_limit is not None or args.reservation_set_id is not None
-                                       or args.peer_momentum or args.recover_sales or args.rsi_momentum):
+                                       or args.peer_momentum or args.recover_sales or args.rsi_momentum
+                                       or args.positive_feedback):
                 raise ValueError("Specify --horizon-replay with historical replay settings")
             return serve(market, evaluate(market, args.snapshot) if args.snapshot else None,
                          history=history, quotes=quotes, horizon_replay=comparison, reactions=reactions, sales=sales,
-                         minute_replay=_minutes(args))
+                         minute_replay=_minutes(args), feedback_index=feedback_index)
         result = pick_stocks(market, history=history, ticker=args.ticker, limit=args.limit,
                              basis=args.basis, direction=args.direction, change=args.change, updated=args.updated,
                              previous_direction=args.previous_direction, compare_sessions=args.compare_sessions,
@@ -522,6 +539,7 @@ def run(args):
                              prior_sale=args.prior_sale, prior_sale_accuracy=args.prior_sale_accuracy,
                              prior_profit_accuracy=args.prior_profit_accuracy,
                              horizon=args.horizon, horizon_filter=args.horizon_filter,
+                             feedback_filter=args.feedback_filter, retry_after_receipt=args.retry_after_receipt,
                              sector_review=args.sector_review, call_filter=args.call_filter, rsi_trend=args.rsi_trend,
                              profit_filter=args.profit_filter, min_profit_probability=args.min_profit_probability,
                              max_stop_sigma=args.max_stop_sigma,

@@ -10,7 +10,7 @@ from stock_pick_lab.horizon_walk import WalkForward
 FORECAST = {"profit_probability": .4, "profit_probability_exact": "0.4", "profit_prior": .45,
             "sale_rise_probability": .6, "sale_rise_probability_exact": "0.6", "sale_rise_prior": .5,
             "expected_gross": .04, "gross_prior": 0, "judgment": "below_prior"}
-SALE = {"status": "completed", "day": "2022-01-02", "sale_rise": True, "win": True,
+SALE = {"status": "completed", "reason": "time", "day": "2022-01-02", "sale_rise": True, "win": True,
         "gross_return": .07, "net_return": .06, "net_pnl": 6.0}
 VIEW = {"coverage": {"complete": True}, "normal": SALE, "doubled": SALE}
 

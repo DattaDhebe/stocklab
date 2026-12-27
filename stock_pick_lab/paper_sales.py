@@ -18,15 +18,20 @@ from .validation import _digest, _read
 
 _HEADER = {"format", "kind", "exchange", "source_id", "calendar_id", "currency", "unit_scale", "synthetic", "lots"}
 _FILL = {"id", "filled_at", "received_at", "price", "quantity", "fee"}
+_CHAIN_EXIT = {"execution_id", "reported_price_pnl", "reported_price_return_pct"}
 _ZERO = Decimal(0)
 
 
 def _book(market, path):
     doc = _read(Path(path))
-    _require(isinstance(doc, dict) and type(doc.get("format")) is int and doc["format"] in (1, 2),
-             "Expected a version 1 or 2 paper sales book")
-    linked = doc["format"] == 2
+    _require(isinstance(doc, dict) and type(doc.get("format")) is int and doc["format"] in (1, 2, 3),
+             "Expected a version 1, 2 or 3 paper sales book")
+    linked = doc["format"] == 2 or doc["format"] == 3 and "study_id" in doc
     header = _HEADER | {"study_id", "decisions"} if linked else _HEADER
+    if doc["format"] == 3:
+        header = header | {"positions", "executions"}
+        _require(all(isinstance(doc.get(k), list) and len(doc[k]) <= 20000 for k in ("positions", "executions")),
+                 "Invalid position or execution inventory")
     _require(set(doc) == header and doc["kind"] == "paper_sales" and type(doc["synthetic"]) is bool
              and isinstance(doc["lots"], list) and len(doc["lots"]) <= 10000, "Invalid paper sales book")
     if linked:
@@ -45,8 +50,9 @@ def _amount(text, *, price=False):
     return value
 
 
-def _receipt(row, source, seen, *, sale=False):
-    _require(isinstance(row, dict) and (row.keys() == _FILL or sale and row.keys() == _FILL | {"reported_price_pnl"}),
+def _receipt(row, source, seen, *, sale=False, chain=False):
+    extra = _CHAIN_EXIT if chain else {"reported_price_pnl"} if sale else set()
+    _require(isinstance(row, dict) and _FILL <= row.keys() <= _FILL | extra,
              "Unexpected paper fill fields")
     key = _label(row["id"])
     _require(key not in seen, "Duplicate fill identifier")
@@ -59,12 +65,13 @@ def _receipt(row, source, seen, *, sale=False):
     _require(type(row["quantity"]) is int and 0 < row["quantity"] <= 2**31-1, "Invalid simulated share count")
     _amount(row["price"], price=True)
     _amount(row["fee"])
-    if "reported_price_pnl" in row:
+    # Version 3 keeps invalid claims alongside the other disputed sales.
+    if not chain and "reported_price_pnl" in row:
         _reported(row["reported_price_pnl"])
     return day
 
 
-def _visible(market, entries):
+def _visible(market, entries, *, chain=False):
     evidence = market.evidence
     source = evidence._source
     lots, used = {}, set()
@@ -82,7 +89,7 @@ def _visible(market, entries):
         first = _receipt(buy, source, used)
         last = None
         if sale is not None and _clock(sale["received_at"]) <= evidence.cutoff:
-            last = _receipt(sale, source, used, sale=True)
+            last = _receipt(sale, source, used, sale=True, chain=chain)
             _require(_clock(buy["filled_at"]) < _clock(sale["filled_at"])
                      and _clock(buy["received_at"]) <= _clock(sale["received_at"]), "Paper fill order reversed")
         else:
@@ -113,7 +120,7 @@ def _income(market, ticker, first, last, shares, scale):
     return shares, None if pending else paid, None
 
 
-def _inspect(market, first, last, lot, totals, link=None):
+def _inspect(market, first, last, lot, totals, link=None, chain_issue=None):
     ticker, issuer = lot["ticker"], lot["issuer"]
     buy, sale = lot["entry"], lot["exit"]
     row = {"id": lot["id"], "ticker": ticker, "issuer": issuer, "entry": first.isoformat(),
@@ -123,6 +130,8 @@ def _inspect(market, first, last, lot, totals, link=None):
         row["forecast"], row["reason"] = link
         if row["reason"]:
             return row
+    if chain_issue:
+        return dict(row, reason=chain_issue)
     # Preserve the closed lot if a ticker was unambiguously reassigned after sale.
     # Later corrections about its own holding period still belong to the audit.
     if last:
@@ -136,7 +145,7 @@ def _inspect(market, first, last, lot, totals, link=None):
             return dict(row, status="open", reason="no_visible_exit")
         if not evidence.calendar_allows_fill(day):
             return dict(row, reason="calendar_unavailable")
-        bar = market.series[ticker].get(day)
+        bar = market.series.get(ticker, {}).get(day)
         if bar is None:
             return dict(row, reason="missing_price")
         if not Decimal(str(bar.low)) <= Decimal(fill["price"]) <= Decimal(str(bar.high)):
@@ -195,12 +204,12 @@ def review_sales(market: EvidenceMarket, path: Path, *, detail_limit: int = 20, 
     market = market.reproject()
     _require(market.evidence.cutoff <= datetime.now(UTC), "Cannot review a future cutoff")
     source = _book(market, path)
-    _require(history is None or source["format"] == 2 or allow_unlinked is True,
-             "Use a version 2 sales book to review original forecasts")
+    _require(history is None or "study_id" in source or allow_unlinked is True,
+             "Use a version 2 or linked version 3 sales book to review original forecasts")
     links, decisions = {}, None
     try:
-        lots = _visible(market, source["lots"])
-        if source["format"] == 2:
+        lots = _visible(market, source["lots"], chain=source["format"] == 3)
+        if "study_id" in source:
             from .forecast_sales import match_decisions
             links, decisions, visible = match_decisions(market, history, source, lots)
             source["decisions"] = visible
@@ -213,14 +222,19 @@ def review_sales(market: EvidenceMarket, path: Path, *, detail_limit: int = 20, 
             totals[lot["ticker"], last] += lot["exit"]["quantity"]
     pin = implementation_pin()
     context = market.context()
-    visible_id = _digest({**source, "lots": [lot for _, _, lot in lots]})
+    issues, chain = {}, {}
     with localcontext(prec=600):
-        rows = [_inspect(market, first, last, lot, totals, links.get(lot["id"])) for first, last, lot in lots]
+        if source["format"] == 3:
+            from .sale_chain import reconcile_chain
+            issues, chain["chain"] = reconcile_chain(market, source, lots)
+        visible_id = _digest({**source, "lots": [lot for _, _, lot in lots]})
+        rows = [_inspect(market, first, last, lot, totals, links.get(lot["id"]), issues.get(lot["id"]))
+                for first, last, lot in lots]
         summaries = {name: _summary(rows, name) for name in ("price", "economic")}
     return {
         "kind": "paper_sales_review", "version": source["format"], "implementation": pin, "context": context,
         "review_id": _digest([pin, context["input_id"], visible_id, decisions, rows]), "visible_book_id": visible_id,
-        "decisions": decisions,
+        "decisions": decisions, **chain,
         "synthetic": market.synthetic or source["synthetic"], "visible_lots": len(rows),
         "states": dict(Counter(r["status"] for r in rows)), **summaries,
         "reasons": dict(Counter(r["reason"] for r in rows if r["reason"])),
@@ -237,16 +251,14 @@ def review_sales(market: EvidenceMarket, path: Path, *, detail_limit: int = 20, 
     }
 
 
-@research_arithmetic()
-def write_sales_demo(output: Path, venue: str) -> dict:
-    """Make four fictional receipts that use the same units and bars as the evidence example."""
+def _demo_book(venue, *, disputed=False):
     timezone, opening, closing, currency, scale, lot, _ = _TERMS[venue]
     zone = ZoneInfo(timezone)
     start, end = (datetime.combine(_END, t, zone) for t in (opening, closing))
     lots = []
     bars = [b for b in _generate(venue) if b.date == _END and b.exchange != "INDEX"]
     # Pick three rising examples to isolate the effect of different fees.
-    for i, bar in enumerate(sorted(bars, key=lambda b: b.open >= b.close)[:4]):
+    for i, bar in enumerate(sorted(bars, key=lambda b: b.open >= b.close)[:5 if disputed else 4]):
         price = Decimal(str(bar.open))
         amount = abs(Decimal(str(bar.close)) - price)
         change = amount * lot * Decimal(str(scale))
@@ -254,12 +266,18 @@ def write_sales_demo(output: Path, venue: str) -> dict:
         buy = {"id": f"entry-{i}", "filled_at": start.isoformat(), "received_at": start.isoformat(),
                "quantity": lot, "price": str(price), "fee": str(fee)}
         sale = {"id": f"exit-{i}", "filled_at": end.isoformat(), "received_at": (end + timedelta(minutes=1)).isoformat(),
-                "quantity": lot, "price": str(bar.close), "fee": str(fee * (1, 0, 2, 1)[i])}
+                "quantity": lot, "price": str(bar.close), "fee": str(fee * (1, 0, 2, 1, 1)[i])}
         lots.append({"id": f"sample-{i}", "ticker": bar.key, "issuer": f"demo-{venue}-{bar.symbol}",
-                     "entry": buy, "exit": sale if i < 3 else None})
-    data = {"format": 1, "kind": "paper_sales", "synthetic": True, "exchange": _PROFILES[venue][0],
+                     "entry": buy, "exit": sale if i != 3 else None})
+    return {"format": 1, "kind": "paper_sales", "synthetic": True, "exchange": _PROFILES[venue][0],
             "source_id": f"demo-{venue}-v1", "calendar_id": "fictional-weekdays-v1",
             "currency": currency, "unit_scale": scale, "lots": lots}
+
+
+@research_arithmetic()
+def write_sales_demo(output: Path, venue: str) -> dict:
+    """Make four fictional receipts that use the same units and bars as the evidence example."""
+    data = _demo_book(venue)
     with output.open("x", encoding="utf-8", newline="\n") as stream:
         json.dump(data, stream, indent=2)
         stream.write("\n")

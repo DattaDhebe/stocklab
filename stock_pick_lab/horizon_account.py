@@ -9,6 +9,7 @@ from hashlib import sha256
 from .evidence import _require
 from .horizon_account_metrics import concentration, sales_summary
 from .horizon_allocation import allocate
+from .horizon_metrics import _check_exit
 from .horizon_position import HorizonPosition
 from .sale_labels import _same, sale_labels
 from .snapshot import _encode
@@ -29,6 +30,7 @@ class _Lot:
                 "exposure": self.position.value, "risk": self.plan["planned_stop_loss"]}
 
     def sale(self, result):
+        _check_exit(result, funded=True)
         p = self.position
         with localcontext(prec=200):
             profit = p.proceeds - p.cost
@@ -44,7 +46,8 @@ class _Lot:
                      "Inconsistent proceeds or sale labels")
             return {
                 **{k: self.row[k] for k in ("ticker", "issuer", "rank")},
-                **{k: result[k] for k in ("entry", "entry_day", "exit", "day", "quantity", "sale_rise", "reason")},
+                **{k: result[k] for k in ("entry", "entry_day", "exit", "day", "quantity", "exit_quantity",
+                                         "sale_rise", "reason")},
                 "signal_date": self.signal.isoformat(), "net_pnl": profit, "net_return": profit / p.cost,
                 "gross_pnl": profit + charges, "charges": charges,
             }
@@ -53,11 +56,11 @@ class _Lot:
 class Account:
     """Simultaneous reservations use only the cash available at the signal close."""
 
-    def __init__(self, initial, terms, allocation, adverse, notices, method, detail):
+    def __init__(self, initial, terms, allocation, adverse, notices, method, detail, *, track=False):
         self.initial = self.cash = self.equity = self.peak = initial
         self.terms, self.allocation = terms, allocation
         self.adverse, self.notices = adverse, notices
-        self.confirmation = {"confirmed": "score", "refit": "refit", "rsi": "rsi"}.get(method)
+        self.confirmation = {"confirmed": "score", "refit": "refit", "rsi": "rsi", "feedback": "feedback"}.get(method)
         self.selection = "original" if self.confirmation else method
         self.lots, self.sales = [], []
         self.halt = self.last = None
@@ -66,6 +69,7 @@ class Account:
         self.days = self.considered = self.reserved = self.unfilled = 0
         self.reasons = Counter()
         self.events = deque(maxlen=detail)
+        self.trail = {} if track else None
         self._digest = sha256()
 
     def _event(self, day, row, reason, **data):
@@ -73,6 +77,11 @@ class Account:
                  "rank": row["rank"], "reason": reason, **data}
         self._digest.update(_encode(event) + b"\n")
         self.events.append(event)
+        if self.trail is not None:
+            # Keep one disposition for each original offer, independent of the
+            # display limit. This information is never read by the allocator.
+            key = data.get("signal_date", event["date"]), row["ticker"], row["issuer"]
+            self.trail[key] = data.get("status", reason), reason, row["rank"]
 
     def _flag(self, row, day):
         return day in self.notices.get((row["ticker"], row["issuer"]), ())

@@ -203,7 +203,7 @@ class PaperDecisions(_Fields):
 
 class PaperSales(_Report):
     kind: Literal["paper_sales_review"]
-    version: Literal[1, 2]
+    version: Literal[1, 2, 3]
     decisions: PaperDecisions | None
     synthetic: bool
     review_id: str

@@ -1,6 +1,6 @@
-# Stock Pick Lab
+# StockLab
 
-**Market analysis and stock picking for AI agents.** Compare the latest signals with earlier forecasts, trace a change to company reports or price action, and stress-test a hypothetical position before drawing conclusions.
+**Market analysis and stock picking for AI agents.** Compare current and previous forecasts, investigate filings and news, and test entry, stop-loss, target and exit scenarios. Follow each pick from its original rank to its simulated sale and see what earlier outcomes would have changed.
 
 [Connect an agent](docs/agents.md) · [Compare stock picks](docs/picks.md) · [Import prices](docs/data.md) · [Dated evidence](docs/evidence.md) · [Screening rules](docs/method.md) · [Compare strategies](docs/economics.md) · [MIT license](LICENSE)
 
@@ -27,6 +27,8 @@ Try asking the agent to look for **contradictory signals** before summarizing a 
 | Why did a pick change? | Compare [two decision dates](docs/picks.md), including rejected stocks, conflicting evidence and missing forecasts. |
 | Did a move happen before the news reached us? | [Review filings and headlines](docs/reactions.md) by publication and availability. Check the benchmark, unusual volume and overlapping stories. |
 | Did a higher sale price cover costs? | [Review simulated sales](docs/sales.md) after fees. Compare the result with settled income and reconcile previous receipts. |
+| Can I trust a reported sale? | [Match positions, executions and signed returns](docs/sale_chain.md). Keep disputed and missing receipts visible. |
+| Did earlier positive calls help? | [Compare the next forecast with and without feedback](docs/feedback_review.md). Trace the same purchases through [shared accounts](docs/funded_matches.md) and stress the costs. |
 | Do related stocks improve a forecast? | [Test market and peer momentum](docs/horizons.md#test-market-and-peer-momentum) using previous closes. Compare later errors and changes in portfolio results against the original selections. |
 | Does the outlook change with the holding period? | Compare recorded [15- and 90-session forecasts](docs/horizons.md) for the same ranked stocks. Check what changed since the last forecast. |
 | Would the targets have held up? | [Replay the original ranked stocks](docs/horizons.md#replay-the-original-ranked-stocks) through gaps, blocked sales and price corrections. Compare net wins and benchmark returns under normal and doubled costs. |
@@ -49,18 +51,18 @@ Try asking the agent to look for **contradictory signals** before summarizing a 
 
 ## Try a fictional market
 
-Use Python 3.11 or newer in a virtual environment.
+Use Python 3.11 or newer in a virtual environment. The short command `stocklab` and the original `stock-pick-lab` command run the same toolkit. Existing MCP settings and Python imports continue to work.
 
 ```sh
-git clone https://github.com/DattaDhebe/stock-pick-lab.git
-cd stock-pick-lab
+git clone https://github.com/DattaDhebe/stocklab.git
+cd stocklab
 python -m pip install ".[mcp]"
-stock-pick-lab demo --market us --output demo.csv
-stock-pick-lab overview --data demo.csv --as-of 2025-12-31 --benchmark INDEX:DEMO_US
-stock-pick-lab screen --data demo.csv --as-of 2025-12-31 --benchmark INDEX:DEMO_US --limit 3
-stock-pick-lab pick-stocks --data demo.csv --as-of 2025-12-31 --benchmark INDEX:DEMO_US --basis technical --direction rise --compare-sessions 5 --limit 2
-stock-pick-lab analyze --ticker XNAS:ALPHA --data demo.csv --as-of 2025-12-31 --benchmark INDEX:DEMO_US
-stock-pick-lab backtest --data demo.csv --as-of 2025-12-31 --benchmark INDEX:DEMO_US --limit 3 --horizon 5 --cost-bps 20
+stocklab demo --market us --output demo.csv
+stocklab overview --data demo.csv --as-of 2025-12-31 --benchmark INDEX:DEMO_US
+stocklab screen --data demo.csv --as-of 2025-12-31 --benchmark INDEX:DEMO_US --limit 3
+stocklab pick-stocks --data demo.csv --as-of 2025-12-31 --benchmark INDEX:DEMO_US --basis technical --direction rise --compare-sessions 5 --limit 2
+stocklab analyze --ticker XNAS:ALPHA --data demo.csv --as-of 2025-12-31 --benchmark INDEX:DEMO_US
+stocklab backtest --data demo.csv --as-of 2025-12-31 --benchmark INDEX:DEMO_US --limit 3 --horizon 5 --cost-bps 20
 ```
 
 For the CLI alone, install with `python -m pip install .`. Windows installations include time zone data. Analysis commands return JSON. The demo generates eight fictional stocks, one benchmark and 450 weekdays. The example screen above has four eligible and four excluded listings. The replay has 50 complete five-session windows. These numbers help you verify the installation. All prices in the demo are synthetic.

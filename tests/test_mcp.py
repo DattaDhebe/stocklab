@@ -45,7 +45,7 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
                             "basis": "combined", "change": "any", "updated": "any", "previous_direction": "any",
                             "prior_accuracy": "any", "prior_result": "any",
                             "prior_sale": "any", "prior_sale_accuracy": "any", "prior_profit_accuracy": "any",
-                            "horizon": "any", "horizon_filter": "any",
+                            "horizon": "any", "horizon_filter": "any", "feedback_filter": "any",
                             "sector_review": "any", "call_filter": "any", "rsi_trend": "any",
                             "profit_filter": "any", "min_profit_probability": None, "max_stop_sigma": 4.0,
                             "news_days": 7, "report_days": 90, "compare_sessions": 5, "gross_move_pct": .4,
@@ -66,6 +66,8 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
             ("pick_stocks", {"profit_filter": "kept"}),
             ("pick_stocks", {"call_filter": "called"}),
             ("pick_stocks", {"rsi_trend": "buy"}),
+            ("pick_stocks", {"feedback_filter": "trade"}),
+            ("pick_stocks", {"feedback_filter": "reviewed", "horizon": "swing"}),
             ("pick_stocks", {"prior_sale": "rise_no_win"}),
             ("pick_stocks", {"horizon": "swing"}),
             ("pick_stocks", {"sector_review": "approved"}),
@@ -290,6 +292,48 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(expected["details_omitted"], 3)
             self.assertEqual(expected["economic"]["breakeven"], 1)
 
+    async def test_chain_reports_reconcile_positions_at_startup(self):
+        async def cli(*args):
+            return json.loads(await asyncio.to_thread(subprocess.check_output, [*CLI, *args], timeout=60))
+
+        folder = Path(self.snapshot[1]).parent
+        book, prices = folder / "chain.json", folder / "prices.json"
+        for kind, path in (("sale-chain", book), ("evidence", prices)):
+            await cli("demo", "--market", "us", "--format", kind, "--output", str(path))
+        args = ["--evidence", str(prices), "--as-of", "2025-12-31", "--paper-sales", str(book)]
+        expected = await cli("review-sales", *args)
+        params = StdioServerParameters(command=CLI[0], args=[*CLI[1:], "serve", *args])
+        async with stdio_client(params) as streams, ClientSession(*streams) as client:
+            await client.initialize()
+            book.write_text("{}")
+            response = await client.call_tool("review_sales", {})
+            self.assertEqual(response.structuredContent, expected)
+            self.assertEqual(expected["chain"]["matched_sales"], 3)
+            self.assertEqual(expected["chain"]["disputed_sales"], 1)
+
+    async def test_feedback_picker_uses_original_projections_even_without_report_details(self):
+        async def cli(*args):
+            return json.loads(await asyncio.to_thread(subprocess.check_output, [*CLI, *args], timeout=60))
+
+        folder = Path(self.snapshot[1]).parent / "calls"
+        demo = await cli("demo", "--format", "horizon-replay", "--market", "uk", "--output", str(folder))
+        args = ["--evidence", demo["evidence"], "--as-of", demo["last_signal"], "--selector", "full",
+                "--book", demo["book"], "--study-id", demo["study_id"]]
+        expected = await cli("pick-stocks", *args, "--horizon", "swing", "--feedback-filter", "reviewed")
+        params = StdioServerParameters(command=CLI[0], args=[*CLI[1:], "serve", *args, "--horizon-replay",
+                                                           "--positive-feedback", "--detail-limit", "0"])
+        async with stdio_client(params) as streams, ClientSession(*streams) as client:
+            await client.initialize()
+            Path(demo["evidence"]).write_text("{}")
+            (Path(demo["book"]) / "plan.study.json").write_text("{}")
+            response = await client.call_tool("pick_stocks", {"horizon": "swing", "feedback_filter": "reviewed"})
+            self.assertFalse(response.isError)
+            self.assertEqual(response.structuredContent, expected)
+            self.assertGreater(expected["matched"], 0)
+            report = (await client.call_tool("replay_horizons", {})).structuredContent
+            self.assertEqual(report["evidence_id"], expected["feedback_replay_id"])
+            self.assertEqual(report["swing"]["positive_feedback"]["last_projections"], [])
+
     async def test_linked_sales_keep_the_startup_forecasts_and_receipts(self):
         async def cli(*args):
             return json.loads(await asyncio.to_thread(subprocess.check_output, [*CLI, *args], timeout=60))
@@ -324,7 +368,7 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 "--book", demo["book"], "--study-id", demo["study_id"], "--detail-limit", "1"]
         reports = await cli("review-reactions", *args[:6], "--reaction-limit", "1")
         args.extend(["--funded-horizons", "--peer-momentum", "--recover-sales", "--rsi-momentum",
-                     "--retry-after-receipt"])
+                     "--retry-after-receipt", "--positive-feedback"])
         expected = await cli("replay-horizons", *args)
         params = StdioServerParameters(command=CLI[0], args=[*CLI[1:], "serve", *args, "--horizon-replay",
                                                            "--reactions", "--reaction-limit", "1"])
@@ -339,6 +383,9 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("available", reactions.outputSchema["required"])
             self.assertIn("peer_momentum", expected["swing"])
             self.assertIn("rsi_momentum", expected["swing"])
+            self.assertIn("positive_feedback", expected["swing"])
+            self.assertIn("feedback_review", expected)
+            self.assertIn("funded_matches", expected["funded"]["scenarios"][0])
             self.assertTrue(expected["retry_after_receipt"])
             self.assertIn("rsi_vs_refit", expected["funded"]["scenarios"][0])
             self.assertIn("recovery", expected["positional"])

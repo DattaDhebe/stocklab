@@ -11,15 +11,15 @@ from . import __version__
 _MODULES = (
     "__init__", "archive", "arithmetic", "calendar_receipts", "charges", "coverage", "data", "demo", "direction",
     "economics", "evidence", "forecast_calendar", "forecast_sales", "forecasts", "funding", "history",
-    "horizon_account", "horizon_account_metrics",
+    "feedback_picks", "feedback_review", "funded_matches", "horizon_account", "horizon_account_metrics",
     "horizon_allocation", "horizon_comparison", "horizon_coverage", "horizon_funding", "horizon_position",
     "horizon_interruptions", "horizon_learning", "horizon_metrics", "horizon_model",
     "horizon_recovery", "horizon_recovery_metrics", "horizon_replay", "horizon_sale",
     "horizon_walk", "horizons", "intraday", "minute_account", "minute_panel", "minute_replay",
     "notices", "paper_sales", "peer_context", "peer_learning", "peer_metrics", "profit_metrics", "profit_reference",
-    "provenance", "ranking", "reaction_prices", "reactions", "replay",
+    "positive_feedback", "positive_metrics", "provenance", "ranking", "reaction_prices", "reactions", "replay",
     "research", "rsi_metrics", "rsi_momentum", "sale_labels", "sectors", "shortlist", "snapshot",
-    "stop_attribution", "stop_metrics", "stop_model", "stop_reference",
+    "sale_chain", "stop_attribution", "stop_metrics", "stop_model", "stop_reference",
     "stop_study", "study", "validation",
 )
 _SCHEME = "stock-pick-lab-source-lf-v1"

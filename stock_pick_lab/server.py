@@ -9,7 +9,7 @@ from .research import Market
 
 def serve(market: Market, forward: dict | None = None, *, history: ForecastHistory | None = None,
           quotes: dict | None = None, horizon_replay: dict | None = None, reactions: dict | None = None,
-          sales: dict | None = None, minute_replay: dict | None = None) -> None:
+          sales: dict | None = None, minute_replay: dict | None = None, feedback_index=None) -> None:
     try:
         from mcp.server.fastmcp import FastMCP
         from mcp.types import ToolAnnotations
@@ -72,7 +72,7 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
         if sales.get("context") != market.context():
             raise ValueError("Paper sales do not belong to the configured market")
         saved_sales = schema.PaperSales.model_validate(sales)
-        if saved_sales.version == 2:
+        if saved_sales.version == 2 or saved_sales.decisions is not None:
             from .forecast_sales import call_inventory
             inventory = call_inventory(market, history)
             if saved_sales.decisions is None or saved_sales.decisions.model_dump(include=set(inventory)) != inventory:
@@ -83,6 +83,7 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
             """Reconcile the configured simulated lots. Separate price rises from after-fee and income results.
 
             When decisions are supplied, report missing calls and disputed lots separately.
+            For version 3 inspect chain for unmatched positions, executions and return conflicts.
             Compare the original forecast with the sale after fees. These selected
             sales cannot establish forecast accuracy or authorize a trade.
             """
@@ -127,6 +128,11 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
             """
             return saved_reactions
 
+    if feedback_index is not None:
+        if horizon_replay is None:
+            raise ValueError("Feedback requires the configured horizon replay")
+        feedback_index.verify(market, history, horizon_replay)
+
     if horizon_replay is not None:
         if (history is None or horizon_replay.get("study_id") != history.study_id
                 or horizon_replay.get("context") != market.context()):
@@ -143,6 +149,7 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
             Inspect walk_forward for prior error corrections, training dates and matched sales.
             If peer_momentum is present, compare adjusted subsets with their original forecasts.
             If rsi_momentum is present, compare matched profit and direction errors with the score correction.
+            Read feedback_review for earlier positive calls, unknown tests and matched account outcomes.
             Check retry_after_receipt before comparing different retry clocks.
             For recovery, keep full paths separate from sales before a gap. Report unresolved
             holdings and separate the effect of adding sales from changing the forecast.
@@ -169,6 +176,7 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
                     prior_sale: picks.PriorSale = "any", prior_sale_accuracy: picks.PriorAccuracy = "any",
                     prior_profit_accuracy: picks.PriorAccuracy = "any",
                     horizon: picks.Horizon = "any", horizon_filter: picks.HorizonFilter = "any",
+                    feedback_filter: picks.FeedbackFilter = "any",
                     sector_review: picks.SectorReview = "any", call_filter: picks.CallFilter = "any",
                     rsi_trend: picks.RsiTrend = "any",
                     profit_filter: picks.ProfitFilter = "any", min_profit_probability: StrictFloat | None = None,
@@ -193,16 +201,22 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
         Check forecast_calendar for the next open, review gaps and original schedule limits.
         A missed deadline requires a new signal and snapshot. Never move an older forecast to a later opening.
         Use horizon_filter disagree for different pass decisions. Neither longer forecast has an outcome grade.
+        With positive feedback enabled, use feedback_filter reviewed for both dated projections.
+        Added or removed compares confirmation against the prior-error refit on the same day.
+        These historical estimates never change a vote, rank or target.
         Filter sector_review using current, pending, expired, conflict or unreviewed.
         Long setups include illustrative targets, stop-loss and alternative price and cost scenarios.
         Use gross_move_pct to test one assumed percentage move at fixed and resized quantities.
         """
+        if feedback_filter != "any" and feedback_index is None:
+            raise ValueError("Start the server with --horizon-replay --positive-feedback")
         result = picks.pick_stocks(
             market, history=history, ticker=ticker, limit=limit, basis=basis, direction=direction, change=change,
             updated=updated, previous_direction=previous_direction, compare_sessions=compare_sessions,
             prior_accuracy=prior_accuracy, prior_result=prior_result,
             prior_sale=prior_sale, prior_sale_accuracy=prior_sale_accuracy, prior_profit_accuracy=prior_profit_accuracy,
             horizon=horizon, horizon_filter=horizon_filter,
+            feedback_filter=feedback_filter, _feedback_index=feedback_index,
             sector_review=sector_review, call_filter=call_filter, rsi_trend=rsi_trend,
             min_profit_probability=min_profit_probability, profit_filter=profit_filter,
             max_stop_sigma=max_stop_sigma,

@@ -4,7 +4,7 @@ The local MCP server gives an agent ten read-only research tools by default. An 
 
 ## 1. Prepare a synthetic snapshot
 
-From a trusted clone of [Stock Pick Lab](https://github.com/DattaDhebe/stock-pick-lab), activate a Python 3.11+ virtual environment and run the following commands.
+From a trusted clone of [StockLab](https://github.com/DattaDhebe/stocklab), activate a Python 3.11+ virtual environment and run the following commands. The CLI accepts both `stocklab` and `stock-pick-lab`. Keep the existing server and skill names when upgrading.
 
 ```sh
 python -m pip install ".[mcp]"
@@ -154,6 +154,10 @@ For a book with [longer forecasts](horizons.md), try the following request.
 > same issuer. Show me the profit hurdle, expected gross move, current
 > filings and any missing observations. Which forecasts remain ungraded?
 
+For [position and execution checks](sale_chain.md) use a version 3 paper-sales file.
+Ask which closed lots have conflicting prices, quantities or signed returns.
+Report unmatched receipts separately.
+
 For a [simulated sale review](sales.md), supply dated evidence, an as-of
 date and `--paper-sales lots.json` at startup. Call `review_sales()` with
 no arguments. Use `--sales-limit 0` for totals or request up to 100 lots
@@ -220,7 +224,14 @@ ask the following with the same tool enabled.
 
 Add `--peer-momentum` to compare [market and peer adjustments](horizons.md#test-market-and-peer-momentum).
 Add `--recover-sales` for [exits before a price interruption](recovery.md).
+Add `--positive-feedback` to enable [earlier positive call comparisons](feedback_review.md)
+in both the replay and stock picker. This includes sale recovery.
 These options work together and alongside `--reactions` and `--paper-sales`.
+
+> Use pick_stocks with horizon swing and feedback_filter reviewed. Which stocks
+> have new reports and a change in estimated profit? Show both forecasts,
+> dates, stops and targets. Which estimates fell back to the old model?
+> Check feedback_review and funded_matches before discussing performance.
 
 > Did a gap later in the window exclude any earlier losses? Separate
 > resolved exits, known refusals and positions still open. Compare the

@@ -10,6 +10,7 @@ from .arithmetic import research_arithmetic
 from .evidence import _require
 from .horizon_comparison import Comparison
 from .horizon_learning import PriorSales, revise, score_feature
+from .horizon_metrics import _check_exit
 
 _ZERO = (Decimal(0),) * 3
 _COSTS = ("normal", "doubled")
@@ -102,6 +103,11 @@ class WalkForward:
                 if result["status"] == "completed":
                     _require(decision.day < date.fromisoformat(result["day"]) < gap,
                              "Sale must precede the interruption")
+        if complete or pre_gap is not None:
+            for cost in _COSTS:
+                result = (original if complete else pre_gap)[cost]
+                if result["status"] == "completed":
+                    _check_exit(result)
         if self._end is None:
             _require(not self._waiting or self._waiting[-1][0] < terminal, "Reversed terminal dates")
             self._end = terminal

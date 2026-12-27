@@ -15,7 +15,8 @@ def estimate_pair(p=.7, q=.8):
 
 
 def sale(cash=15., change=.1, rose=True):
-    return {"status": "completed", "net_pnl": cash, "net_return": change, "win": cash > 0, "sale_rise": rose}
+    return {"status": "completed", "reason": "time", "net_pnl": cash, "net_return": change,
+            "win": cash > 0, "sale_rise": rose}
 
 
 class HorizonMetricTests(unittest.TestCase):

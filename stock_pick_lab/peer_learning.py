@@ -10,6 +10,7 @@ from math import isfinite
 from .arithmetic import research_arithmetic
 from .evidence import _require
 from .horizon_learning import revise
+from .horizon_metrics import _check_exit
 
 _MIN_SALES, _MIN_DATES, _PENALTY = 300, 120, 25
 _ZERO = Decimal(0)
@@ -173,6 +174,7 @@ class PeerWalk:
             _require(isinstance(sale, dict) and sale.get("status") in
                      ("completed", "unfilled", "unresolved", "skipped"), "Expected the original ordinary sale")
             if sale["status"] == "completed":
+                _check_exit(sale)
                 labels = sale.get("sale_rise"), sale.get("win")
                 _require(all(type(y) is bool for y in labels), "Expected binary price and net outcomes")
                 errors = tuple(int(y) - Fraction(p) for y, p in zip(labels, raw, strict=True))

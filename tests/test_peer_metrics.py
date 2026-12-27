@@ -23,7 +23,7 @@ def adjusted(year=2025):
 
 
 def sale(gross=.02, net=.01, cash=10):
-    return {"status": "completed", "sale_rise": gross > 0, "win": net > 0, "gross_return": gross,
+    return {"status": "completed", "reason": "time", "sale_rise": gross > 0, "win": net > 0, "gross_return": gross,
             "net_return": net, "net_pnl": cash}
 
 

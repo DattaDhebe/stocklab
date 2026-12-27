@@ -21,7 +21,10 @@ jobs:
       - name: Check the installed command outside the source tree
         working-directory: ${{ runner.temp }}
         run: |
-          stock-pick-lab demo --market us --output demo.csv
+          stocklab demo --market us --output demo.csv
+          stocklab screen --data demo.csv --as-of 2025-12-31 --benchmark INDEX:DEMO_US > short.json
+          stock-pick-lab screen --data demo.csv --as-of 2025-12-31 --benchmark INDEX:DEMO_US > long.json
+          cmp short.json long.json
           stock-pick-lab overview --data demo.csv --as-of 2025-12-31 --exchange XNAS --benchmark INDEX:DEMO_US
           stock-pick-lab demo --market uk --format evidence --output demo.evidence.json
           stock-pick-lab demo --market uk --format minute-panel --output sample.intraday.json
@@ -29,6 +32,9 @@ jobs:
           stock-pick-lab replay-intraday --input sample.intraday.json --minute-record saved.intraday.json > checked.json
           python -c 'import json; r = json.load(open("checked.json")); a = r["accounts"][0]; assert r == json.load(open("initial.json")) and r["synthetic"] and a["completed"] == 2 and a["counts"]["buy_rejected"] == 1 and not r["verified_accuracy"]'
           stock-pick-lab demo --market uk --format sales --output demo.sales.json
+          stock-pick-lab demo --market uk --format sale-chain --output demo.chain.json
+          stock-pick-lab review-sales --evidence demo.evidence.json --paper-sales demo.chain.json --as-of 2025-12-31 > chain.json
+          python -c 'import json; c = json.load(open("chain.json"))["chain"]; assert c["matched_sales"] == 3 and c["disputed_sales"] == 1'
           stock-pick-lab review-sales --evidence demo.evidence.json --paper-sales demo.sales.json --as-of 2025-12-31 --sales-limit 0 > sales.json
           python -c 'import json; r = json.load(open("sales.json")); p = r["price"]; assert p["completed"] == 3 and p["wins"] == p["losses"] == p["breakeven"] == r["states"]["open"] == 1 and not r["details"] and not r["verified_accuracy"]'
           stock-pick-lab data-health --evidence demo.evidence.json --as-of 2025-12-31
@@ -94,7 +100,11 @@ jobs:
           python -c 'import json; h = json.load(open("horizons.json"))["horizons"]; assert h["positional"]["accuracy"] is None and h["swing"]["graded_sales"] == 0'
           stock-pick-lab demo --format horizon-replay --market us --output historical > historical.json
           historical_id=$(python -c 'import json; print(json.load(open("historical.json"))["study_id"])')
-          stock-pick-lab replay-horizons --evidence historical/demo.evidence.json --selector full --as-of 2025-12-31 --book historical/demo.forecast-book --study-id "$historical_id" --detail-limit 0 --funded-horizons --peer-momentum --rsi-momentum > replayed.json
+          signal=$(python -c 'import json; print(json.load(open("historical.json"))["last_signal"])')
+          stock-pick-lab pick-stocks --evidence historical/demo.evidence.json --selector full --as-of "$signal" --book historical/demo.forecast-book --study-id "$historical_id" --horizon swing --feedback-filter reviewed > reviewed.json
+          python -c 'import json; r = json.load(open("reviewed.json")); assert r["matches"] and all(p["feedback"]["current"]["signal_date"] == r["signal_date"] for p in r["matches"])'
+          stock-pick-lab replay-horizons --evidence historical/demo.evidence.json --selector full --as-of 2025-12-31 --book historical/demo.forecast-book --study-id "$historical_id" --detail-limit 0 --funded-horizons --peer-momentum --rsi-momentum --positive-feedback > replayed.json
+          python -c 'import json; r = json.load(open("replayed.json")); assert r["feedback_review"]["unknown"] == 10 and all("funded_matches" in c for c in r["funded"]["scenarios"])'
           python -c 'import json; r = json.load(open("replayed.json")); assert r["swing"]["rsi_momentum"]["comparison"]["normal"]["adjusted"] == 0 and all("rsi_vs_refit" in case for case in r["funded"]["scenarios"])'
           python -c 'import json; r = json.load(open("replayed.json")); s = r["swing"]; assert s["peer_momentum"]["comparison"]["missing_market"] == s["mature"] and all(c["peers_vs_original"]["net_change"] == 0 for c in r["funded"]["scenarios"])'
           python -c 'import json; pairs = json.load(open("replayed.json"))["funded"]["scenarios"]; assert len(pairs) == 4 and all(p["complete"] and p["difference"]["net_change"] == 0 for p in pairs)'

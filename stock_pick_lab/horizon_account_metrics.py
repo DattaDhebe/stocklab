@@ -9,6 +9,7 @@ from typing import NamedTuple
 
 from .data import _identity
 from .evidence import _day, _label, _require
+from .horizon_metrics import _check_exit
 from .replay import _wilson
 
 _DATES = ("signal_date", "entry_day", "day")
@@ -57,6 +58,7 @@ def _read(sales, venues, issuers):
     for row in sales:
         _require(isinstance(row, dict) and row.get("status", "completed") == "completed"
                  and all(type(row.get(name)) is str for name in _DATES), "Expected a dated completed sale")
+        _check_exit(row, funded=True)
         signal, entry, exit_day = (_day(row[field]) for field in _DATES)
         _require(signal < entry <= exit_day, "Invalid signal, entry or exit date")
         ticker, issuer = row.get("ticker"), row.get("issuer")
@@ -72,7 +74,6 @@ def _read(sales, venues, issuers):
                  "Duplicate or conflicting original offer")
         _require(type(row.get("quantity")) is int and row["quantity"] > 0
                  and ("rank" not in row or type(row["rank"]) is int and row["rank"] > 0)
-                 and type(row.get("reason")) is str and row["reason"].strip()
                  and type(row.get("sale_rise")) is bool
                  and all(type(row.get(k)) in (float, int) and 0 < row[k] <= float_info.max for k in ("entry", "exit")),
                  "Invalid completed sale details")

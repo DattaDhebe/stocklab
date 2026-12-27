@@ -11,6 +11,12 @@ from .arithmetic import research_arithmetic
 from .coverage import _DECISION_GAPS, decision_gap
 from .economics import _terms
 from .evidence import EvidenceMarket, _clock, _require
+from .feedback_picks import (
+    FEEDBACK_FILTERS,
+    FeedbackFilter,
+    FeedbackIndex,
+    prepare_feedback,
+)
 from .forecast_calendar import forecast_calendar
 from .history import ForecastHistory
 from .levels import _levels
@@ -249,6 +255,8 @@ def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticke
                 prior_sale: PriorSale = "any", prior_sale_accuracy: PriorAccuracy = "any",
                 prior_profit_accuracy: PriorAccuracy = "any",
                 horizon: Horizon = "any", horizon_filter: HorizonFilter = "any",
+                feedback_filter: FeedbackFilter = "any", _feedback_index: FeedbackIndex | None = None,
+                retry_after_receipt: bool = False,
                 sector_review: SectorReview = "any", call_filter: CallFilter = "any",
                 rsi_trend: RsiTrend = "any",
                 profit_filter: ProfitFilter = "any", min_profit_probability: float | None = None,
@@ -272,7 +280,10 @@ def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticke
     _require(call_filter in CALL_FILTERS, "Unknown call filter")
     _require(rsi_trend in RSI_TRENDS, "Unknown RSI trend")
     _require(call_filter == "any" or history is not None, "Call filters require a forecast book and study ID")
-    if horizon_filter != "any" or horizon != "any":
+    _require(feedback_filter in FEEDBACK_FILTERS, "Unknown positive feedback filter")
+    _require(type(retry_after_receipt) is bool and (not retry_after_receipt or feedback_filter != "any"),
+             "Use --retry-after-receipt with a feedback filter")
+    if horizon_filter != "any" or horizon != "any" or feedback_filter != "any":
         _require(horizon != "any" and history is not None and history.horizon_models_id,
                  "Select swing or positional and use a book prepared with horizon models")
     _require(max_stop_sigma is None or type(max_stop_sigma) in (float, int)
@@ -319,6 +330,10 @@ def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticke
     previous_cutoff = market.at(prior).cutoff if isinstance(market, EvidenceMarket) and prior is not None else None
     current, gap = _view(market, latest, *args)
     _require(key is None or key in current, "Unknown stock for this snapshot. Use EXCHANGE:SYMBOL.")
+    feedback = None
+    if feedback_filter != "any":
+        feedback = _feedback_index or prepare_feedback(market, history, retry_after_receipt)
+        feedback.verify(market, history)
     matches, groups = [], Counter()
     for symbol, (row, now) in current.items():
         groups[now["direction"]] += 1
@@ -343,6 +358,10 @@ def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticke
             continue
         if not _horizon_match(now, horizon, horizon_filter):
             continue
+        if feedback:
+            pair = feedback.compare(horizon, feedback_filter, symbol, now, before)
+            if pair is None:
+                continue
         if sector_review != "any" and sector_review != now["sector_review"]:
             continue
         distance = now["stop_distance"]
@@ -377,6 +396,7 @@ def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticke
             "ticker": symbol, "issuer": row.get("issuer"), "current": now, "previous": before,
             "last_mature": last, "call_change": call_change,
             "horizon_changes": _horizon_changes(now, before),
+            **({"feedback": pair} if feedback else {}),
             "change": movement, "changed_signals": changed, "forecast_change_pp": delta,
             "stop_distance_change_sigma": (distance["sigma"] - prior_distance["sigma"]
                                            if distance and prior_distance else None),
@@ -415,6 +435,7 @@ def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticke
                     "prior_sale": prior_sale, "prior_sale_accuracy": prior_sale_accuracy,
                     "prior_profit_accuracy": prior_profit_accuracy,
                     "horizon": horizon, "horizon_filter": horizon_filter,
+                    **({"feedback_filter": feedback_filter} if feedback else {}),
                     "sector_review": sector_review, "call_filter": call_filter, "rsi_trend": rsi_trend,
                     "previous_direction": previous_direction, "min_rise_probability": min_rise_probability,
                     "profit_filter": profit_filter, "min_profit_probability": min_profit_probability,
@@ -425,6 +446,8 @@ def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticke
         "signal_date": market.sessions[latest].isoformat(), "study_id": history.study_id if history else None,
         "model_id": history.model_id if history else None,
         "horizon_models_id": history.horizon_models_id if history else None,
+        **({"feedback_replay_id": feedback.evidence_id,
+            "feedback_retry_after_receipt": feedback.retry_after_receipt} if feedback else {}),
         "forecast_implementation": implementation_pin() if history else None,
         "forecast_window_at_load": dict(history.current_signal) if history and history.current_signal else None,
         "forecast_calendar": calendar,
@@ -441,6 +464,8 @@ def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticke
             "Targets illustrate risk multiples. The five-session economic simulation has no profit target.",
             "Compare original signals and known-at dates. A changed signal cannot establish improved accuracy.",
             "Check added and lost signals. An expired or missing input can change the balance.",
+            *(["Feedback estimates are historical diagnostics. They cannot replace issued forecasts or add votes."]
+              if feedback else []),
             *(["Longer sale forecasts are ungraded and independent of the direction vote and five-session outcomes."]
               if history and history.horizon_models_id else []),
         ],

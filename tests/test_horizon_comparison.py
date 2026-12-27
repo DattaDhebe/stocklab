@@ -18,7 +18,7 @@ def forecasts(original=False, score=False):
 
 
 def sale(gross, net, cash):
-    return {"status": "completed", "gross_return": gross, "net_return": net, "net_pnl": cash,
+    return {"status": "completed", "reason": "time", "gross_return": gross, "net_return": net, "net_pnl": cash,
             "sale_rise": gross > 0, "win": cash > 0}
 
 

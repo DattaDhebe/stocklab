@@ -7,8 +7,9 @@ from itertools import product
 from pathlib import Path
 
 from .arithmetic import research_arithmetic
-from .economics import _bar_at, _decimal
+from .economics import _bar_at, _decimal, _mature_sessions
 from .evidence import _require
+from .funded_matches import check_offer, match_accounts
 from .horizon_account import Account
 from .horizon_account_metrics import compare_sales
 from .notices import _schedule
@@ -22,10 +23,11 @@ _BASELINE = ("original", "confirmed")
 _MOMENTUM = ("market", "peers")
 _REFIT = ("confirmed", "refit")
 _RSI = ("refit", "rsi")
+_FEEDBACK = ("refit", "feedback")
 _JUDGMENTS = {"kept", "abstained", "profit_above_sale_rise", "at_prior", "below_prior", "below_half"}
 
 
-def _rsi_checks(before, after):
+def _account_checks(before, after, *, require_sales=False):
     """Describe one completed pair without ranking scenarios or selecting a policy."""
     gains = losses = Fraction(0)
     for sale in after.sales:
@@ -33,17 +35,18 @@ def _rsi_checks(before, after):
         gains += max(net, 0)
         losses += max(-net, 0)
     return {
-        "positive_net": after.cash > after.initial,
-        "higher_net": after.cash > before.cash,
+        "positive_net": after.cash > after.initial if after.sales or not require_sales else None,
+        "higher_net": after.cash > before.cash if after.sales or not require_sales else None,
         "positive_expectancy": gains > losses if after.sales else None,
         "profit_factor_above_1_5": 2 * gains > 3 * losses if losses else None,
         "no_higher_drawdown": after.drawdown <= before.drawdown,
     }
 
 
-def _check_judgments(rows, peer_momentum, recover_sales, rsi_momentum):
+def _check_judgments(rows, peer_momentum, recover_sales, rsi_momentum, positive_feedback, period):
     """Validate the shared shortlist before any account can filter a rank away."""
     previous = 0
+    seen = set()
     for row in rows:
         rank = row.get("rank")
         _require(type(rank) is int and previous < rank <= 3, "Expected ordered original ranks")
@@ -55,6 +58,12 @@ def _check_judgments(rows, peer_momentum, recover_sales, rsi_momentum):
                      "Expected explicit original, score and refit judgments")
         if rsi_momentum:
             _require(type(row.get("rsi")) is str and row["rsi"] in _JUDGMENTS, "Expected an explicit RSI judgment")
+        if positive_feedback:
+            _require(type(row.get("feedback")) is str and row["feedback"] in _JUDGMENTS,
+                     "Expected an explicit feedback judgment")
+            _require(row["ticker"] not in seen, "Duplicate funded offer")
+            seen.add(row["ticker"])
+            check_offer(row, period)
         previous = rank
 
 
@@ -96,10 +105,14 @@ class _Pair:
         self.due = days[self.end] if self.end < len(days) else None
         self.benchmark = replace(terms, benchmark_gross=capital) if terms.charges else terms
         self.index_open = self.index_close = self.common = self.through = None
-        self.common_by_pair = {pair: None for pair in (_REFIT, _RSI) if pair[1] in methods}
+        self.common_by_pair = {pair: None for pair in (_REFIT, _RSI, _FEEDBACK) if pair[1] in methods}
         self.index_gap = False
+        match = ("feedback" in methods and allocation == "rank" and stop == "standard"
+                 and review in ("first_close", "none"))
+        self.samples = [] if match else None
         self.books = {
-            name: Account(capital, terms, allocation, stop == "adverse", notices, name, detail)
+            name: Account(capital, terms, allocation, stop == "adverse", notices, name, detail,
+                          track=match and name in _FEEDBACK)
             for name in methods
         }
 
@@ -131,13 +144,23 @@ class _Pair:
             self.common_by_pair[pair] = self._common_close(day, pair, previous)
         if i not in self.indexes:
             return
+        gap = None
+        if i not in batch:
+            gap = "open_reservation" if str(day) in opened else "missing_reservation"
+        elif batch[i] is None or len(period) != self.length:
+            gap = "outside_calendar"
+        rows = batch.get(i) or ()
+        if self.samples is not None:
+            self.samples.append((day, rows, gap))
+        if "feedback" in self.books:
+            # The book sees frozen votes only. Even the allocator for a
+            # different control must never receive a later isolated outcome.
+            rows = [{k: v for k, v in row.items() if k not in ("feedback_models", "isolated")} for row in rows]
         for book in self.books.values():
-            if i not in batch:
-                book.stop(day, "open_reservation" if str(day) in opened else "missing_reservation")
-            elif batch[i] is None or len(period) != self.length:
-                book.stop(day, "outside_calendar")
+            if gap:
+                book.stop(day, gap)
             else:
-                book.reserve(view, batch[i], period, cache)
+                book.reserve(view, rows, period, cache)
 
     def _difference(self, accounts, before, after):
         if not (accounts[before]["complete"] and accounts[after]["complete"]):
@@ -167,10 +190,12 @@ class _Pair:
                 before, after = self.books[old], self.books[new]
                 change.update(return_change_pp=float(100 * (after.cash - before.cash) / before.initial),
                               max_drawdown_change_pp=float(100 * (after.drawdown - before.drawdown)))
-                if new == "rsi":
-                    change["checks"] = _rsi_checks(before, after)
+                if new in ("rsi", "feedback"):
+                    change["checks"] = _account_checks(before, after, require_sales=new == "feedback")
             extra[new + "_last_common_close"] = common
             extra[f"{new}_vs_{old}"] = change
+        if self.samples is not None:
+            extra["funded_matches"] = match_accounts(self.samples, self.settings["costs"], self.books, accounts)
         return {**self.settings, "due": str(self.due) if self.due else None,
                 "complete": complete, "last_common_close": self.common,
                 "cash_return_pct": 0 if complete else None, "benchmark_return_pct": benchmark,
@@ -189,16 +214,19 @@ def _notices(view, path):
 @research_arithmetic()
 def compare_accounts(market, schedule, offers, lengths, terms, capital, options, detail_limit, opened,
                      *, original_span=None, replay_id=None, peer_momentum=False, recover_sales=False,
-                     rsi_momentum=False):
-    """Replay original and confirmed batches with optional peer, refit and RSI accounts."""
+                     rsi_momentum=False, positive_feedback=False):
+    """Replay original and confirmed batches with optional alternative accounts."""
     _require(isinstance(options, FundingOptions) and schedule, "Expected a planned funded comparison")
     _require(type(peer_momentum) is bool, "Expected an explicit peer momentum flag")
     _require(type(recover_sales) is bool, "Expected an explicit sale recovery flag")
     _require(type(rsi_momentum) is bool, "Expected an explicit RSI momentum flag")
-    recover_sales = recover_sales or rsi_momentum
+    _require(type(positive_feedback) is bool, "Expected an explicit positive feedback flag")
+    recover_sales = recover_sales or rsi_momentum or positive_feedback
     methods = _BASELINE + (_MOMENTUM if peer_momentum else ()) + (("refit",) if recover_sales else ())
     if rsi_momentum:
         methods += ("rsi",)
+    if positive_feedback:
+        methods += ("feedback",)
     days = tuple(market.evidence._source.calendar)
     if original_span is not None:
         days = days[:schedule[0] + original_span]
@@ -214,6 +242,7 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
         for cost, model in terms.items() for variant in variants
     ]
     last = min(len(market.sessions), len(days), max(pair.end for pair in pairs) + 1)
+    mature = len(_mature_sessions(market))
     for i in range(schedule[0], last):
         # Project once for all portfolios and discard after this session.
         view = market.at(i).market(market.min_turnover, selector=market.selector)
@@ -221,7 +250,8 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
         if peer_momentum or recover_sales:
             for name in lengths:
                 if offers[name].get(i) is not None:
-                    _check_judgments(offers[name][i], peer_momentum, recover_sales, rsi_momentum)
+                    _check_judgments(offers[name][i], peer_momentum, recover_sales, rsi_momentum,
+                                     positive_feedback, periods[name] if i + lengths[name] < mature else None)
         cache = {}
         for pair in pairs:
             if pair.first <= i <= pair.end:
@@ -269,5 +299,11 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
         report["limitations"].append(
             "RSI is an alternative veto on the same original ranks. Its comparison is RSI minus refit "
             "and requires both accounts to finish. Inspect rsi_last_common_close for partial paths."
+        )
+    if positive_feedback:
+        report["positive_feedback"] = True
+        report["limitations"].append(
+            "Feedback only vetoes original offers. Feedback minus refit requires two complete accounts. "
+            "The matched sales describe historical selection and can overlap. They are not independent evidence."
         )
     return report

@@ -83,7 +83,7 @@ class _Vintage:
 
 class _Period:
     def __init__(self, length, detail_limit, peer_momentum=False, recover_sales=False, rsi_momentum=False,
-                 retry_after_receipt=False):
+                 retry_after_receipt=False, feedback_year=None):
         self.length = length
         self.retry_after_receipt = retry_after_receipt
         self.retry_timing = {}
@@ -98,7 +98,8 @@ class _Period:
         self.identifiers = []
         self.outside_calendar = 0
         self.walk = WalkForward()
-        self.recovery = Recovery(detail_limit, rsi_momentum=rsi_momentum) if recover_sales else None
+        self.recovery = (Recovery(detail_limit, rsi_momentum=rsi_momentum, positive_feedback=feedback_year is not None,
+                                  first_signal_year=feedback_year) if recover_sales else None)
         self.preview = []
         self.peer_walk = PeerWalk() if peer_momentum else None
         self.peer_comparison = PeerComparison() if peer_momentum else None
@@ -157,6 +158,8 @@ class _Period:
             result["recovery"] = self.recovery.report()
             if self.recovery.rsi:
                 result["rsi_momentum"] = self.recovery.rsi.report()
+            if self.recovery.feedback:
+                result["positive_feedback"] = self.recovery.feedback.report()
         if self.peer_walk:
             result["peer_momentum"] = {
                 **self.peer_walk.report(), "comparison": self.peer_comparison.report(),
@@ -225,6 +228,8 @@ def _observe(market, i, name, audit, ranked, terms, history, batches, context, i
             judgments["refit"] = refit.models["score"]["judgment"] if refit.models else "abstained"
             if audit.recovery.rsi:
                 judgments["rsi"] = audit.recovery.rsi.judgment(rank)
+            if audit.recovery.feedback and batches is not None:
+                judgments.update(audit.recovery.feedback.funding(rank))
         if audit.peer_walk:
             decision, report = audit.project_context(row, rank, dict(prediction.horizons[name]), context)
             peer_decisions[rank] = decision, report
@@ -271,6 +276,13 @@ def _observe(market, i, name, audit, ranked, terms, history, batches, context, i
                                                retry_after_receipt=audit.retry_after_receipt)
             if audit.retry_after_receipt:
                 _record_retries(audit.retry_timing["recovery"], expanded)
+            if audit.recovery.feedback and batches is not None:
+                # Only the later matching audit reads isolated outcomes.
+                # Keep the vote frozen even when no purchase was possible.
+                offer = batches[i][rank - 1]
+                _require((offer["rank"], offer["ticker"], offer["issuer"]) == (rank, row["ticker"], row["issuer"]),
+                         "Changed funded offer during positive feedback review")
+                offer["isolated"] = {cost: expanded[cost] for cost in _COSTS}
         if audit.peer_walk:
             decision, entry["peer_momentum"] = peer_decisions[rank]
             audit.peer_walk.record(decision, period[-1], entry["original"])
@@ -282,7 +294,7 @@ def _observe(market, i, name, audit, ranked, terms, history, batches, context, i
 def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_limit: int = 20,
                     reservation_set_id: str | None = None, funding: FundingOptions | None = None,
                     peer_momentum: bool = False, recover_sales: bool = False, rsi_momentum: bool = False,
-                    retry_after_receipt: bool = False) -> dict:
+                    retry_after_receipt: bool = False, positive_feedback: bool = False, _feedback_index=None) -> dict:
     """Check original ranked names on two historical evidence vintages. No change to forward grades."""
     _require(isinstance(market, EvidenceMarket) and isinstance(history, ForecastHistory)
              and history.horizon_models_id, "Supply a dated book with frozen horizon forecasts")
@@ -291,7 +303,8 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
     _require(type(recover_sales) is bool, "Expected an explicit sale recovery flag")
     _require(type(rsi_momentum) is bool, "Expected an explicit RSI momentum flag")
     _require(type(retry_after_receipt) is bool, "Expected an explicit target retry timing flag")
-    recover_sales = recover_sales or rsi_momentum
+    _require(type(positive_feedback) is bool, "Expected an explicit positive feedback flag")
+    recover_sales = recover_sales or rsi_momentum or positive_feedback
     market = market.reproject()
     history.check_horizon_calendar(market)
     dates = market.sessions
@@ -300,7 +313,9 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
     _require(reservation_set_id is None or reservation_set_id == inventory, "Changed reservation set")
     capital = history.study_capital
     terms = {name: _terms(market, None, capital, j) for j, name in enumerate(_COSTS, 1)}
-    periods = {name: _Period(length, detail_limit, peer_momentum, recover_sales, rsi_momentum, retry_after_receipt)
+    feedback_year = tuple(market.evidence._source.calendar)[history.planned_indexes[0]].year if positive_feedback else None
+    periods = {name: _Period(length, detail_limit, peer_momentum, recover_sales, rsi_momentum, retry_after_receipt,
+                             feedback_year)
                for name, length in _PERIODS.items()}
     batches = {name: {} for name in periods} if funding is not None else {}
     gaps, missing, empty = [], [], []
@@ -324,6 +339,8 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
             panel = peer_context(market, i, {row["ticker"]: row["issuer"] for _, row, _, _ in ranked})
         for name, audit in periods.items():
             _observe(market, i, name, audit, ranked, terms, history, batches.get(name), panel, indicators)
+            if positive_feedback and _feedback_index is not None:
+                _feedback_index.record(name, day, audit.recovery.feedback.projections())
     for model in terms.values():
         model.check(market, None, capital)
     context = market.context()
@@ -343,6 +360,9 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
                               {name: r["rsi_momentum"]["projection_digest"] for name, r in reports.items()}])
     if retry_after_receipt:
         identifier = _digest([identifier, "target-retry-after-receipt-v1"])
+    if positive_feedback:
+        identifier = _digest([identifier, "positive_feedback",
+                              {name: r["positive_feedback"]["projection_digest"] for name, r in reports.items()}])
     report = {
         "kind": "historical_horizon_replay", "context": context, "implementation": pin,
         "study_id": history.study_id, "horizon_models_id": history.horizon_models_id,
@@ -382,10 +402,18 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
         report["limitations"].append(
             "RSI corrections share the recovered score fit's releases. Main and follow-up periods may be "
             "incomplete. Reusing the same historical offers cannot establish forward improvement.")
+    if positive_feedback:
+        report["limitations"].append(
+            "Positive-call feedback uses earlier completed isolated sales at normal costs and the original "
+            "positive gate. Funded results never train this correction. Reused dates cannot validate performance.")
     if funding is not None:
         report["funded"] = compare_accounts(market, history.planned_indexes, batches, _PERIODS, terms, capital,
                                              funding, detail_limit, set(history.open_dates),
                                              original_span=history.horizon_calendar_sessions,
                                              replay_id=identifier, peer_momentum=peer_momentum,
-                                             recover_sales=recover_sales, rsi_momentum=rsi_momentum)
+                                             recover_sales=recover_sales, rsi_momentum=rsi_momentum,
+                                             positive_feedback=positive_feedback)
+    if positive_feedback:
+        from .feedback_review import decision_review
+        report["feedback_review"] = decision_review(report)
     return report

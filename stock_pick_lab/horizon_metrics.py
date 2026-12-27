@@ -14,6 +14,20 @@ _HALF = Decimal("0.5")
 _OUTCOMES = ("net_pnl", "net_return", "gross_return", "sale_rise", "win")
 
 
+def _check_exit(sale, *, funded=False):
+    """Require a simulator exit, including the last execution attempt when supplied."""
+    reason = sale.get("reason")
+    _require(type(reason) is str and (reason in ("target", "stop", "target_retry", "time")
+                                      or funded and reason == "issuer_notice_exit"),
+             "Invalid exit reason for completed sale")
+    if "attempts" in sale:
+        attempts = sale["attempts"]
+        _require(isinstance(attempts, list) and attempts and isinstance(attempts[-1], dict)
+                 and attempts[-1].get("reason") == reason and attempts[-1].get("blocked_by", True) is None
+                 and attempts[-1].get("date") == sale.get("day"),
+                 "Completed sale requires a matching unblocked exit")
+
+
 def _number(value):
     _require(type(value) in (float, int) and -float_info.max <= value <= float_info.max,
              "Expected a finite number")
@@ -167,6 +181,7 @@ def summarize(observations) -> dict:
                 sale_rise.add(forecast, "sale_rise", None)
             continue
 
+        _check_exit(sale)
         pnl, change = _number(sale.get("net_pnl")), _number(sale.get("net_return"))
         win, rose = sale.get("win"), sale.get("sale_rise")
         _require(type(rose) is bool and win is (pnl > 0) and (change > 0) == win

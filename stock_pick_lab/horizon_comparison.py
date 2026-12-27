@@ -6,7 +6,7 @@ from math import isfinite
 
 from .arithmetic import research_arithmetic
 from .evidence import _require
-from .horizon_metrics import _number, _ratio
+from .horizon_metrics import _check_exit, _number, _ratio
 
 _MODELS = ("prior", "original", "offset", "score")
 _HALF = Decimal(".5")
@@ -26,6 +26,7 @@ def _prediction(row):
 
 def _outcome(sale):
     _require(isinstance(sale, dict) and sale.get("status") == "completed", "Expected a completed sale")
+    _check_exit(sale)
     gross, change, pnl = (_number(sale.get(k)) for k in ("gross_return", "net_return", "net_pnl"))
     _require(min(gross, change) >= -1 and sale.get("sale_rise") is (gross > 0)
              and sale.get("win") is (pnl > 0) and (change > 0) == (pnl > 0) and (change < 0) == (pnl < 0),
