@@ -260,6 +260,7 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
         demo = await cli("demo", "--format", "horizon-replay", "--market", "india", "--output", str(folder))
         args = ["--evidence", demo["evidence"], "--as-of", demo["as_of"], "--selector", "full",
                 "--book", demo["book"], "--study-id", demo["study_id"], "--detail-limit", "1"]
+        args.append("--funded-horizons")
         expected = await cli("replay-horizons", *args)
         params = StdioServerParameters(command=CLI[0], args=[*CLI[1:], "serve", *args, "--horizon-replay"])
         async with stdio_client(params) as streams, ClientSession(*streams) as client:
@@ -267,6 +268,8 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
             tools = (await client.list_tools()).tools
             self.assertEqual(len(tools), 11)
             tool = next(t for t in tools if t.name == "replay_horizons")
+            self.assertIn("funded", tool.outputSchema["required"])
+            self.assertEqual(len(expected["funded"]["scenarios"]), 4)
             self.assertTrue(tool.annotations.readOnlyHint)
             self.assertFalse(tool.annotations.openWorldHint)
             self.assertEqual(tool.inputSchema["properties"], {})

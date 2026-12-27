@@ -119,10 +119,22 @@ class ForecastHistory:
     planned_dates: int
     open_dates: tuple[str, ...]
     horizon_calendar_sessions: int
+    planned_indexes: tuple[int, ...]
+    horizon_calendar_id: str | None
 
     def _check(self, market, index):
         _require(_stamp(market) == self._market, "Forecast history belongs to a different market or cutoff")
         _require(type(index) is int and 0 <= index < len(market.sessions), "Invalid forecast session index")
+
+    def check_horizon_calendar(self, market):
+        """The current input ID alone cannot bind a prospective schedule."""
+        from .study import _calendar_rows
+
+        self._check(market, len(market.sessions) - 1)
+        base = market.at(self.planned_indexes[0] - 1).market(market.min_turnover, selector=market.selector)
+        rows = _calendar_rows(base, self.horizon_calendar_sessions)
+        _require(len(rows) == self.horizon_calendar_sessions and _digest(rows) == self.horizon_calendar_id,
+                 "Forecast history belongs to a different horizon calendar")
 
     def previous_index(self, market: EvidenceMarket, index: int) -> int | None:
         """Return the preceding planned signal even if no forecast was recorded."""
@@ -359,7 +371,8 @@ def load_forecast_history(market: EvidenceMarket, book: Path, study_id: str) -> 
                                stamp, schedule, MappingProxyType(records), current,
                                MappingProxyType(plan["profit_reference"]) if "profit_reference" in plan else None,
                                plan.get("joint_policy"), plan.get("horizon_policy", {}).get("models_id"),
-                               plan["windows"], opened, plan.get("horizon_calendar", {}).get("sessions", 0))
+                               plan["windows"], opened, plan.get("horizon_calendar", {}).get("sessions", 0),
+                               tuple(dates.values()), plan.get("horizon_calendar", {}).get("sha256"))
     except ReplayVersionError:
         raise
     except (*forecasts._BAD_INPUT, ValueError, OSError):

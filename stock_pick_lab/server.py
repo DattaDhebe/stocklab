@@ -71,15 +71,18 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
         if (history is None or horizon_replay.get("study_id") != history.study_id
                 or horizon_replay.get("context") != market.context()):
             raise ValueError("Horizon replay does not belong to the configured market and book")
-        saved_replay = schema.HorizonReplay.model_validate(horizon_replay)
+        replay_schema = schema.FundedHorizonReplay if "funded" in horizon_replay else schema.HorizonReplay
+        saved_replay = replay_schema.model_validate(horizon_replay)
 
         @server.tool(annotations=readonly)
-        def replay_horizons() -> schema.HorizonReplay:
+        def replay_horizons() -> replay_schema:
             """Inspect historical 15- and 90-session simulations, never verified forward grades.
 
             Compare original terminal evidence with later corrections. Report pending observations,
             full-path exclusions, profitable fills and benchmark matches under both cost assumptions.
             Inspect walk_forward for prior error corrections, training dates and matched sales.
+            When funded is present, check both cash accounts and their last common close before
+            reporting the effect of vetoing a purchase.
             """
             return saved_replay
 

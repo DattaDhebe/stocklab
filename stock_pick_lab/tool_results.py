@@ -166,3 +166,31 @@ class HorizonReplay(_Report):
     trading_authority: Literal[False]
     automatic_promotion: Literal[False]
     grading_enabled: Literal[False]
+
+
+class FundedPair(_Fields):
+    horizon: Literal["swing", "positional"]
+    costs: Literal["normal", "doubled"]
+    allocation: Literal["rank", "skip", "optimize"]
+    stop: Literal["standard", "adverse"]
+    review: Literal["none", "first_close", "second_close"]
+    cohort: Literal["all", "earlier", "later"]
+    complete: bool
+    original: dict
+    confirmed: dict
+    difference: dict | None
+    last_common_close: dict | None
+
+
+class FundedStudy(_Fields):
+    comparison_id: str
+    initial_cash: float
+    currency: str
+    scenarios: list[FundedPair]
+    verified_accuracy: Literal[False]
+    trading_authority: Literal[False]
+    automatic_promotion: Literal[False]
+
+
+class FundedHorizonReplay(HorizonReplay):
+    funded: FundedStudy

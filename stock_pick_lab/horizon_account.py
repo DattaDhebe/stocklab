@@ -1,0 +1,201 @@
+"""Chronological shared cash and closing valuations for a single historical scenario."""
+
+from collections import Counter, deque
+from dataclasses import dataclass
+from datetime import date
+from decimal import Decimal, localcontext
+from hashlib import sha256
+
+from .evidence import _require
+from .horizon_account_metrics import sales_summary
+from .horizon_allocation import allocate
+from .horizon_position import HorizonPosition
+from .snapshot import _encode
+
+_ZERO = Decimal(0)
+
+
+@dataclass
+class _Lot:
+    row: dict
+    plan: dict
+    signal: date
+    position: HorizonPosition
+    entered: bool = False
+
+    def exposure(self):
+        return {"ticker": self.row["ticker"], "issuer": self.row["issuer"], "sector": self.row.get("sector"),
+                "exposure": self.position.value, "risk": self.plan["planned_stop_loss"]}
+
+    def sale(self, result):
+        p = self.position
+        with localcontext(prec=200):
+            profit = p.proceeds - p.cost
+            charges = p.cost - p.buy_gross + p.sale_charges
+            _require((profit > 0) == result["win"] and p.cost > 0, "Inconsistent proceeds")
+            return {
+                **{k: self.row[k] for k in ("ticker", "issuer", "rank")},
+                **{k: result[k] for k in ("entry", "entry_day", "exit", "day", "quantity", "sale_rise", "reason")},
+                "signal_date": self.signal.isoformat(), "net_pnl": profit, "net_return": profit / p.cost,
+                "gross_pnl": profit + charges, "charges": charges,
+            }
+
+
+class Account:
+    """Simultaneous reservations use only the cash available at the signal close."""
+
+    def __init__(self, initial, terms, allocation, adverse, notices, confirmed, detail):
+        self.initial = self.cash = self.equity = self.peak = initial
+        self.terms, self.allocation = terms, allocation
+        self.adverse, self.notices, self.confirmed = adverse, notices, confirmed
+        self.lots, self.sales = [], []
+        self.halt = self.last = None
+        self.suspended = False
+        self.drawdown = self.exposure = self.turnover = _ZERO
+        self.days = self.considered = self.reserved = self.unfilled = 0
+        self.reasons = Counter()
+        self.events = deque(maxlen=detail)
+        self._digest = sha256()
+
+    def _event(self, day, row, reason, **data):
+        event = {"date": day.isoformat(), "ticker": row["ticker"], "issuer": row["issuer"],
+                 "rank": row["rank"], "reason": reason, **data}
+        self._digest.update(_encode(event) + b"\n")
+        self.events.append(event)
+
+    def _flag(self, row, day):
+        return day in self.notices.get((row["ticker"], row["issuer"]), ())
+
+    def stop(self, day, reason, ticker=None):
+        if self.halt is None:
+            self.halt = {"date": day.isoformat(), "reason": reason, "ticker": ticker}
+
+    def close(self, view):
+        """Settle the whole session together. An uncertain mark ends the known prefix."""
+        if self.halt:
+            return
+        day = view.as_of
+        results = []
+        for lot in self.lots:
+            notice = lot.entered and self._flag(lot.row, view.sessions[-2])
+            result = lot.position.advance(view, notice_exit=notice)
+            if result["status"] == "unresolved":
+                self.stop(day, result["reason"], lot.row["ticker"])
+                attempts = result["attempts"]
+                if attempts and attempts[-1]["date"] == str(day):
+                    self.halt["attempt"] = attempts[-1]
+                return
+            results.append((lot, result))
+
+        held = []
+        exposure = _ZERO
+        with localcontext(prec=200):
+            for lot, result in results:
+                status, reason = result["status"], result["reason"]
+                position = lot.position
+                if status == "unfilled":
+                    _require(not lot.entered, "Cannot cancel an existing holding")
+                    self.unfilled += 1
+                    self.reasons[reason] += 1
+                    self._event(day, lot.row, reason, signal_date=lot.signal.isoformat(), status=status)
+                    continue
+                if not lot.entered:
+                    _require(0 < position.cost <= lot.plan["reserved"], "Debit exceeds cash reservation")
+                    self.cash -= position.cost
+                    self.turnover += position.buy_gross
+                    lot.entered = True
+                    self._event(day, lot.row, "entry", signal_date=lot.signal.isoformat(),
+                                quantity=result["quantity"], debit=float(position.cost))
+                if status == "completed":
+                    sale = lot.sale(result)
+                    self.sales.append(sale)
+                    self.cash += position.proceeds
+                    self.turnover += position.sale_gross
+                    self._event(day, lot.row, reason, status=status, signal_date=lot.signal.isoformat(),
+                                net_pnl=float(sale["net_pnl"]), charges=float(sale["charges"]))
+                else:
+                    _require(status == "holding" and position.value > 0, "Missing closing valuation")
+                    held.append(lot)
+                    exposure += position.value
+            self.lots = held
+            self.equity = self.cash + exposure
+            _require(self.cash >= 0 and self.equity > 0, "Invalid closing equity")
+
+        self.peak = max(self.peak, self.equity)
+        self.drawdown = max(self.drawdown, (self.peak - self.equity) / self.peak)
+        self.suspended |= self.drawdown >= Decimal(".10")
+        if self.last is not None:
+            self.exposure += exposure / self.equity
+            self.days += 1
+        self.last = day
+        self._digest.update(_encode([day.isoformat(), str(self.cash), str(self.equity)]) + b"\n")
+
+    def reserve(self, view, offers, period, returns_cache):
+        if self.halt is not None:
+            return
+        day = view.as_of
+        passed = []
+        for row in offers:
+            self.considered += 1
+            if self._flag(row, day):
+                reason = "issuer_notice"
+            elif row["original"] != "kept":
+                reason = "original_rejection"
+            elif self.confirmed and row["score"] != "kept":
+                reason = "confirmation_veto"
+            elif self.suspended:
+                reason = "drawdown_limit"
+            else:
+                passed.append(row)
+                continue
+            self.reasons[reason] += 1
+            self._event(day, row, reason, status="skipped")
+        if not passed:
+            return
+
+        held = [lot.exposure() for lot in self.lots]
+        plans = allocate(view, passed, held, self.terms, self.cash, self.equity, self.peak, self.initial,
+                         allocation=self.allocation, returns_cache=returns_cache)
+        commitment = _ZERO
+        for row, plan in zip(passed, plans, strict=True):
+            _require(row["ticker"] == plan["ticker"], "Reservation order changed")
+            if not plan["quantity"]:
+                self.reasons[plan["reason"]] += 1
+                self._event(day, row, plan["reason"], status="skipped")
+                continue
+            commitment += plan["reserved"]
+            _require(commitment <= self.cash, "Overcommitted cash")
+            position = HorizonPosition(row, day, period, self.terms, plan, row["levels"], adverse=self.adverse)
+            self.lots.append(_Lot(row, plan, day, position))
+            self.reserved += 1
+            self._event(day, row, "reservation", quantity=plan["quantity"], reserved=float(plan["reserved"]),
+                        expected_gross=row["expected_gross"], allocation_rank=plan.get("allocation_rank"))
+
+    def report(self, due, benchmark_pct):
+        complete = due is not None and self.halt is None and self.last == due and not self.lots
+        pending = sum(not lot.entered for lot in self.lots)
+        _require(self.reserved == len(self.sales) + self.unfilled + len(self.lots)
+                 and self.considered == len(self.sales) + len(self.lots) + sum(self.reasons.values()),
+                 "Unreconciled offers")
+        pct = None
+        if complete:
+            with localcontext(prec=200):
+                _require(sum((r["net_pnl"] for r in self.sales), self.initial) == self.cash,
+                         "Sales do not reconcile with ending cash")
+            pct = float(100 * (self.cash - self.initial) / self.initial)
+        return {
+            "complete": complete, "halt": self.halt,
+            "last_valued": self.last.isoformat() if self.last else None,
+            "last_equity": float(self.equity) if self.last else None,
+            "considered": self.considered, "reserved": self.reserved, "reasons": dict(self.reasons),
+            "unfilled": self.unfilled, "open_positions": len(self.lots) - pending if not self.halt else 0,
+            "pending_orders": pending if not self.halt else 0, "unresolved": len(self.lots) if self.halt else 0,
+            "drawdown_suspension": self.suspended, "sales": sales_summary(self.sales),
+            "ending_cash": float(self.cash) if complete else None,
+            "return_pct": pct, "excess_vs_benchmark_pp": (pct - benchmark_pct
+                                                          if complete and benchmark_pct is not None else None),
+            "max_drawdown_pct": float(100 * self.drawdown) if complete else None,
+            "mean_exposure_pct": float(100 * self.exposure / self.days) if complete else None,
+            "turnover_pct": float(100 * self.turnover / self.initial) if complete else None,
+            "ledger_id": self._digest.hexdigest(), "last_events": list(self.events),
+        }

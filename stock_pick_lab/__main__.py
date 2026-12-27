@@ -144,6 +144,15 @@ def parser():
             sub.add_argument("--horizon-replay", action="store_true",
                              help="Enable a read-only historical comparison on a configured horizon book")
         if name in {"replay-horizons", "serve"}:
+            sub.add_argument("--funded-horizons", action="store_true",
+                             help="Compare separate shared-cash accounts for original and confirmed forecasts")
+            sub.add_argument("--notices", type=Path, help="Optional dated issuer notices for funded accounts")
+            sub.add_argument("--allocation", choices=("rank", "skip", "optimize"))
+            sub.add_argument("--stop-case", choices=("standard", "adverse"))
+            sub.add_argument("--review-delay", choices=("first_close", "second_close"))
+            sub.add_argument("--split-on", type=_session_date, help="Start a second signal cohort with fresh cash")
+            sub.add_argument("--scenario-grid", action="store_true",
+                             help="Compare all supported allocations, stops and supplied issuer review schedules")
             sub.add_argument("--reservation-set-id", help="Check the exact reservation set from review-forecasts")
             sub.add_argument("--detail-limit", type=int, help="Last 0 to 100 mature rows per horizon (default 20)")
         if name in {"serve", "pick-stocks"}:
@@ -363,6 +372,18 @@ def run(args):
                             args.study_id, args.witness_key)
     if args.command in {"serve", "pick-stocks", "replay-horizons"}:
         from .history import load_forecast_history
+        funding = None
+        if args.command != "pick-stocks":
+            if args.funded_horizons:
+                if args.command == "serve" and not args.horizon_replay:
+                    raise ValueError("Add --horizon-replay to enable funded scenarios")
+                from .horizon_funding import FundingOptions
+                funding = FundingOptions(allocation=args.allocation or "rank", stop=args.stop_case or "standard",
+                                         review=args.review_delay or "first_close", notices=args.notices,
+                                         split_on=args.split_on, grid=args.scenario_grid)
+            elif any((args.scenario_grid, args.notices, args.allocation, args.review_delay,
+                      args.stop_case, args.split_on)):
+                raise ValueError("Use --funded-horizons with shared account options")
         if (args.book is None) != (args.study_id is None):
             raise ValueError("Supply --book and --study-id together")
         history = load_forecast_history(market, args.book, args.study_id) if args.book else None
@@ -370,6 +391,7 @@ def run(args):
         if args.command == "replay-horizons" or args.command == "serve" and args.horizon_replay:
             from .horizon_replay import replay_horizons
             comparison = replay_horizons(market, history, reservation_set_id=args.reservation_set_id,
+                                         funding=funding,
                                          detail_limit=args.detail_limit if args.detail_limit is not None else 20)
             if args.command == "replay-horizons":
                 return comparison

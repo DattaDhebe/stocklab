@@ -10,6 +10,7 @@ from .evidence import EvidenceMarket, _require
 from .forecasts import _reservation_set_id
 from .history import ForecastHistory
 from .horizon_coverage import coverage, window_views
+from .horizon_funding import FundingOptions, compare_accounts
 from .horizon_metrics import summarize
 from .horizon_sale import replay_sale
 from .horizon_walk import WalkForward
@@ -116,16 +117,27 @@ def _benchmark_terms(model, capital):
     return replace(model, benchmark_gross=_decimal(capital)) if model.charges else model
 
 
-def _observe(market, i, name, audit, ranked, terms, history):
+def _observe(market, i, name, audit, ranked, terms, history, batches):
     audit.reservations += len(ranked)
     if i + audit.length >= history._schedule[0] + history.horizon_calendar_sessions:
         audit.outside_calendar += len(ranked)
+        if batches is not None:
+            batches[i] = None
         return
     day = market.sessions[i]
     projected = {}
-    for rank, row, prediction, _ in ranked:
+    if batches is not None:
+        batches[i] = []
+    for rank, row, prediction, levels in ranked:
         estimate = audit.walk.project(prediction.probability, history._prior, dict(prediction.horizons[name]))
         projected[rank] = estimate
+        if batches is not None:
+            original = prediction.horizons[name]
+            # Save the original expected return. The second opinion may veto
+            # a reservation but must never improve its sizing or cost hurdle.
+            batches[i].append(dict(row, rank=rank, levels=levels, original=original["judgment"],
+                                   expected_gross=original["expected_gross"],
+                                   score=estimate.models["score"]["judgment"] if estimate.models else "abstained"))
         audit.preview.append({"signal_date": day.isoformat(), "ticker": row["ticker"], "issuer": row["issuer"],
                               "rank": rank, "direction_probability": prediction.probability, **estimate.report()})
     if i + audit.length >= len(_mature_sessions(market)):
@@ -157,13 +169,13 @@ def _observe(market, i, name, audit, ranked, terms, history):
 
 @research_arithmetic()
 def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_limit: int = 20,
-                    reservation_set_id: str | None = None) -> dict:
+                    reservation_set_id: str | None = None, funding: FundingOptions | None = None) -> dict:
     """Check original ranked names on two historical evidence vintages. No change to forward grades."""
     _require(isinstance(market, EvidenceMarket) and isinstance(history, ForecastHistory)
              and history.horizon_models_id, "Supply a dated book with frozen horizon forecasts")
     _require(type(detail_limit) is int and 0 <= detail_limit <= 100, "Choose 0 to 100 details per horizon")
     market = market.reproject()
-    history._check(market, len(market.sessions) - 1)
+    history.check_horizon_calendar(market)
     dates = market.sessions
     receipts = [(dates[i].isoformat(), receipt) for i, (receipt, _) in history._records.items()]
     inventory = _reservation_set_id(history.study_id, receipts)
@@ -171,6 +183,7 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
     capital = history.study_capital
     terms = {name: _terms(market, None, capital, j) for j, name in enumerate(_COSTS, 1)}
     periods = {name: _Period(length, detail_limit) for name, length in _PERIODS.items()}
+    batches = {name: {} for name in periods} if funding is not None else {}
     gaps, missing, empty = [], [], []
     for i in history._schedule:
         day = dates[i].isoformat()
@@ -188,7 +201,7 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
         if not ranked:
             empty.append(day)
         for name, audit in periods.items():
-            _observe(market, i, name, audit, ranked, terms, history)
+            _observe(market, i, name, audit, ranked, terms, history, batches.get(name))
     for model in terms.values():
         model.check(market, None, capital)
     context = market.context()
@@ -197,7 +210,7 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
     pin = implementation_pin()
     identifier = _digest([pin, inventory, context["input_id"], missing, history.open_dates, empty, coverage_report,
                           {name: section["detail_digest"] for name, section in reports.items()}])
-    return {
+    report = {
         "kind": "historical_horizon_replay", "context": context, "implementation": pin,
         "study_id": history.study_id, "horizon_models_id": history.horizon_models_id,
         "horizon_calendar_sessions": history.horizon_calendar_sessions,
@@ -214,8 +227,14 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
             "Original uses claims by the terminal decision. Latest includes subsequent corrections.",
             "Only complete price paths enter statistics, even for earlier sales. Review all excluded dispositions.",
             "Daily bars cannot prove execution order or auction liquidity. Overlaps can narrow Wilson intervals.",
-            "Each listing has its own budget. No shared portfolio return or drawdown can be inferred.",
+            "Independent sale summaries use a budget per listing. Only funded reports measure account drawdown.",
             "The benchmark holds through the full window. Only completed matched results enter its comparison.",
             "Forecast corrections use only earlier original sales. Historical comparisons cannot verify a model.",
         ],
     }
+    if funding is not None:
+        report["funded"] = compare_accounts(market, history.planned_indexes, batches, _PERIODS, terms, capital,
+                                             funding, detail_limit, set(history.open_dates),
+                                             original_span=history.horizon_calendar_sessions,
+                                             replay_id=identifier)
+    return report

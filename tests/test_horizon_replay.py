@@ -30,6 +30,27 @@ class HistoricalHorizonTests(unittest.TestCase):
     def replay(self, *args, day=None):
         return self.invoke("replay-horizons", *self.inputs, "--as-of", day or self.demo["as_of"], *args)
 
+    def test_funded_option_pairs_independent_cash_paths_and_leaves_recorded_sales_intact(self):
+        self.create()
+        base = self.replay("--detail-limit", "0")
+        funded = self.replay("--detail-limit", "0", "--funded-horizons",
+                             "--reservation-set-id", base["reservation_set_id"])
+        self.assertNotIn("funded", base)
+        self.assertEqual(funded["evidence_id"], base["evidence_id"])
+        self.assertEqual(funded["swing"], base["swing"])
+        self.assertEqual(funded["positional"], base["positional"])
+        study = funded["funded"]
+        self.assertEqual(len(study["scenarios"]), 4)
+        self.assertFalse(study["automatic_promotion"] or study["verified_accuracy"])
+        for pair in study["scenarios"]:
+            self.assertTrue(pair["complete"])
+            self.assertEqual(pair["original"], pair["confirmed"])
+            self.assertEqual(pair["difference"]["net_change"], 0)
+            self.assertFalse(pair["confirmed"]["last_events"])
+        self.assertGreater(study["scenarios"][0]["original"]["sales"]["completed"], 0)
+        with self.assertRaisesRegex(ValueError, "funded-horizons"):
+            self.replay("--scenario-grid")
+
     def test_fixed_index_fees_use_the_whole_independent_budget(self):
         from stock_pick_lab.horizon_replay import _benchmark_terms
         from tests.test_horizon_sale import history, inputs

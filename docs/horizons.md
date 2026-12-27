@@ -223,6 +223,9 @@ narrow. These independent positions have no shared portfolio return or
 drawdown. Daily prices cannot prove a fill or the intraday sequence.
 This report cannot establish forward accuracy or authorize a model change.
 
+To see how overlapping purchases compete for the same cash, add
+`--funded-horizons` and read the [separate account comparison](confirmation.md).
+
 ## Learn from earlier forecast errors
 
 The historical replay compares each recorded estimate with two adjustments

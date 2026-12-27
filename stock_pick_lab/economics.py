@@ -85,8 +85,12 @@ class _Terms:
         if hasattr(market, "evidence") and not all(
                 market.evidence.calendar_allows_fill(day) for day in period):
             return None
-        cost = _decimal(bars[period[0]].open) * (1 + self.slip) * (1 + self.buy_cost)
-        proceeds = _decimal(bars[period[-1]].close) * (1 - self.slip) * (1 - self.sell_cost)
+        return self.benchmark_prices(bars[period[0]].open, bars[period[-1]].close)
+
+    def benchmark_prices(self, opening, closing):
+        """Use only endpoints after a caller verifies the whole index window."""
+        cost = _decimal(opening) * (1 + self.slip) * (1 + self.buy_cost)
+        proceeds = _decimal(closing) * (1 - self.slip) * (1 - self.sell_cost)
         if self.charges:
             # A fractional index position needs a reference notional for fixed or rounded fees.
             gross = self.benchmark_gross

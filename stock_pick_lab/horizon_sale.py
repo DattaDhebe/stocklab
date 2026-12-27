@@ -1,4 +1,4 @@
-"""Independent long-sale replay at a supplied 15- or 90-session valuation."""
+"""Independent long-sale replay and common 15- or 90-session execution rules."""
 
 from datetime import date
 from decimal import Decimal
@@ -39,9 +39,13 @@ def _validate(view, row, signal, period, terms, capital, levels):
     _require(type(period) is tuple and len(period) in (15, 90) and all(type(d) is date for d in period)
              and period == _mature_sessions(view)[start:start + len(period)],
              "Require the next 15 or 90 sessions through their closing decision")
+    _validate_offer(row, terms, levels)
+    terms.check(view, None, capital)
+
+
+def _validate_offer(row, terms, levels):
     _require(isinstance(terms, _Terms) and type(terms.multiple) is int and terms.multiple in (1, 2),
              "Supply the original normal or doubled terms")
-    terms.check(view, None, capital)
     _require(isinstance(row, dict) and row.get("status") == "WATCH"
              and all(type(row.get(k)) is str and row[k] for k in ("ticker", "issuer"))
              and type(row.get("volume")) is int and 0 < row["volume"] < 10**18
@@ -56,7 +60,7 @@ def _validate(view, row, signal, period, terms, capital, levels):
 class _Position:
     """Entry quantity is immutable after purchase. Held shares can change at ex-dates."""
 
-    def __init__(self, view, row, signal, period, terms, capital, levels):
+    def __init__(self, view, row, signal, period, terms, capital, levels, *, fixed_quantity=None):
         self.view, self.terms = view, terms
         self.ticker = row["ticker"]
         self.lot = _lot(row.get("lot_size", terms.lot_size))
@@ -64,10 +68,12 @@ class _Position:
         self.price = Fraction(str(row["close"]))
         self.volume = row["volume"]
         self.capacity = self.volume // 100
+        self.fixed_quantity = fixed_quantity
         self.stop, self.target = levels
         self.shares = 0
         self.buy = self.buy_fee = self.paid = Decimal(0)
-        self.known = view.evidence._source.calendar[period[-1]].decision
+        self.sale_gross = self.sale_charges = Decimal(0)
+        self.known = view.evidence._source.calendar[period[-1]].decision if view is not None else None
         self.result = {
             "day": signal.isoformat(), "entry_day": None, "entry": None, "exit": None,
             "quantity": 0, "exit_quantity": None, "outlay": None, "distributions": None,
@@ -99,6 +105,11 @@ class _Position:
             if shares.denominator != 1 or shares.numerator % self.lot:
                 return self.end("unsupported_split")
             if not self.shares:
+                if self.fixed_quantity is not None:
+                    reserved = self.fixed_quantity * ratio
+                    if reserved.denominator != 1 or reserved.numerator % self.lot:
+                        return self.end("unsupported_split")
+                    self.fixed_quantity = reserved.numerator
                 self.capacity = self.volume * ratio // 100
                 self.price /= ratio
             self.shares = shares.numerator
@@ -139,7 +150,11 @@ class _Position:
             return self.end("entry_at_target", "unfilled")
         if opening <= self.stop or self.stop < entry * Decimal(".9"):
             return self.end("entry_risk", "unfilled")
-        if terms.charges:
+        if self.fixed_quantity is not None:
+            qty = self.fixed_quantity
+            if qty > self.capacity:
+                return self.end("prior_volume", "unfilled")
+        elif terms.charges:
             qty, _, _ = _charged_lots(terms, entry, self.cash, self.capacity, self.lot)
         else:
             affordable = int(self.cash / (entry * terms.scale * (1 + terms.buy_cost)))
@@ -152,12 +167,13 @@ class _Position:
             return self.end("entry_locked_or_limited")
         if qty > bar.volume // 100:
             return self.end("entry_capacity", "unfilled")
-        self.shares = qty
-        self.buy = entry * qty * terms.scale
-        bill = _sensitivity_bill(terms, "buy", self.buy)
-        self.buy_fee = bill.total
-        outlay = Fraction(self.buy) + Fraction(self.buy_fee)
+        buy = entry * qty * terms.scale
+        bill = _sensitivity_bill(terms, "buy", buy)
+        outlay = Fraction(buy) + Fraction(bill.total)
+        if self.fixed_quantity is not None and outlay > self.cash:
+            return self.end("reservation_exceeded")
         _require(0 < outlay <= self.cash, "Purchase exceeds independent capital")
+        self.shares, self.buy, self.buy_fee = qty, buy, bill.total
         self.result.update(entry_day=bar.date.isoformat(), quantity=qty, entry=float(entry),
                            outlay=float(outlay), buy_charges=bill.report())
         return None
@@ -182,18 +198,21 @@ class _Position:
                       gross_return=_signed(gross_move), sale_rise=gross_move > 0, win=net > 0,
                       label_available_at=self.known.isoformat())
         _require(self.known <= self.view.evidence.cutoff, "Unavailable sale outcome")
+        self.sale_gross, self.sale_charges = gross, bill.total
         return result
 
-    def try_exit(self, bar, first, final):
+    def try_exit(self, bar, first, final, *, adverse=False, notice_exit=False):
         opening, low, high = (Fraction(str(x)) for x in (bar.open, bar.low, bar.high))
         stamp = bar.date.isoformat()
-        if self.result["target_trigger_day"] is not None:
+        if notice_exit:
+            raw, reason = min(opening, self.target), "issuer_notice_exit"
+        elif self.result["target_trigger_day"] is not None:
             self.result["retry_days"].append(stamp)
             raw, reason = min(opening, self.target), "target_retry"
         elif opening >= self.target:
             raw, reason = self.target, "target"
         elif low <= self.stop:
-            raw, reason = min(opening, self.stop), "stop"
+            raw, reason = low if adverse else min(opening, self.stop), "stop"
         elif high >= self.target:
             raw, reason = self.target, "target"
         elif final:
@@ -205,7 +224,7 @@ class _Position:
         price = raw * Fraction(1 - self.terms.slip)
         available = bar.volume // 100 - (self.shares if first else 0)
         # Capping the proceeds cannot make a limit-bound auction executable.
-        reference = opening if reason == "target_retry" or opening >= self.target else raw
+        reference = opening if notice_exit or reason == "target_retry" or opening >= self.target else raw
         blocker = ("locked" if bar.high == bar.low or not bar.volume else "volume" if available < self.shares
                    else "price_limit" if _limited(self.view, self.ticker, bar.date, reference, price) else None)
         self.result["attempts"].append({
@@ -217,9 +236,23 @@ class _Position:
         })
         if not blocker:
             return self.settle(price, reason, first)
-        if final or reason == "stop" or low <= self.stop:
+        if final or notice_exit or reason == "stop" or low <= self.stop:
             return self.end("exit_capacity_or_limit")
         return None
+
+    def session(self, previous, day, first, final, *, adverse=False, notice_exit=False):
+        """Consume only this session's observation, inventory and execution capacity."""
+        self.result["day"] = day.isoformat()
+        bar = _bar_at(self.view.series.get(self.ticker, {}), self.ticker, day)
+        received = self.view.evidence.received.get(self.ticker, {}).get(day)
+        if bar is None or received is None or received > self.view.evidence.cutoff:
+            return self.end("missing_session")
+        self.known = max(self.known, received)
+        if problem := self.adjust(previous, day):
+            return problem
+        if first and (problem := self.enter(bar)):
+            return problem
+        return self.try_exit(bar, first, final, adverse=adverse, notice_exit=notice_exit)
 
 
 @research_arithmetic()
@@ -237,17 +270,7 @@ def replay_sale(view, row, signal, period, terms, capital, levels) -> dict:
         return position.end("issuer_changed")
     previous = signal
     for day in period:
-        position.result["day"] = day.isoformat()
-        bar = _bar_at(view.series.get(key, {}), key, day)
-        if bar is None:
-            return position.end("missing_session")
-        position.known = max(position.known, view.evidence.received[key][day])
-        if problem := position.adjust(previous, day):
-            return problem
-        first = day == period[0]
-        if first and (problem := position.enter(bar)):
-            return problem
-        if result := position.try_exit(bar, first, day == period[-1]):
+        if result := position.session(previous, day, day == period[0], day == period[-1]):
             return result
         previous = day
     raise AssertionError("A full horizon must settle or report an unavailable exit")

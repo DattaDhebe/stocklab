@@ -78,7 +78,8 @@ jobs:
           python -c 'import json; h = json.load(open("horizons.json"))["horizons"]; assert h["positional"]["accuracy"] is None and h["swing"]["graded_sales"] == 0'
           stock-pick-lab demo --format horizon-replay --market us --output historical > historical.json
           historical_id=$(python -c 'import json; print(json.load(open("historical.json"))["study_id"])')
-          stock-pick-lab replay-horizons --evidence historical/demo.evidence.json --selector full --as-of 2025-12-31 --book historical/demo.forecast-book --study-id "$historical_id" --detail-limit 0 > replayed.json
+          stock-pick-lab replay-horizons --evidence historical/demo.evidence.json --selector full --as-of 2025-12-31 --book historical/demo.forecast-book --study-id "$historical_id" --detail-limit 0 --funded-horizons > replayed.json
+          python -c 'import json; pairs = json.load(open("replayed.json"))["funded"]["scenarios"]; assert len(pairs) == 4 and all(p["complete"] and p["difference"]["net_change"] == 0 for p in pairs)'
           python -c 'import json; r = json.load(open("replayed.json")); assert not r["verified_accuracy"] and all(r[h]["latest"]["normal"]["all"]["completed"] > 0 and not r[h]["details"] for h in ("swing", "positional"))'
           python -c 'import json; w = json.load(open("replayed.json"))["swing"]["walk_forward"]; assert w["released_sales"] == 0 and w["normal"]["completed"] == 0 and not w["automatic_promotion"]'
           stock-pick-lab demo --market india --format intraday --output demo.intraday.json

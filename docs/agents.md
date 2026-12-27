@@ -175,6 +175,18 @@ ask the following with the same tool enabled.
 > compare matched errors and after-cost results. Explain any warmup,
 > missing sessions or unresolved outcomes. Keep the original call visible.
 
+For a [shared account comparison](confirmation.md), add
+`--funded-horizons` alongside `--horizon-replay` when starting the server.
+The `replay_horizons` tool then advertises a `funded` field. The account
+settings and any issuer notice file are fixed at startup.
+
+> Would requiring a second positive forecast have reduced our drawdown?
+> Compare the original and confirmed accounts for both holding periods.
+> Show what the second opinion vetoed, which later purchases became
+> affordable and the costs of each change. Separate a change in quantity
+> from a change in the stocks we bought. Withhold the final comparison
+> if either account lacks a price. Show the last common close instead.
+
 To add [a price check](quotes.md), supply `--quotes` at server startup.
 Ask the agent to use `data_health` for coverage and `analyze_stock` for the
 comparison time and any discrepancy on a particular listing.
