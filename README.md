@@ -10,6 +10,10 @@ Ask a question like this after connecting a local data file.
 
 Stock Pick Lab reads daily prices and volume from local files. It works with exchange-qualified listings worldwide. Run one exchange at a time to keep dates, quote units and costs consistent. The Python CLI runs offline with the standard library. The optional [Model Context Protocol server](docs/agents.md) lets agents use the same calculations.
 
+[**Try the StockLab challenge →**](https://dattadhebe.github.io/stocklab/) · [♡ Sponsor StockLab](https://github.com/sponsors/DattaDhebe)
+
+Compare the top three with the full eligible group, double the costs and check your answers in the browser. The challenge uses fictional prices and needs no installation.
+
 ## Try a fictional market
 
 Use Python 3.11 or newer in a virtual environment.
@@ -75,3 +79,5 @@ python -m unittest discover -s tests -v
 Keep local prices and account information out of contributions. Include a small fictional example and a regression test for each change to a calculation. Document any change to the screening or replay rules.
 
 Created by [Datta Dhebe](https://github.com/DattaDhebe). Released under the [MIT license](LICENSE).
+
+**Sponsor StockLab** · [Monthly](https://github.com/sponsors/DattaDhebe) · [One-time](https://github.com/sponsors/DattaDhebe?frequency=one-time)

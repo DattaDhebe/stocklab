@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Try StockLab in your browser. Compare two stock screens, double simulated costs and check your answers against fictional US prices.">
+  <title>StockLab challenge · Do the top three still win?</title>
+  <link rel="stylesheet" href="challenge/style.css">
+  <script defer src="challenge/replays.js"></script>
+  <script defer src="challenge/app.js"></script>
+</head>
+<body>
+  <header>
+    <div class="wrap bar">
+      <a class="logo" href="https://github.com/DattaDhebe/stocklab">
+        <svg viewBox="0 0 36 36" width="34" height="34" aria-hidden="true">
+          <rect width="36" height="36" rx="10" fill="#083d38"/>
+          <path d="M8 25V17M17 25V22M26 25V13" stroke="#7ce8bd" stroke-width="3" stroke-linecap="round"/>
+          <path d="M8 11L17 16L27 7" fill="none" stroke="#fff" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+        </svg>StockLab
+      </a>
+      <nav aria-label="Project">
+        <a class="guide" href="https://github.com/DattaDhebe/stocklab/blob/main/docs/replay.md">Replay guide ↗</a>
+        <a class="sponsor" href="https://github.com/sponsors/DattaDhebe"><span aria-hidden="true">♡</span> Sponsor StockLab</a>
+      </nav>
+    </div>
+  </header>
+  <main class="wrap">
+    <p class="label intro">StockLab challenge &nbsp; / &nbsp; Fictional US market</p>
+    <h1>Do the top three still win?</h1>
+    <p class="lead">Compare the highest-ranked stocks with all eligible stocks. Double the trading cost and see what changes.</p>
+    <noscript>This challenge needs JavaScript. <a href="https://github.com/DattaDhebe/stocklab">Run the fictional example locally instead.</a></noscript>
+    <div class="desk" id="challenge" hidden>
+      <section class="panel plot" aria-labelledby="chart-title">
+        <div class="bar controls">
+          <h2 id="chart-title">Cumulative net return</h2>
+          <fieldset class="cost">
+            <legend>Round-trip cost</legend>
+            <label><input type="radio" name="cost" checked value="20"><span>0.20%</span></label>
+            <label><input type="radio" name="cost" value="40"><span>0.40%</span></label>
+          </fieldset>
+        </div>
+        <p class="scope">2025 · 50 windows of five sessions each</p>
+        <svg id="chart" role="img" aria-label="Cumulative returns" aria-describedby="summary"></svg>
+        <div id="summary" role="status" class="sr"></div>
+        <table>
+          <caption class="sr">End of replay results at the selected cost</caption>
+          <thead><tr><th scope="col">Group</th><th scope="col">Net return</th><th scope="col">Win rate</th><th scope="col">Wins / trades</th></tr></thead>
+          <tbody>
+            <tr><th scope="row"><i></i>Top three</th><td></td><td></td><td></td></tr>
+            <tr><th scope="row"><i></i>Full pool</th><td></td><td></td><td></td></tr>
+          </tbody>
+        </table>
+        <p class="fine">StockLab picks up to three stocks per window. The full pool includes every eligible stock, even those outside the top three. Empty slots stay in cash.</p>
+      </section>
+      <section class="panel quiz" aria-labelledby="question">
+        <div class="bar"><div class="label" id="step"></div><button type="button" id="reset">↺ Reset</button></div>
+        <div class="track" aria-hidden="true"><i></i><i></i><i></i></div>
+        <h2 id="question" tabindex="-1"></h2>
+        <form novalidate>
+          <div id="answers"></div>
+          <p id="feedback" role="status"></p>
+          <button class="action" type="submit" id="check">Check answer</button>
+        </form>
+      </section>
+    </div>
+    <details>
+      <summary>Reproduce the challenge with an AI agent</summary>
+      <p>Open a local copy of <a href="https://github.com/DattaDhebe/stocklab/tree/a33b18981ad07492838cb81d616fbb9a84ffcbec">the version behind these charts</a> with Python 3.11+ and give your agent this request.</p>
+      <pre id="prompt" tabindex="0">Run the fictional US demo from this repository root. Use a fresh temporary directory for DATA and replace DATA with its path in the commands below.
+
+python -m stock_pick_lab demo --market us --output DATA/demo.csv
+python -m stock_pick_lab backtest --data DATA/demo.csv --as-of 2025-12-31 --benchmark INDEX:DEMO_US --limit 3 --horizon 5 --cost-bps 20
+
+Repeat the backtest with --cost-bps 40 on the same CSV. For picks and watch_pool, compare wins, resolved_trades, hit_rate_pct and total_return_pct at both costs. Which group won more often as a percentage? Which earned the higher cumulative return? Explain why the two rankings can differ. Use only this fictional data.</pre>
+      <button class="action" type="button" id="copy">Copy agent prompt</button>
+      <span id="copied" role="status"></span>
+    </details>
+  </main>
+  <footer class="wrap bar">
+    <p>Recorded simulations with fictional prices. These results cannot predict investment returns.</p>
+    <a href="https://github.com/DattaDhebe/stocklab">StockLab on GitHub ↗</a>
+  </footer>
+</body>
+</html>
