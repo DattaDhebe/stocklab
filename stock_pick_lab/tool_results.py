@@ -95,6 +95,19 @@ class Pick(_Fields):
     track_record: dict | None
 
 
+class ForecastCalendar(_Fields):
+    kind: Literal["forecast_calendar"]
+    planning_only: Literal[True]
+    calendar_digest: str
+    entry: dict | None
+    horizons: dict
+    supplied_sessions: int
+    reviewed_sessions: int
+    registered_sessions: int | None
+    verified_calendar: Literal[False]
+    trading_authority: Literal[False]
+
+
 class Picks(_Report):
     signal_date: str
     previous_date: str | None
@@ -102,6 +115,7 @@ class Picks(_Report):
     matches: list[Pick]
     profit_reference: dict | None
     horizon_models_id: str | None
+    forecast_calendar: ForecastCalendar | None
     verified_accuracy: Literal[False]
 
 

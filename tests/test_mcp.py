@@ -144,6 +144,11 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(first.structuredContent["forecast_implementation"],
                              json.loads((Path(info["book"]) / "plan.study.json").read_bytes())["implementation"])
             self.assertEqual(pick["forecast_change_pp"], -20)
+            calendar = first.structuredContent["forecast_calendar"]
+            self.assertEqual(calendar["supplied_sessions"], 5)
+            self.assertTrue(calendar["horizons"]["direction"]["registered"])
+            self.assertFalse(calendar["horizons"]["swing"]["registered"])
+            self.assertEqual(calendar["entry"]["date"], "2025-12-25")
             self.assertEqual(pick["current"]["direction"], "non_rise")
             self.assertIsNone(pick["current"]["levels"])
             self.assertFalse(pick["track_record"]["verified_accuracy"])

@@ -28,7 +28,8 @@ Stock Pick Lab reads local files. Use one exchange at a time to keep dates, quot
 | Can the agent learn from past misses? | [Compare forecasts on later sales](docs/horizons.md#learn-from-earlier-forecast-errors). Check whether two adjustments reduced errors, which stocks they added or removed and how those stocks performed after costs. |
 | Would a second opinion have helped the portfolio? | [Compare two accounts with shared cash](docs/confirmation.md). Follow skipped purchases, later opportunities and closing drawdown across 15 and 90 sessions. |
 | Do two price sources agree? | [Cross-check local quotes](docs/quotes.md) for stale times, duplicate names, currency mismatches and price discrepancies. |
-| Is today's forecast still due? | Check the [recording deadline](docs/forecasts.md#check-the-next-deadline), capacity and dates when past calls can be evaluated. |
+| Does the calendar cover this pick? | Check the [next local opening](docs/forecasts.md#check-calendar-coverage) and how many dates the 5-, 15- and 90-session forecasts still need. |
+| Is today's forecast still due? | Check the [recording deadline](docs/forecasts.md#check-the-next-deadline), next usable decision and dates when past calls can be evaluated. |
 | Could the position have been filled? | Check [lot sizes, limits and costs](docs/economics.md), [issuer notices](docs/notices.md) and unresolved exits. |
 | Did the model add value? | Audit [original predictions](docs/forecasts.md) against simple controls. Compare [profitable fills](docs/shortlist.md) separately from correct price calls. |
 | How did a saved screen perform? | [Check one decision](docs/snapshots.md#compare-one-economic-screen) against its original pool and benchmark, including missing data and doubled costs. Try [agent prompts in four languages](docs/agents.md#ask-in-your-language). |

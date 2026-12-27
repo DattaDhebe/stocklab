@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from bisect import bisect_left, bisect_right
 from collections import Counter
 from collections.abc import Mapping
@@ -122,6 +123,12 @@ class ForecastHistory:
     horizon_calendar_sessions: int
     planned_indexes: tuple[int, ...]
     horizon_calendar_id: str | None
+    _calendar: str
+
+    @property
+    def forecast_calendar(self):
+        """Return a new copy of the calendar and registration limits fixed at startup."""
+        return json.loads(self._calendar)
 
     def _check(self, market, index):
         _require(_stamp(market) == self._market, "Forecast history belongs to a different market or cutoff")
@@ -373,7 +380,8 @@ def load_forecast_history(market: EvidenceMarket, book: Path, study_id: str) -> 
                                MappingProxyType(plan["profit_reference"]) if "profit_reference" in plan else None,
                                plan.get("joint_policy"), plan.get("horizon_policy", {}).get("models_id"),
                                plan["windows"], opened, plan.get("horizon_calendar", {}).get("sessions", 0),
-                               tuple(dates.values()), plan.get("horizon_calendar", {}).get("sha256"))
+                               tuple(dates.values()), plan.get("horizon_calendar", {}).get("sha256"),
+                               json.dumps(forecasts.forecast_calendar(source, plan=plan), allow_nan=False))
     except ReplayVersionError:
         raise
     except (*forecasts._BAD_INPUT, ValueError, OSError):

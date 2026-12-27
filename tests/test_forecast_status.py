@@ -93,7 +93,7 @@ class ForecastStatusTests(unittest.TestCase):
             check = self.status(index, snapshot, request)["preflight"]
             self.assertFalse(check["ready"])
             self.assertEqual(check["blocked_by"], ["opening_buffer"])
-        with (patch.object(forecasts, "_now", side_effect=[before, before, deadline]),
+        with (patch.object(forecasts, "_now", side_effect=[before, before, before, deadline]),
               self.assertRaisesRegex(ValueError, "deadline")):
             forecasts.reserve_forecast(market, case.book, case.study_id, snapshot, request)
         self.assertTrue(list(case.book.glob("*.pending")))

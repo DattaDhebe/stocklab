@@ -154,6 +154,8 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
         Use joint_kept or joint_removed for books registered to test both profit and sale price. Check joint_reason.
         Use max_stop_sigma for a ceiling on the original stop distance in daily volatility units.
         Choose horizon swing or positional for recorded 15- or 90-session estimates in direction model rank order.
+        Check forecast_calendar for the next open, review gaps and original schedule limits.
+        A missed deadline requires a new signal and snapshot. Never move an older forecast to a later opening.
         Use horizon_filter disagree for different pass decisions. Neither longer forecast has an outcome grade.
         Filter sector_review using current, pending, expired, conflict or unreviewed.
         Long setups include illustrative targets, stop-loss and alternative price and cost scenarios.

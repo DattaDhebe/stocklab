@@ -10,6 +10,13 @@ from pathlib import Path
 from .coverage import decision_coverage, decision_gap
 from .economics import HORIZON
 from .evidence import EvidenceMarket, _day, _record_clock, _require
+from .forecast_calendar import BUFFER as _RESERVE
+from .forecast_calendar import (
+    forecast_calendar,
+    recording_step,
+    unavailable,
+    window_digest,
+)
 from .horizons import HorizonAudit, configure, freeze_horizons
 from .profit_reference import check_profit_reference, load_profit_reference
 from .snapshot import _check_economic_record, _encode, _record
@@ -19,7 +26,6 @@ from .validation import _LIMIT, _digest, _read
 _PLAN = "plan.study.json"
 _VERSION = "fifth-close-direction-v1"
 _SALE_FIELDS = ("profit_probability", "sale_rise_probability")
-_RESERVE = timedelta(seconds=30)
 _WINDOW = timedelta(minutes=5)
 _ROW_LIMIT = 1_200_000
 _BYTE_LIMIT = 4_000_000_000
@@ -216,7 +222,7 @@ def _reservation(market, plan, study_id, index, snapshot, request, started):
                 profit_scores[ticker] = {name: item[name] for name in _SALE_FIELDS}
     watch = [r for r in rows if r["status"] == "WATCH"]
     result = {"format": expected["format"], "study_id": study_id, "date": day.isoformat(),
-              "started_utc": started.isoformat(), "snapshot": original,
+              "started_utc": started.isoformat(), "snapshot": original, "window_sha256": window_digest(market, index),
               "probabilities": scores, "shortlists": freeze_shortlists(watch, scores)}
     if "horizon_models" in plan:
         result["horizon_forecasts"] = freeze_horizons(plan["horizon_models"], watch, result["shortlists"]["rank"])
@@ -267,6 +273,7 @@ def _marker(market, days, index, record, clock):
 
 
 def _checked(market, plan, study_id, days, index, paths, now):
+    _require(not unavailable(market, days, index), "Unusable forecast calendar at original decision")
     record, receipt = map(_read, paths)
     _check_economic_record(record["snapshot"])
     completed = _record_clock(receipt["completed_utc"])
@@ -327,6 +334,8 @@ def forecast_status(market: EvidenceMarket, book: Path, study_id: str, *,
                 reasons.append("snapshot_expired")
             if checked >= _cutoff(market, days, index):
                 reasons.append("opening_buffer")
+            if unavailable(market, days, index):
+                reasons.append("calendar_unavailable")
             if _later_recording(book, dates, present, market.as_of):
                 reasons.append("later_reservation")
             if size > _LIMIT:
@@ -338,10 +347,14 @@ def forecast_status(market: EvidenceMarket, book: Path, study_id: str, *,
             if "horizon_policy" in plan:
                 check["horizon_listings"] = len(record["horizon_forecasts"])
         return {"study_id": study_id, "as_of": market.as_of.isoformat(), "checked_utc": checked.isoformat(),
+                "calendar": forecast_calendar(market, plan=plan),
+                "recording": recording_step(market, days, dates, checked,
+                                            current is not None and current["state"] == "recorded"),
                 **({"horizon_policy": plan["horizon_policy"]} if "horizon_policy" in plan else {}),
                 "current": current, "next_signal": upcoming, "pending_outcomes": pending,
                 "missed_dates": missed, "capacity": capacity, "preflight": check,
-                "scope": "Schedule and local receipts only. No forecast has been graded or written."}
+                "scope": "next_signal follows the evidence date. Use recording for the live clock. "
+                         "No forecast has been graded or written."}
     except _BAD_INPUT:
         raise ValueError("Malformed forecast, snapshot or study") from None
 
@@ -368,12 +381,17 @@ def reserve_forecast(market: EvidenceMarket, book: Path, study_id: str,
         else:
             _require(not _later_recording(book, dates, present, day),
                      "Cannot insert a forecast before a later recording")
+            _require(not unavailable(market, days, index), "Unusable forecast calendar at original decision")
             capacity = _capacity(capacity["used_rows"] + len(record["snapshot"]["candidates"]),
                                  capacity["used_bytes"] + len(_encode(record)) + 1)
-            _deadline(market, days, index, _record_clock(record["snapshot"]["captured_utc"]), started, started)
+            # Recheck after assembling the whole population, before touching the book.
+            ready = _now()
+            _deadline(market, days, index, _record_clock(record["snapshot"]["captured_utc"]), started, ready)
             _save(paths[0], record)
             # An interrupted write or a deadline crossed during the flush must never grade.
-            receipt = _marker(market, days, index, record, _now())
+            saved = _now()
+            _require(saved >= ready, "Reversed forecast save clock")
+            receipt = _marker(market, days, index, record, saved)
             pending = paths[1].with_suffix(".pending")
             # Leave the sentinel on any failure. Both the original and the final clock
             # check must succeed before a reader can accept the completion record.

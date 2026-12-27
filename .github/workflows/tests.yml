@@ -45,7 +45,8 @@ jobs:
           stock-pick-lab demo --format forecasts --market japan --output practice > practice.json
           study_id=$(python -c 'import json; print(json.load(open("practice.json"))["study_id"])')
           stock-pick-lab forecast-status --evidence practice/demo.evidence.json --selector full --as-of 2025-12-24 --book practice/demo.forecast-book --study-id "$study_id" > status.json
-          python -c 'import json; s = json.load(open("status.json")); assert s["current"]["state"] == "recorded" and s["pending_outcomes"]'
+          stock-pick-lab forecast-calendar --evidence practice/demo.evidence.json --as-of 2025-12-24 > calendar.json
+          python -c 'import json; s = json.load(open("status.json")); c = json.load(open("calendar.json")); assert s["current"]["state"] == "recorded" and s["pending_outcomes"] and c["entry"] == s["calendar"]["entry"] and c["horizons"]["swing"]["missing_sessions"] == 10'
           stock-pick-lab pick-stocks --evidence practice/demo.evidence.json --selector full --as-of 2025-12-24 --book practice/demo.forecast-book --study-id "$study_id" --basis forecast --previous-direction rise --direction non_rise --limit 1
           stock-pick-lab review-forecasts --evidence practice/demo.evidence.json --selector full --as-of 2025-12-31 --book practice/demo.forecast-book --study-id "$study_id"
           stock-pick-lab demo --format funded --market us --output funded > funded.json

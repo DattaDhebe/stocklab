@@ -40,6 +40,8 @@ The last line prints the arguments for the [MCP server](agents.md). Use absolute
 
 Check `forecast_window_at_load` before interpreting an absent score. An `open` window was still accepting records when the book loaded. A `missed` window closed without a reservation. A `recorded` day can still have individual abstentions. The field is null without a book or on an unscheduled date. Use [forecast-status](forecasts.md#check-the-next-deadline) to check the current clock and pending dates.
 
+Ask “When does this stock next open locally, and can I track it for 15 or 90 sessions?” Read [forecast_calendar](forecasts.md#check-calendar-coverage) for the next opening, review gaps and missing dates at each horizon. Compare `registered` with the available dates when a book is connected. These are planning details at the selected decision. CSV files and cutoffs outside a scheduled decision return null.
+
 You can also use the generated evidence file alone. These two commands need no forecast book.
 
 ```sh

@@ -108,6 +108,7 @@ def parser():
         ("review-stops", "Compare price-only and stop-aware models on matched historical sales"),
         ("prepare-forecasts", "Freeze a schedule and an external model identity before collecting scores"),
         ("reserve-forecast", "Record the entire scored population and refusals before entry"),
+        ("forecast-calendar", "Inspect the next opening and available five, 15 and 90 session windows"),
         ("forecast-status", "Check deadlines, pending outcomes and space for a forecast"),
         ("review-forecasts", "Compare reserved shortlists after maturity and audit missed dates"),
         ("replay-horizons", "Replay independent 15- and 90-session sales on the original ranked stocks"),
@@ -119,7 +120,7 @@ def parser():
                             "replay-horizons"}
         if not forecast and name not in {"prepare-study", "review-study", "review-notices",
                                          "prepare-stops", "review-stops", "review-quotes", "review-reactions",
-                                         "review-sales"}:
+                                         "review-sales", "forecast-calendar"}:
             source.add_argument("--data", type=Path, help="Local daily OHLCV CSV")
         source.add_argument("--evidence", type=Path, help="Versioned local evidence JSON")
         sub.add_argument("--selector", choices=("legacy", "full"), default="legacy")
@@ -336,6 +337,9 @@ def run(args):
         quotes = review_quotes(market, args.quotes, max_gap_pct=2 if args.max_gap_pct is None else args.max_gap_pct)
     elif getattr(args, "max_gap_pct", None) is not None:
         raise ValueError("Supply --quotes to set a quote threshold")
+    if args.command == "forecast-calendar":
+        from .forecast_calendar import forecast_calendar
+        return forecast_calendar(market)
     if args.command == "data-health":
         return attach_quotes(market.health(), quotes)
     if args.command == "explain-rejection":

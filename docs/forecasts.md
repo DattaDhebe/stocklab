@@ -76,6 +76,42 @@ stock-pick-lab prepare-forecasts --evidence base.evidence.json --selector full -
   cannot establish registration. For a witnessed audit, arrange the
   external receipts below before collecting any scores.
 
+## Check calendar coverage
+
+Run this check before preparing a forecast book or when updating the
+venue file. It reads the supplied schedule without fetching prices.
+
+```sh
+stock-pick-lab demo --format evidence --market japan --output sessions.json
+stock-pick-lab forecast-calendar --evidence sessions.json --as-of 2025-12-24
+```
+
+This fictional calendar has five more dates. It covers the five-session
+direction window. The 15-session swing window needs ten more dates and
+the 90-session positional window needs 85. The demo uses artificial
+weekdays, including December 25. Use a reviewed venue calendar for research.
+
+- `entry` gives the very next supplied opening in local time and UTC.
+  A new reservation must finish **strictly before** `complete_before_utc`,
+  30 seconds before that opening. No later opening can replace it.
+- `horizons` gives each terminal date and shortfall. `last_deadline_utc`
+  is the last deadline that fits in the dates after the signal. A null
+  value means too few dates remain. `last_supplied_deadline_utc` also
+  considers past dates. These are planning limits, independent of the live clock.
+- `missing_with_followup` counts any extra dates needed to start a
+  separate five-session forecast at maturity. A follow-up is optional.
+- `reviewed_sessions` counts consecutive dates whose review was known
+  at the signal and covers both opening and decision. A missing review
+  is `unknown` and remains unverified. A review known to be pending or
+  expired blocks recording for the affected five-session window. The
+  file alone cannot prove all exchange sessions are present.
+
+With a book, inspect `calendar` in `forecast-status` for the original
+registration limits. A window has `registered: true` only on a scheduled
+signal covered by that plan. Appending dates cannot expand a registration.
+Each new reservation binds the next five dates and review information
+visible at the signal. Later receipts stay outside that comparison.
+
 ## Check the next deadline
 
 ```sh
@@ -89,6 +125,12 @@ historical cutoff it ignores later scores. It reports the following.
 - `current` is null on a day outside the schedule. Otherwise its state
   is `open`, `missed` or `recorded`. An open slot still needs a valid
   snapshot and a completed reservation. Clocks in this report use UTC.
+- `recording` uses the live clock and the plan's cadence. For
+  `wait_for_decision`, wait until `not_before_utc`. For `refresh_evidence`,
+  load that completed signal date and check again. For `snapshot_required`,
+  capture a fresh screen and run preflight. Resolve `calendar_unavailable`
+  against the original review records. With `schedule_exhausted`, there
+  is no remaining slot. Never backdate a snapshot.
 - `next_signal` gives the first scheduled session after the supplied
   date. `pending_outcomes` pairs each recorded signal with its fifth
   session. A scheduled maturity date cannot guarantee a usable price.

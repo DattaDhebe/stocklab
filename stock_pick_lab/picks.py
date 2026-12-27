@@ -11,6 +11,7 @@ from .arithmetic import research_arithmetic
 from .coverage import _DECISION_GAPS, decision_gap
 from .economics import _terms
 from .evidence import EvidenceMarket, _clock, _require
+from .forecast_calendar import forecast_calendar
 from .history import ForecastHistory
 from .levels import _levels
 from .provenance import implementation_pin
@@ -271,6 +272,15 @@ def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticke
     key = ticker.strip().upper() if ticker else None
     if isinstance(market, EvidenceMarket):
         market = market.reproject()
+    calendar = None
+    if (isinstance(market, EvidenceMarket) and market.as_of == market.sessions[-1]
+            and market.evidence.cutoff == market.evidence.standard_decision):
+        calendar = forecast_calendar(market)
+        if history:
+            at_load = history.forecast_calendar
+            _require(at_load["calendar_digest"] == calendar["calendar_digest"],
+                     "Forecast calendar differs from the loaded book")
+            calendar = at_load
     terms = _terms(market, cost_bps, capital)
     latest = len(market.sessions) - 1
     prior = (history.previous_index(market, latest) if history and compare_sessions is None
@@ -380,6 +390,7 @@ def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticke
         "horizon_models_id": history.horizon_models_id if history else None,
         "forecast_implementation": implementation_pin() if history else None,
         "forecast_window_at_load": dict(history.current_signal) if history and history.current_signal else None,
+        "forecast_calendar": calendar,
         "profit_reference": dict(history.profit_reference) if history and history.profit_reference else None,
         **({"joint_policy": history.joint_policy} if history and history.joint_policy else {}),
         "scenario_inputs": {"capital": capital, "reward_risk": reward_risk, "cost_bps": terms.bps,

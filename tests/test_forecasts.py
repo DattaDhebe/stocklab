@@ -136,7 +136,7 @@ class ForecastTests(unittest.TestCase):
         for clock in (t - timedelta(seconds=1), t + timedelta(seconds=301)):
             with patch("stock_pick_lab.forecasts._now", return_value=clock), self.assertRaises(ValueError):
                 reserve_forecast(self.view(253), self.book, self.study_id, *files)
-        clock = patch("stock_pick_lab.forecasts._now", side_effect=(t, t + timedelta(seconds=301)))
+        clock = patch("stock_pick_lab.forecasts._now", side_effect=(t, t, t + timedelta(seconds=301)))
         with clock, self.assertRaises(ValueError):
             reserve_forecast(self.view(253), self.book, self.study_id, *files)
         self.assertEqual(len(list(self.book.glob("*.reservation.json"))), 1)
@@ -188,7 +188,7 @@ class ForecastTests(unittest.TestCase):
     def test_late_marker_publication_invalidates_the_record(self):
         t = self.market.at(253).cutoff
         files = self.inputs(253)
-        clock = patch("stock_pick_lab.forecasts._now", side_effect=[t, t, t + timedelta(seconds=301)])
+        clock = patch("stock_pick_lab.forecasts._now", side_effect=[t, t, t, t + timedelta(seconds=301)])
         with clock, self.assertRaises(ValueError):
             reserve_forecast(self.view(253), self.book, self.study_id, *files)
         with self.assertRaises(ValueError):

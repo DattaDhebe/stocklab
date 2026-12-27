@@ -10,7 +10,8 @@ from . import __version__
 # The list is local and fixed. No file names or executable content come from a record.
 _MODULES = (
     "__init__", "archive", "arithmetic", "calendar_receipts", "charges", "coverage", "data", "demo", "direction",
-    "economics", "evidence", "forecasts", "funding", "history", "horizon_account", "horizon_account_metrics",
+    "economics", "evidence", "forecast_calendar", "forecasts", "funding", "history",
+    "horizon_account", "horizon_account_metrics",
     "horizon_allocation", "horizon_comparison", "horizon_coverage", "horizon_funding", "horizon_position",
     "horizon_interruptions", "horizon_learning", "horizon_metrics", "horizon_model",
     "horizon_recovery", "horizon_recovery_metrics", "horizon_replay", "horizon_sale",
