@@ -1,35 +1,135 @@
 # StockLab
 
-**Screen stocks from local CSV files and replay a strategy with different trading costs.** Use Python or connect an AI agent through MCP.
+**Free, open-source stock research for people and AI agents.** See which stocks passed the screen, what changed since the last forecast and how the picks compared with a benchmark after costs. Runs locally with Python 3.11+. MIT licensed. No account or broker connection required.
 
 [**Try the challenge in English →**](https://dattadhebe.github.io/stocklab/) · [**Probar el reto en español →**](https://dattadhebe.github.io/stocklab/es/)
 
 Do the three highest-ranked stocks still beat the full group when trading costs double? Compare two simulations using fictional prices. Solve three questions to download a result card or copy a summary with a link. Everything runs in your browser, with no sign-in or installation.
 
-[Connect an agent](docs/agents.md) · [Import prices](docs/data.md) · [Screening rules](docs/method.md) · [Replay a strategy](docs/replay.md) · [MIT license](LICENSE)
+[Connect an agent](docs/agents.md) · [Compare stock picks](docs/picks.md) · [Import prices](docs/data.md) · [Dated evidence](docs/evidence.md) · [Screening rules](docs/method.md) · [Compare strategies](docs/economics.md) · [MIT license](LICENSE)
 
-Ask a question like this after connecting a local data file.
+[![StockLab benchmark demo showing simulated top-three, eligible pool and index returns, drawdown and completed trades on fictional prices](docs/assets/benchmark.svg)](docs/dashboard.md)
 
-> Which stocks passed the screen at the last close? Explain why the top two ranked differently. Compare the top three with the full eligible group over five sessions. Then double the costs and tell me what changed.
+### Open your first dashboard
 
-StockLab reads daily prices and volume from local files. It works with exchange-qualified listings worldwide. Run one exchange at a time to keep dates, quote units and costs consistent. The Python CLI runs offline with the standard library. The optional [Model Context Protocol server](docs/agents.md) lets agents use the same calculations.
+In a Python 3.11+ virtual environment, install StockLab and generate a dashboard with fictional US prices.
+
+```sh
+python -m pip install "https://github.com/DattaDhebe/stocklab/archive/refs/heads/main.zip"
+stocklab dashboard --demo us
+```
+
+Open **stocklab.html** in your browser. Switch to **Doubled costs** and check whether the picks still beat the eligible pool. Try `uk`, `india` or `japan` with a new output file. The [dashboard guide](docs/dashboard.md) shows how to use your own data and export charts. All example prices, results and forecasts are fictional.
+
+### How it works
+
+![Dated inputs flow through validation and ranking. StockLab freezes predictions before simulating entries and exits. Completed results inform later experiments. Missing outcomes stay ungraded.](docs/assets/how-stocklab-works.svg)
+
+### Ask an agent
+
+Try this with the [fictional forecast example](docs/picks.md).
+
+> Which stocks changed direction since the previous forecast? Show me what changed in the latest filings and news. For each eligible rise signal, explain the entry range, stop and target. What if the stock opens too high, gaps through the stop or cannot be sold? How did earlier calls perform after costs?
+
+To see which names made the original shortlist, ask for `pick_stocks(call_filter="added")` or `pick_stocks(call_filter="removed")`. Then [trace simulated purchases back to those forecasts](docs/sales.md#trace-a-purchase-to-the-original-forecast) and check which results have enough evidence to count.
+
+One worked example shows a stock that **rose as predicted and still lost money**. Ask the agent for `pick_stocks(prior_accuracy="correct", prior_result="loss")` on the [December 29 practice snapshot](docs/picks.md#learn-from-previous-calls) to inspect the simulated exit and costs.
+
+Another [fictional example](docs/profit.md#try-a-disagreement) shows a profit forecast rising while a price forecast falls. Use `pick_stocks(profit_filter="kept")` to see which original picks survived a fixed rule. Compare both accounts through the last shared close to see whether the filter helped.
+
+StockLab reads local files. Use one exchange at a time to keep dates, quote units and costs consistent. The Python CLI works offline after installation. The [Model Context Protocol server](docs/agents.md) offers ten read-only tools by default. You can also enable [five-session forecast reviews](docs/forecasts.md#trace-a-frozen-pick), disclosure and simulated sale reviews, minute replay and historical forecast replay separately.
+
+Try asking the agent to look for **contradictory signals** before summarizing a pick.
+
+> Among stocks with a rise signal, which ones have fading RSI? Did a company report or a change in the earlier forecast explain the disagreement? Show what happens to the stop and target if costs double. Include rejected stocks and explain when the evidence is too weak to make a call.
+
+| Research question | Start here |
+| --- | --- |
+| Is the market broad or concentrated? | Check [market breadth](docs/agents.md), benchmark strength and [issuer exposure](docs/exposure.md) across currencies. |
+| Can the portfolio add another stock in this sector? | Check the [dated sector classification](docs/evidence.md#update-a-sector-classification) and the [shared portfolio limits](docs/economics.md). |
+| Why did a rebound leave new entries suspended? | [Replay the account at three prices](docs/portfolio_risk.md). Compare two sources, the first loss limit reached and the remaining cash for a proposed entry. |
+| How many shares fit after protecting existing holdings? | [Compare two price reports](docs/portfolio_risk.md#size-a-new-position). See which risk limit rules out the next whole lot in four fictional markets. |
+| Why did a pick change? | Compare [two decision dates](docs/picks.md), including rejected stocks, conflicting evidence and missing forecasts. |
+| Did a ticker change hide a stock? | [Replay both histories](docs/renames.md) and see which names entered or left the top three across four fictional markets. |
+| Can I keep a stock in view while narrowing a list? | [Open the pick dashboard](docs/picks.md#keep-a-stock-in-view). Check the original rank, what changed, the budget and the distance from entry to the stop and target. |
+| Will a forecast study fit? | [Budget for records and later prices](docs/forecast_capacity.md). [Compress the full history](docs/forecasts.md#store-complete-forecasts-in-less-space) and measure actual disk savings. |
+| Did a move happen before the news reached us? | [Review filings and headlines](docs/reactions.md) by publication and availability. Check for [later news inside the same window](docs/reactions.md#look-for-another-report-before-the-last-close) and see how much one issuer influenced the result. |
+| Did the model learn from the same price move twice? | [Space the training observations](docs/training_spacing.md) while scoring every original pick. Compare forecast errors, delayed learning and after-cost results. |
+| Should recent sales matter more? | [Test equal and declining date weights](docs/recency.md) on the same forecasts. Compare probability errors, after-cost returns and drawdowns. |
+| Would yesterday's market have changed the picks? | [Replay two indexes and market breadth](docs/market_filter.md). See which proposals were blocked and how that changed cash after costs. |
+| Are more stocks clearing short-term averages than long-term averages? | [Chart participation at the previous close](docs/breadth_gap.md) and test whether it helped forecasts of price rises and profits. |
+| Should an expensive stock take a shortlist slot? | [Compare three shortlists](docs/slot_study.md) against the same cash and risk limits. See which lower ranks actually reached a simulated sale. |
+| Why did a price almost halve overnight? | [Replay a bonus issue](docs/slot_study.md#when-the-share-count-changes). Compare the quoted price with the value of the changed share count and see why the sale remains unresolved. |
+| Did two strategies count the same holding twice? | [Check historical outcomes across strategies](docs/outcome_links.md). See overlap, unresolved identities and when each outcome entered training. |
+| Why did the account stay in cash? | [Open the order dashboard](docs/order_review.md). Follow signals through sizing, fees and fills. Compare original returns with a correction learned from earlier sales. |
+| Did one stock or quarter drive the result? | [Replay the account without it](docs/account_dependence.md). See how many picks repeat across settings and how the remaining positions change. |
+| Which picks fit my budget? | [Compare whole lots before filling the shortlist](docs/picks.md#check-which-picks-fit-a-budget). See why the second stock can take the first slot. |
+| Did a better forecast earn more after costs? | [Compare three return estimates](docs/stop_correction.md) on the same sales, then check the effect on cash and drawdown. |
+| Did a higher sale price cover costs? | [Review simulated sales](docs/sales.md) after fees. Compare the result with settled income and reconcile previous receipts. |
+| Can I trust a reported sale? | [Match positions, executions and signed returns](docs/sale_chain.md). Keep disputed and missing receipts visible. |
+| Did earlier positive calls help? | [Compare the next forecast with and without feedback](docs/feedback_review.md). Trace the same purchases through [shared accounts](docs/funded_matches.md) and stress the costs. |
+| Did a higher accuracy hide missed rises? | [Read both sides of the forecast](docs/shortlist.md#check-both-classes). [Test a probability correction](docs/forecast_deviation.md) on the same sales, then check the effect of changing purchases. |
+| Would fees erase a gain on a smaller order? | [Test a proposed share count](docs/order_size.md) at two decisions. Separate the effect of higher costs from changes in order size or selection. |
+| Could a gap change which stock was selected? | [Follow the reservation timeline](docs/signal_budget.md). Check when cash becomes available and why an opening gap can prevent a fill. |
+| What if I refuse to pay more than the previous close? | [Compare opening prices](docs/opening_cap.md) after slippage. Trace each skipped purchase, later replacement and change in profit at normal and doubled costs. |
+| Do related stocks improve a forecast? | [Test market and peer momentum](docs/horizons.md#test-market-and-peer-momentum) using previous closes. Compare later errors and changes in portfolio results against the original selections. |
+| Does the outlook change with the holding period? | Compare recorded [15- and 90-session forecasts](docs/horizons.md) for the same ranked stocks. Check what changed since the last forecast. |
+| Would the targets have held up? | [Replay the original ranked stocks](docs/horizons.md#replay-the-original-ranked-stocks) through gaps, blocked sales and price corrections. Compare net wins and benchmark returns under normal and doubled costs. |
+| Did a later gap hide losing trades? | [Check sales before missing prices](docs/recovery.md). Separate the effect of counting previously excluded sales from learning from them. |
+| Can the agent learn from past misses? | [Compare forecasts on later sales](docs/horizons.md#learn-from-earlier-forecast-errors). Check whether two adjustments reduced errors, which stocks they added or removed and how those stocks performed after costs. |
+| Would a second opinion have helped the portfolio? | [Compare two accounts with shared cash](docs/confirmation.md). Follow skipped purchases, later opportunities and closing drawdown across 15 and 90 sessions. |
+| Would a stop still trigger after a trend signal expired? | [Check two fresh quotes and the prior trading session](docs/quotes.md#audit-protection-on-an-existing-paper-holding). See which evidence still supports a simulated exit. |
+| Does the calendar cover this pick? | Check the [next local opening](docs/forecasts.md#check-calendar-coverage) and how many dates the 5-, 15- and 90-session forecasts still need. |
+| Is today's forecast still due? | Check the [recording deadline](docs/forecasts.md#check-the-next-deadline), next usable decision and dates when past calls can be evaluated. |
+| Could the position have been filled? | Check [lot sizes, limits and costs](docs/economics.md), [issuer notices](docs/notices.md) and unresolved exits. |
+| Did the model add value? | Audit [original predictions](docs/forecasts.md) against simple controls. Compare [profitable fills](docs/shortlist.md) separately from correct price calls. |
+| How did a saved screen perform? | [Check one decision](docs/snapshots.md#compare-one-economic-screen) against its original pool and benchmark, including missing data and doubled costs. Try [agent prompts in four languages](docs/agents.md#ask-in-your-language). |
+| Would a profit filter help? | [Compare the original picks and two filters](docs/profit.md#test-profit-and-sale-price-together) at normal and doubled costs. Separate changes in the mix of winners from improvements in prediction. |
+| Does the stop look unusually wide? | [Compare the stop with recent volatility](docs/stops.md) and test whether this measurement helped on later sales. |
+| Did the stock sell higher and still lose money? | [Inspect a past sale](docs/picks.md#check-the-last-sale) and grade the sale-price and profit forecasts separately. |
+| Did a revised model help the portfolio? | [Replay a previous forecast book](docs/stops.md#compare-against-recorded-forecasts) and trace the gain or shortfall to changed holdings, sizes and costs. |
+| Did the recorded intraday setup exist at the time? | [Rebuild the signal](docs/intraday.md) from one-minute evidence and check its pattern, stop and target. |
+| Did momentum improve the forecast? | Filter [picks by RSI change](docs/picks.md#compare-rsi-at-two-decisions) and [test the extra input](docs/rsi.md) on the same historical sales and cash accounts. |
+| Why was a stock skipped intraday? | [Replay the full shortlist](docs/minute_replay.md) through a delay, thin volume, failed liquidation and cost checks. Compare technical and turnover rankings. |
 
 ## Try a fictional market
 
-Use Python 3.11 or newer in a virtual environment. The repository is named `stocklab`. The CLI is `stock-pick-lab` and the Python module is `stock_pick_lab`.
+Use Python 3.11 or newer in a virtual environment. The short command `stocklab` and the original `stock-pick-lab` command run the same toolkit. Existing MCP settings and Python imports continue to work.
 
 ```sh
 git clone https://github.com/DattaDhebe/stocklab.git
 cd stocklab
 python -m pip install ".[mcp]"
-stock-pick-lab demo --market us --output demo.csv
-stock-pick-lab overview --data demo.csv --as-of 2025-12-31 --benchmark INDEX:DEMO_US
-stock-pick-lab screen --data demo.csv --as-of 2025-12-31 --benchmark INDEX:DEMO_US --limit 3
-stock-pick-lab analyze --ticker XNAS:ALPHA --data demo.csv --as-of 2025-12-31 --benchmark INDEX:DEMO_US
-stock-pick-lab backtest --data demo.csv --as-of 2025-12-31 --benchmark INDEX:DEMO_US --limit 3 --horizon 5 --cost-bps 20
+stocklab demo --market us --output demo.csv
+stocklab overview --data demo.csv --as-of 2025-12-31 --benchmark INDEX:DEMO_US
+stocklab screen --data demo.csv --as-of 2025-12-31 --benchmark INDEX:DEMO_US --limit 3
+stocklab pick-stocks --data demo.csv --as-of 2025-12-31 --benchmark INDEX:DEMO_US --basis technical --direction rise --compare-sessions 5 --limit 2
+stocklab analyze --ticker XNAS:ALPHA --data demo.csv --as-of 2025-12-31 --benchmark INDEX:DEMO_US
+stocklab backtest --data demo.csv --as-of 2025-12-31 --benchmark INDEX:DEMO_US --limit 3 --horizon 5 --cost-bps 20
 ```
 
-For the CLI alone, install with `python -m pip install .`. Analysis commands return JSON. The demo generates eight fictional stocks, one benchmark and 450 weekdays. The example screen above has four eligible and four excluded listings. The replay has 50 complete five-session windows. These numbers help you verify the installation. All prices in the demo are synthetic.
+For the CLI alone, install with `python -m pip install .`. Windows installations include time zone data. Analysis commands return JSON. The demo generates eight fictional stocks, one benchmark and 450 weekdays. The example screen above has four eligible and four excluded listings. The replay has 50 complete five-session windows. These numbers help you verify the installation. All prices in the demo are synthetic.
+
+## Replay a decision with dated evidence
+
+Try a second example with issuer identities, local session times, a shortened session, reviewed action coverage, financial statements and scored news. The `full` selector checks 253 sessions before ranking. No provider key is needed.
+
+```sh
+stock-pick-lab demo --market uk --format evidence --output uk.evidence.json
+stock-pick-lab data-health --evidence uk.evidence.json --as-of 2025-12-31 --selector full
+stock-pick-lab screen --evidence uk.evidence.json --as-of 2025-12-31 --selector full --limit 3
+stock-pick-lab pick-stocks --evidence uk.evidence.json --as-of 2025-12-31 --selector full --direction fall
+stock-pick-lab analyze --evidence uk.evidence.json --as-of 2025-12-31 --selector full --ticker XLON:ALPHA
+stock-pick-lab compare-strategies --evidence uk.evidence.json --as-of 2025-12-31 --selector full
+```
+
+Start with the decision time and missing sessions. Read `normal.top_3` alongside the eligible pool, cash, trend, fixed random and benchmark comparisons. Inspect `doubled` for sensitivity to costs. Only `shared_cash` enforces one account budget. The [five-session method](docs/economics.md) explains why a trade can stay unresolved.
+
+When new prices arrive, [extend the local history](docs/collection.md) with a complete or incremental export. Inspect missing sessions, issuer conflicts and newly received corrections before using the next screen. An identical retry adds zero rows.
+
+To see how an announcement could change a decision, [compare two issuer notice timings](docs/notices.md). The example follows the same stock through a skipped entry and an early exit. Check `decision_coverage` for missing inputs that could have changed earlier watchlists.
+
+Use [itemized transaction charges](docs/charges.md) for per-fill minimums, same-session stop sales, currency rounding and taxes on commissions. To check how much of a hypothetical portfolio belongs to the same issuer across exchanges, run the [exposure example](docs/exposure.md) with dated issuer links and foreign exchange rates. It values the supplied positions at a common cutoff and withholds totals when required evidence is missing.
 
 ## Choose a market
 
@@ -40,7 +140,7 @@ For the CLI alone, install with `python -m pip install .`. Analysis commands ret
 | Japan | `--market japan` | `XTKS:ALPHA` | `INDEX:DEMO_JP` |
 | India | `--market india` | `NSE:ALPHA` | `INDEX:NIFTY50` |
 
-These are examples. Bring your own exchange code and authorized data using the [CSV guide](docs/data.md). It covers single-symbol exports, multi-exchange files and Indian UDiFF bhavcopies. A screen needs at least 200 sessions. If multiple exchanges are present, choose one with `--exchange`. Use a consistent currency and price basis within that venue.
+Bring your own exchange code and authorized data using the [CSV guide](docs/data.md). It covers single-symbol exports, multi-exchange files and Indian UDiFF bhavcopies. The default screen needs 200 sessions. If multiple exchanges are present, choose one with `--exchange`. Use a consistent currency and price basis within that venue. For actual local calendars, quote conversions, limits, actions or receipt times, provide a [dated evidence file](docs/evidence.md).
 
 ## Connect Codex, Claude Code or another MCP client
 
@@ -54,8 +154,14 @@ stock-pick-lab serve --data demo.csv --exchange XNAS --as-of 2025-12-31 --benchm
 | --- | --- |
 | `market_overview` | Data cutoff, exchange, coverage and breadth above the 50- and 200-session averages |
 | `screen_stocks` | Ranked watchlist, component scores and reasons for exclusion |
+| `pick_stocks` | Current and previous direction, report updates, forecast history, conditional entry, stop, target and six scenarios |
 | `analyze_stock` | Trend, momentum, volatility, volume, benchmark strength and hypothetical risk levels |
 | `backtest_picks` | After-cost hit rate, sample size, drawdown, uncertainty and comparisons with the eligible pool and benchmark |
+| `data_health` | Coverage, missing sessions, provenance and unresolved observations |
+| `explain_rejection` | Listing-level requirements, measured features and reasons |
+| `paper_plan` | Conditional size, stop, loss budget and exit assumptions |
+| `compare_strategies` | Top one and three, controls, separate shared-capital simulation and doubled costs |
+| `evaluate_forward` | Status and results of a saved screen configured with `serve --snapshot` |
 
 The agent can query only the snapshot chosen at startup. Its tools cannot submit orders or change the source files. Tool output may be sent to the client's model provider. Check your data permissions first.
 
@@ -65,16 +171,21 @@ For reusable instructions, install the [agent skill](skills/stock-pick-lab/SKILL
 
 1. Review the [screening rules](docs/method.md). A relative rank is meaningful only within the eligible group. An empty watchlist is a valid result.
 2. Compare the picks with all eligible stocks at the same dates, then repeat with higher costs. Look at unresolved outcomes and spare cash alongside hit rate. See [how to read a replay](docs/replay.md).
-3. [Save a dated screen](docs/snapshots.md) before the next session. Evaluate it later with additional observations. Preserve failed and unselected listings.
+3. [Save a dated screen](docs/snapshots.md) before the next session. Evaluate it later with additional observations. [Audit multiple captures](docs/archive.md) without dropping missing or unfilled selections.
+4. For a prospective comparison, [freeze the schedule](docs/study.md) before the first signal. The optional witness verifier checks signed registration and capture receipts. It also compares funded exposure, drawdown and controls over exactly the scheduled dates.
+5. [Record an external model's forecasts](docs/forecasts.md) before the next open. The offline example shows how to compare [fifth-close direction and net profit](docs/shortlist.md). A correct prediction of a loss can raise classification accuracy while contributing no profitable picks.
+6. Review [probability calibration](docs/validation.md), [price direction](docs/direction.md) and [within-date rankings](docs/ranking.md) separately. A win means a completed fill earned a strictly positive return after costs. An 80% win rate is a research question. No hit rate is promised or verified.
 
-This is a research tool. It has no bundled live feeds, certified exchange calendars, automatic FX or corporate-action adjustments, trained prediction model or broker connection. Verify data quality and market-specific costs. A historical simulation cannot establish a future return.
+This is a research tool. It has no bundled live feeds, certified exchange calendars, automatic FX, approved forecasting model or broker connection. The evidence reader handles documented splits and cash dividends. Check local rules, fees and data rights before interpreting any result.
+
+**Keep the original build with your study.** Economic records now identify the calculation code used to create them. Use [verify-release](docs/snapshots.md#keep-a-replayable-build) to check a retained wheel before replay. Older unpinned studies require their original software.
 
 ## Develop
 
 [Help a first-time user troubleshoot overlapping CSV files](https://github.com/DattaDhebe/stocklab/issues/2) · [Project roadmap](https://github.com/DattaDhebe/DattaDhebe/blob/main/ROADMAP.md)
 
 ```sh
-python -m pip install ".[mcp]"
+python -m pip install ".[mcp,witness]"
 python -m unittest discover -s tests -v
 ```
 

@@ -3,9 +3,10 @@
 import json
 import unittest
 from datetime import date, timedelta
+from decimal import Inexact, localcontext
 
 from stock_pick_lab.data import Bar
-from stock_pick_lab.replay import backtest
+from stock_pick_lab.replay import _path, backtest
 from stock_pick_lab.research import LOOKBACK
 
 
@@ -34,6 +35,53 @@ class Tape:
 
 
 class ReplayTest(unittest.TestCase):
+    def test_small_gain_loss_and_exact_fee_tie_are_distinct(self):
+        tape = Tape(3)
+        for i, close in enumerate((100.10000000001, 100.1, 100.09999999999)):
+            tape.bar(i, close=close)
+        with localcontext() as context:
+            context.prec = 4
+            context.traps[Inexact] = True
+            result = backtest(tape, 1, 1, 10)
+            self.assertEqual(context.prec, 4)
+        for arm in ("picks", "watch_pool"):
+            self.assertEqual(result[arm]["resolved_trades"], 3)
+            self.assertEqual(result[arm]["wins"], 1)
+            self.assertEqual(result[arm]["profit_factor"], 1)
+        self.assertEqual([row["net_return"] for row in result["recent_picks"]], [1e-13, 0, -1e-13])
+
+    def test_fractional_basis_points_are_converted_before_float_division(self):
+        tape = Tape(1, benchmark="INDEX:X")
+        for ticker in tape.series:
+            tape.bar(0, name=ticker, close=100.003)
+        result = backtest(tape, 1, 1, .3)
+        self.assertEqual(result["picks"]["wins"], 0)
+        self.assertIsNone(result["picks"]["profit_factor"])
+        self.assertEqual(result["picks"]["total_return_pct"], 0)
+        self.assertEqual(result["benchmark"]["total_return_pct"], 0)
+        self.assertEqual(result["recent_picks"][0]["net_return"], 0)
+
+    def test_nonfinite_window_never_turns_into_loss_or_disappears_after_a_gap(self):
+        for bad in (float("nan"), float("-inf"), float("inf")):
+            for windows in ([bad], [None, bad], [-1., bad]):
+                with self.subTest(windows=windows), self.assertRaises(ValueError):
+                    _path(windows)
+        self.assertIsNone(_path([.25, None, .5])["total_return_pct"])
+        self.assertEqual(_path([.25, -1.])["max_drawdown_pct"], 100)
+
+    def test_fee_below_reportable_return_range_never_becomes_breakeven(self):
+        with self.assertRaisesRegex(ValueError, "numeric range"):
+            backtest(Tape(1), 1, 1, cost_bps=5e-324)
+
+    def test_partial_signal_coverage_does_not_erase_a_valid_pick(self):
+        tape = Tape(5)
+        original = tape.candidates
+        tape.candidates = lambda i: [*original(i), {"status": "NO_TRADE", "reasons": ["history_gap"]}]
+        result = backtest(tape)
+        self.assertEqual(result["decision_coverage"]["dates_with_picks_and_gaps"], 1)
+        self.assertEqual(result["decision_coverage"]["dates_by_reason"], {"history_gap": 1})
+        self.assertEqual(result["picks"]["outcomes"], {"time": 1})
+
     def test_next_open_time_exit_costs_no_overlap_and_unused_tail(self):
         tape = Tape(5)
         tape.bar(0, opening=105, high=106, close=103)

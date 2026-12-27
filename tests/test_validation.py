@@ -1,0 +1,235 @@
+"""Fictional research cohorts. No network, real forecasts or fitted parameters."""
+
+import json
+import math
+import tempfile
+import unittest
+from datetime import date, timedelta
+from pathlib import Path
+from unittest.mock import patch
+
+from stock_pick_lab.validation import paired_uncertainty, review_file, review_trial
+
+
+def day(index):
+    return (date(2019, 1, 1) + timedelta(days=index * 10)).isoformat()
+
+
+def example(exchange="XTKS"):
+    rows = []
+    for index in range(120):
+        for listing in range(3 if 20 <= index < 80 else 2):
+            rows.append({
+                "date": day(index), "ticker": f"{exchange}:00{listing}",
+                "probability": 0.75 if index >= 60 else None,
+                "state": "completed", "end": day(index + 0.6), "known": day(index + 0.7),
+                "net": 0.01 if listing == 0 else 0, "double_net": -0.01,
+            })
+    return {
+        "format": 1, "trial": "example", "model": "external-v1", "policy": "fixed-v1",
+        "source": "fixture-v1", "kind": "synthetic", "exchange": exchange,
+        "horizon_sessions": 5, "registered_on": day(-1), "as_of": day(120),
+        "starts": {"fit": day(0), "calibration": day(40), "policy": day(60),
+                   "outer_test": day(80), "holdout": day(130)},
+        "rows": rows,
+    }
+
+
+def pending(row):
+    row.update(state="unresolved", net=None, double_net=None, end=None, known=None)
+
+
+class TrialTests(unittest.TestCase):
+    def test_correctly_predicting_nonwins_cannot_raise_the_hit_rate(self):
+        for venue in ("XNAS", "XLON", "XTKS", "NSE"):
+            trial = example(venue)
+            for row in trial["rows"]:
+                if row["date"] >= day(80):
+                    row["probability"] = 0.1
+            outer = review_trial(trial)["outer"]
+            stressed = outer["double_net"]
+            self.assertEqual(stressed["hit_rate_pct"], 0)
+            self.assertEqual(stressed["classification"]["accuracy_pct"], 100)
+            self.assertEqual(stressed["classification"]["true_nonwins"], 80)
+            self.assertEqual(stressed["classification"]["predicted_wins"], 0)
+            self.assertEqual(outer["net"]["classification"]["missed_wins"], 40)
+            self.assertEqual(outer["net"]["classification"]["fit_rate_accuracy_pct"], 50)
+
+    def test_forecast_ties_and_no_gain_are_distinct(self):
+        trial = example()
+        for row in trial["rows"]:
+            if row["date"] >= day(80):
+                row["probability"] = 0.5 if row["date"] < day(100) else 0.4
+        report = review_trial(trial)["outer"]["net"]
+        self.assertEqual(report["classification"], {
+            "threshold": 0.5, "predicted_wins": 40, "true_wins": 20,
+            "false_wins": 20, "missed_wins": 20, "true_nonwins": 20,
+            "accuracy_pct": 50, "fit_rate_accuracy_pct": 50,
+        })
+        self.assertEqual(report["completed"], 80)
+
+    def test_minimum_counts_and_cost_stress_for_same_forecasts(self):
+        for venue in ("NSE", "XNAS", "XLON", "XTKS"):
+            with self.subTest(venue=venue):
+                result = review_trial(example(venue))
+                self.assertEqual(result["status"], "diagnostic_only")
+                self.assertFalse(result["probability_available"])
+                self.assertFalse(result["automatic_promotion"])
+                self.assertEqual(result["support"]["completed"], 300)
+                base = result["outer"]["net"]
+                self.assertEqual(base["hit_rate_pct"], 50)
+                self.assertEqual(base["wins"], 40)
+                self.assertEqual(base["hypothesis_pct"], 80)
+                self.assertLess(base["wilson_95_pct"][1], 80)
+                self.assertAlmostEqual(base["brier"], 0.3125)
+                self.assertAlmostEqual(base["log_loss"], -math.log(0.75 * 0.25) / 2)
+                self.assertEqual(base["bins"][3]["observed"], 0.5)
+                self.assertEqual(base["bins"][3]["completed"], 80)
+                self.assertEqual(base["policy_supported"], 80)
+                self.assertEqual(result["outer"]["double_net"]["wins"], 0)
+                self.assertEqual(result["outer"]["double_net"]["policy_supported"], 0)
+                self.assertEqual(result["outer"]["double_net"]["brier"], 0.75**2)
+                json.dumps(result, allow_nan=False)
+
+    def test_equal_date_weight_and_unfilled_exclusion(self):
+        manifest = example()
+        row = manifest["rows"][-1]
+        manifest["rows"].append({**row, "ticker": "XTKS:003", "net": 0.01})
+        manifest["rows"].append({**row, "ticker": "XTKS:004", "state": "unfilled",
+                                 "net": None, "double_net": None})
+        result = review_trial(manifest)
+        scores = result["outer"]["net"]
+        self.assertEqual(result["support"]["unfilled"], 1)
+        self.assertAlmostEqual(scores["hit_rate_pct"], 4100 / 81, places=5)
+        self.assertAlmostEqual(scores["bins"][3]["observed"], (39 * 0.5 + 2 / 3) / 40)
+        self.assertEqual(scores["vs_fit_rate"]["reason"], "missing_pair")
+
+    def test_availability_purges_whole_date_and_counts_after_purge(self):
+        manifest = example()
+        manifest["rows"][0]["known"] = day(40)
+        result = review_trial(manifest)
+        self.assertEqual(result["status"], "insufficient_evidence")
+        self.assertEqual(result["support"]["purged_dates"], 1)
+        self.assertEqual(result["support"]["completed"], 298)
+        self.assertEqual(result["support"]["distinct_dates"], 119)
+        self.assertIsNone(result["outer"])
+
+    def test_missing_outcome_blocks_even_when_enough_others(self):
+        manifest = example()
+        row = {**manifest["rows"][0], "ticker": "XTKS:004"}
+        pending(row)
+        manifest["rows"].append(row)
+        result = review_trial(manifest)
+        self.assertEqual(result["support"]["unresolved"], 1)
+        self.assertIn("unresolved", result["blockers"])
+        self.assertIsNone(result["outer"])
+
+    def test_independent_stage_floors_and_cohort_span(self):
+        trial = example()
+        trial["starts"]["calibration"] = day(59)
+        self.assertIn("calibration_support", review_trial(trial)["blockers"])
+        trial = example()
+        for row in trial["rows"]:
+            if day(40) <= row["date"] < day(60):
+                row["net"] = 0
+        self.assertIn("calibration_classes", review_trial(trial)["blockers"])
+        trial = example()
+        trial["rows"] = [row for row in trial["rows"] if row["date"] >= day(10)]
+        self.assertIn("cohort_span_days", review_trial(trial)["blockers"])
+
+    def test_invalid_data_never_counts_as_support(self):
+        for patch_row in ({"ticker": "XLON:123"}, {"ticker": "XTKS:000"},
+                          {"probability": True}, {"probability": -1}, {"probability": math.nan},
+                          {"net": math.inf}, {"state": "unfilled"}, {"known": day(121)},
+                          {"date": day(130)}, {"double_net": 1}, {"end": day(119)}):
+            with self.subTest(patch_row=patch_row), self.assertRaises(ValueError):
+                manifest = example()
+                manifest["rows"][-1].update(patch_row)
+                review_trial(manifest)
+        for changes in ({"registered_on": day(80)}, {"as_of": day(130)},
+                        {"horizon_sessions": 15}, {"format": True}, {"holdout_rows": []}):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                review_trial({**example(), **changes})
+
+    def test_resume_maturation_and_reject_rewritten_history(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source, checkpoint = Path(tmp) / "source.json", Path(tmp) / "review.json"
+            trial = example()
+            pending(trial["rows"][-1])
+            source.write_text(json.dumps(trial))
+            first = review_file(source, checkpoint)
+            self.assertFalse(first["reused"])
+            previous = checkpoint.read_bytes()
+            trial["rows"].reverse()
+            source.write_text(json.dumps(trial))
+            with patch("stock_pick_lab.validation.review_trial", side_effect=AssertionError):
+                self.assertTrue(review_file(source, checkpoint)["reused"])
+            self.assertEqual(previous, checkpoint.read_bytes())
+            trial = example()
+            trial["as_of"] = day(121)
+            trial["rows"][-1]["known"] = day(121)
+            source.write_text(json.dumps(trial))
+            second = review_file(source, checkpoint)
+            self.assertEqual(second["status"], "diagnostic_only")
+            self.assertEqual(second["matured"], 1)
+            self.assertEqual(len(json.loads(checkpoint.read_text())["history"]), 2)
+            previous = checkpoint.read_bytes()
+            for change in ({"probability": 0.1}, {"net": 0.015}, {"ticker": "XTKS:100"}):
+                trial = example()
+                trial["as_of"] = day(121)
+                trial["rows"][-1].update(known=day(121), **change)
+                source.write_text(json.dumps(trial))
+                with self.assertRaises(ValueError):
+                    review_file(source, checkpoint)
+                self.assertEqual(previous, checkpoint.read_bytes())
+
+    def test_corrupt_checkpoint_and_duplicate_fields_fail_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source, checkpoint = Path(tmp) / "source.json", Path(tmp) / "review.json"
+            source.write_text('{"format":1,"format":1}')
+            with self.assertRaisesRegex(ValueError, "Duplicate"):
+                review_file(source, checkpoint)
+            source.write_text(json.dumps(example()))
+            checkpoint.write_text('{"unrelated":1}')
+            with self.assertRaises(ValueError):
+                review_file(source, checkpoint)
+            self.assertEqual(checkpoint.read_text(), '{"unrelated":1}')
+
+    def test_later_empty_review_closes_dates_to_backfills(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source, checkpoint = Path(tmp) / "source.json", Path(tmp) / "review.json"
+            trial = example()
+            source.write_text(json.dumps(trial))
+            review_file(source, checkpoint)
+            trial["as_of"] = day(124)
+            source.write_text(json.dumps(trial))
+            with patch("stock_pick_lab.validation.review_trial", side_effect=AssertionError):
+                self.assertTrue(review_file(source, checkpoint)["reused"])
+            late = {**trial["rows"][-1], "date": day(123)}
+            pending(late)
+            trial["rows"].append(late)
+            source.write_text(json.dumps(trial))
+            with self.assertRaisesRegex(ValueError, "backfill"):
+                review_file(source, checkpoint)
+
+
+class BlockTests(unittest.TestCase):
+    def test_date_aligned_deterministic_intervals(self):
+        x = [i / 100 for i in range(80)]
+        self.assertEqual(paired_uncertainty(x, x), paired_uncertainty(x, x))
+        result = paired_uncertainty(x, [0] * len(x))
+        self.assertEqual(result, paired_uncertainty(x, [0] * len(x)))
+        self.assertEqual([b["length"] for b in result["blocks"]], [5, 10, 20])
+        for b in result["blocks"]:
+            self.assertLess(b["lower"], 0.395)
+            self.assertGreater(b["upper"], 0.395)
+        self.assertEqual(paired_uncertainty(x, x)["blocks"][0]["lower"], 0)
+
+    def test_insufficient_or_unknown_pairs(self):
+        self.assertIsNone(paired_uncertainty([0] * 79, [0] * 79)["blocks"])
+        missing = paired_uncertainty([0] * 80, [0] * 79 + [None])
+        self.assertIsNone(missing["mean_excess"])
+        self.assertIsNone(missing["blocks"])
+        for values in ([1, 2], [False], [math.inf]):
+            with self.assertRaises(ValueError):
+                paired_uncertainty([0], values)

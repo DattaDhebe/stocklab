@@ -15,10 +15,162 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
-      - run: python -m pip install ".[mcp]"
+      - run: python -m pip install ".[mcp,witness]"
       - run: python -m unittest discover -s tests -v
+      - run: python -m pip wheel --no-deps --wheel-dir "${{ runner.temp }}/wheel" .
       - name: Check the installed command outside the source tree
         working-directory: ${{ runner.temp }}
         run: |
-          stock-pick-lab demo --market us --output demo.csv
+          stocklab demo --market us --output demo.csv
+          stocklab dashboard --demo us --output report.html > dashboard.json
+          stocklab dashboard --data demo.csv --as-of 2025-12-31 --benchmark INDEX:DEMO_US --output report.svg
+          python -c 'import json, pathlib, xml.etree.ElementTree as ET; d = json.load(open("dashboard.json")); assert d["windows"] == 50 and not d["verified_accuracy"] and "Doubled costs" in pathlib.Path("report.html").read_text() and ET.parse("report.svg").getroot().tag.endswith("svg")'
+          stocklab screen --data demo.csv --as-of 2025-12-31 --benchmark INDEX:DEMO_US > short.json
+          stock-pick-lab screen --data demo.csv --as-of 2025-12-31 --benchmark INDEX:DEMO_US > long.json
+          cmp short.json long.json
           stock-pick-lab overview --data demo.csv --as-of 2025-12-31 --exchange XNAS --benchmark INDEX:DEMO_US
+          stock-pick-lab demo --market uk --format evidence --output demo.evidence.json
+          stocklab demo --market japan --format renames --output change.renames.json
+          stocklab review-renames --evidence change.evidence.json --renames change.renames.json --as-of 2025-12-31 > history.json
+          python -c 'import json; r = json.load(open("history.json")); assert r["changes"][0]["feature_dates"] == 14 and r["overall"]["normal"]["added"]["rows"] > 0 and r["comparison"]["status"] == "insufficient_evidence" and not r["automatic_promotion"]'
+          stocklab forecast-capacity --evidence demo.evidence.json --selector full --as-of 2025-06-30 --windows 40 --cadence 1 --reservation-bytes 30000 --source-bytes 200 --free-bytes 250000 > forecast-room.json
+          python -c 'import json; r = json.load(open("forecast-room.json")); assert r["schedule"]["additional"] == 7 and r["horizons"]["positional"]["disjoint_with_terminal"] == 1 and r["planning_only"]'
+          stock-pick-lab demo --market uk --format minute-panel --output sample.intraday.json
+          stock-pick-lab replay-intraday --input sample.intraday.json --output saved.intraday.json > initial.json
+          stock-pick-lab replay-intraday --input sample.intraday.json --minute-record saved.intraday.json > checked.json
+          python -c 'import json; r = json.load(open("checked.json")); a = r["accounts"][0]; assert r == json.load(open("initial.json")) and r["synthetic"] and a["completed"] == 2 and a["counts"]["buy_rejected"] == 1 and not r["verified_accuracy"]'
+          stock-pick-lab demo --market uk --format sales --output demo.sales.json
+          stock-pick-lab demo --market uk --format sale-chain --output demo.chain.json
+          stock-pick-lab review-sales --evidence demo.evidence.json --paper-sales demo.chain.json --as-of 2025-12-31 > chain.json
+          python -c 'import json; c = json.load(open("chain.json"))["chain"]; assert c["matched_sales"] == 3 and c["disputed_sales"] == 1'
+          stock-pick-lab review-sales --evidence demo.evidence.json --paper-sales demo.sales.json --as-of 2025-12-31 --sales-limit 0 > sales.json
+          python -c 'import json; r = json.load(open("sales.json")); p = r["price"]; assert p["completed"] == 3 and p["wins"] == p["losses"] == p["breakeven"] == r["states"]["open"] == 1 and not r["details"] and not r["verified_accuracy"]'
+          stock-pick-lab data-health --evidence demo.evidence.json --as-of 2025-12-31
+          stock-pick-lab review-reactions --evidence demo.evidence.json --as-of 2025-12-31 --reaction-limit 1 > reactions.json
+          python -c 'import json; r = json.load(open("reactions.json")); s = r["available"]["sentiment"]; assert s["groups"] > 1 and len(s["details"]) == 1 and s["spacing"]["5"]["excluded"]["groups"] and not r["verified_accuracy"]'
+          python -c 'import json; t = json.load(open("reactions.json"))["available"]["sentiment"]["follow_ups"]["5"]; assert t["observed"]["groups"] == t["all"]["groups"] == 8 and t["single_report"]["paired"] == 0'
+          stock-pick-lab capture --evidence demo.evidence.json --selector full --as-of 2025-12-24 --policy economic --output uk.snapshot.json
+          stock-pick-lab evaluate --evidence demo.evidence.json --selector full --as-of 2025-12-30 --snapshot uk.snapshot.json > pending.json
+          stock-pick-lab evaluate --evidence demo.evidence.json --selector full --as-of 2025-12-31 --snapshot uk.snapshot.json > mature.json
+          python -c 'import json; p = json.load(open("pending.json")); assert p["diagnostic_status"] == "pending" and p["normal"] is p["doubled"] is None'
+          python -c 'import json; r = json.load(open("mature.json")); assert r["status"] == "evaluated" and not r["verified_accuracy"] and r["normal"]["picks"]["completed"] == r["summary"]["completed"] and r["doubled"]["vs_benchmark"] is not None'
+          stock-pick-lab demo --format quotes --market uk --output demo.quotes.json
+          stock-pick-lab review-quotes --evidence demo.evidence.json --as-of 2025-12-31 --quotes demo.quotes.json > quotes.json
+          python -c 'import json; c = json.load(open("quotes.json"))["counts"]; assert c["requested"] == 2 and c["discrepancy"] == c["receipt_only"] == 1'
+          stocklab demo --format risk --market uk --output demo.risk.json
+          stocklab review-risk --evidence demo.evidence.json --as-of 2025-12-31 --risk-book demo.risk.json > demo.risk-review.json
+          python -c 'import json; r = json.load(open("demo.risk-review.json")); assert r["synthetic"] and not r["trading_authority"] and [x["status"] for x in r["reviews"]] == ["clear", "suspended", "suspended"]'
+          stock-pick-lab extend-evidence --base demo.evidence.json --batch demo.evidence.json --output next.evidence.json
+          stock-pick-lab prepare-study --evidence next.evidence.json --as-of 2025-12-15 --selector full --windows 2 --output pilot.study.json
+          stock-pick-lab verify-release --record pilot.study.json --wheel wheel/stock_pick_lab-*.whl > release.json
+          python -c 'import json; r = json.load(open("release.json")); assert r["record_matches_wheel"] and r["installed_matches_record"]'
+          stock-pick-lab demo --format forecasts --compress --market japan --output practice > practice.json
+          study_id=$(python -c 'import json; print(json.load(open("practice.json"))["study_id"])')
+          stock-pick-lab forecast-status --evidence practice/demo.evidence.json --selector full --as-of 2025-12-24 --book practice/demo.forecast-book --study-id "$study_id" > status.json
+          stock-pick-lab forecast-calendar --evidence practice/demo.evidence.json --as-of 2025-12-24 > calendar.json
+          python -c 'import json; s = json.load(open("status.json")); c = json.load(open("calendar.json")); assert s["current"]["state"] == "recorded" and s["pending_outcomes"] and c["entry"] == s["calendar"]["entry"] and c["horizons"]["swing"]["missing_sessions"] == 10'
+          stock-pick-lab pick-stocks --evidence practice/demo.evidence.json --selector full --as-of 2025-12-22 --book practice/demo.forecast-book --study-id "$study_id" --basis forecast --previous-direction rise --direction non_rise --limit 1 > reversal.json
+          python -c 'import json; row, = json.load(open("reversal.json"))["matches"]; assert row["previous"]["forecast"]["probability"] == .6 and row["current"]["forecast"]["probability"] == .4'
+          stocklab review-forecasts --evidence practice/demo.evidence.json --selector full --as-of 2025-12-31 --book practice/demo.forecast-book --study-id "$study_id" --window-limit 1 > windows.json
+          python -c 'import json; s = json.load(open("windows.json"))["capacity"]["storage"]; assert s["stored_bytes"] + s["saved_bytes"] == s["original_bytes"] and s["saved_bytes"] > 0'
+          python -c 'import json; r = json.load(open("windows.json")); w = r["window_audit"]; assert w["total"] == r["elapsed_dates"] == w["omitted"] + 1 and len(w["windows"]) == 1 and not r["verified_accuracy"]'
+          stock-pick-lab demo --format forecast-sales --market japan --output linked > linked.json
+          linked_id=$(python -c 'import json; print(json.load(open("linked.json"))["study_id"])')
+          stock-pick-lab review-sales --evidence linked/demo.evidence.json --selector full --as-of 2025-12-31 --book linked/demo.forecast-book --study-id "$linked_id" --paper-sales linked/demo.sales.json > linked-sales.json
+          python -c 'import json; s = json.load(open("linked-sales.json")); assert s["decisions"]["disputed_lots"] == 2 and s["economic"]["completed"] == 1 and not s["verified_accuracy"]'
+          stock-pick-lab pick-stocks --evidence linked/demo.evidence.json --selector full --as-of 2025-12-17 --book linked/demo.forecast-book --study-id "$linked_id" --call-filter called > calls.json
+          python -c 'import json; c = json.load(open("calls.json")); assert c["matches"][0]["current"]["forecast"]["call_rank"] == 1'
+          stock-pick-lab demo --format funded --market us --output funded > funded.json
+          funded_id=$(python -c 'import json; print(json.load(open("funded.json"))["study_id"])')
+          stock-pick-lab review-forecasts --evidence funded/demo.evidence.json --selector full --as-of 2025-12-31 --book funded/demo.forecast-book --study-id "$funded_id" > audit.json
+          python -c 'import json; a = json.load(open("audit.json"))["funded_profit"]; assert a["coverage"]["mature"] == 2 and a["normal"]["sales"]["filtered"]["win_rate"] is None'
+          stock-pick-lab demo --format joint --market us --output joint > joint.json
+          joint_id=$(python -c 'import json; print(json.load(open("joint.json"))["study_id"])')
+          stock-pick-lab pick-stocks --evidence joint/demo.evidence.json --selector full --as-of 2025-12-24 --book joint/demo.forecast-book --study-id "$joint_id" --profit-filter joint_removed > removed.json
+          python -c 'import json; f = json.load(open("removed.json"))["matches"][0]["current"]["forecast"]; assert f["kept_for_funding"] and f["joint_reason"] == "below_half"'
+          stock-pick-lab pick-stocks --evidence joint/demo.evidence.json --selector full --as-of 2025-12-29 --book joint/demo.forecast-book --study-id "$joint_id" --prior-sale rise_no_win --prior-sale-accuracy correct --prior-profit-accuracy correct > sale.json
+          python -c 'import json; a = json.load(open("sale.json")); assert "XNAS:SPL_FLAT" in [m["ticker"] for m in a["matches"]]'
+          stock-pick-lab demo --market us --format stops --output distance.evidence.json
+          stock-pick-lab prepare-stops --evidence distance.evidence.json --selector full --as-of 2024-12-31 --windows 6 --holdout-start 2026-01-01 --output distance.study.json > plan.json
+          distance_id=$(python -c 'import json; print(json.load(open("plan.json"))["study_id"])')
+          stock-pick-lab verify-release --record distance.study.json --wheel wheel/stock_pick_lab-*.whl > distance-release.json
+          python -c 'import json; r = json.load(open("distance-release.json")); assert r["record_kind"] == "stop_plan" and r["record_matches_wheel"] and r["installed_matches_record"]'
+          stock-pick-lab review-stops --evidence distance.evidence.json --selector full --as-of 2025-02-12 --study distance.study.json --study-id "$distance_id" > distance.json
+          python -c 'import json; a = json.load(open("distance.json")); assert a["comparison"]["top_3"]["sales"] and a["status"] == "diagnostic_only" and not a["verified_accuracy"]'
+          stock-pick-lab pick-stocks --evidence distance.evidence.json --selector full --as-of 2025-02-12 --max-stop-sigma 4 > limited.json
+          python -c 'import json; a = json.load(open("limited.json")); assert a["filters"]["max_stop_sigma"] == 4 and 0 < a["matched"] < 3 and all(m["current"]["stop_distance"]["sigma"] <= 4 for m in a["matches"])'
+          stock-pick-lab demo --market uk --format stop-controls --compress --output recorded > recorded.json
+          ref_id=$(python -c 'import json; print(json.load(open("recorded.json"))["study_id"])')
+          stock-pick-lab review-forecasts --evidence recorded/demo.evidence.json --selector full --as-of 2025-02-12 --book recorded/demo.forecast-book --study-id "$ref_id" > prior.json
+          set_id=$(python -c 'import json; print(json.load(open("prior.json"))["reservation_set_id"])')
+          stock-pick-lab prepare-stops --evidence recorded/demo.evidence.json --selector full --as-of 2024-12-31 --windows 6 --holdout-start 2026-01-01 --reference-book recorded/demo.forecast-book --reference-id "$ref_id" --reference-set-id "$set_id" --output recorded.study.json > comparison.json
+          compare_id=$(python -c 'import json; print(json.load(open("comparison.json"))["study_id"])')
+          stock-pick-lab review-stops --evidence recorded/demo.evidence.json --selector full --as-of 2025-02-12 --study recorded.study.json --study-id "$compare_id" --reference-book recorded/demo.forecast-book > compared.json
+          python -c 'import json; r = json.load(open("compared.json")); assert r["recorded"]["reproduced"] and r["funded"]["normal"]["with_stop"]["vs_recorded"]["common_windows"] == 6 and not r["verified_accuracy"]'
+          stock-pick-lab demo --format horizons --market uk --output longer > longer.json
+          longer_id=$(python -c 'import json; print(json.load(open("longer.json"))["study_id"])')
+          stock-pick-lab pick-stocks --evidence longer/demo.evidence.json --selector full --as-of 2025-12-24 --book longer/demo.forecast-book --study-id "$longer_id" --horizon swing --horizon-filter disagree > disagreement.json
+          python -c 'import json; rows = json.load(open("disagreement.json"))["matches"]; assert rows and all(r["current"]["forecast"]["horizons"]["swing"]["judgment"] == "kept" for r in rows)'
+          stock-pick-lab review-forecasts --evidence longer/demo.evidence.json --selector full --as-of 2025-12-31 --book longer/demo.forecast-book --study-id "$longer_id" > horizons.json
+          python -c 'import json; h = json.load(open("horizons.json"))["horizons"]; assert h["positional"]["accuracy"] is None and h["swing"]["graded_sales"] == 0'
+          stock-pick-lab demo --format horizon-replay --market us --output historical > historical.json
+          historical_id=$(python -c 'import json; print(json.load(open("historical.json"))["study_id"])')
+          signal=$(python -c 'import json; print(json.load(open("historical.json"))["last_signal"])')
+          stocklab pick-stocks --evidence historical/demo.evidence.json --selector full --as-of "$signal" --book historical/demo.forecast-book --study-id "$historical_id" --horizon swing --feedback-filter reviewed --order-size 10 > reviewed.json
+          python -c 'import json; r = json.load(open("reviewed.json")); assert all(p["order_analysis"]["current"]["quantity"] == 10 and p["order_analysis"]["current"]["normal"]["probability"] is None for p in r["matches"])'
+          python -c 'import json; r = json.load(open("reviewed.json")); assert r["matches"] and all(p["feedback"]["current"]["signal_date"] == r["signal_date"] for p in r["matches"])'
+          stocklab pick-stocks --evidence historical/demo.evidence.json --selector full --as-of "$signal" --book historical/demo.forecast-book --study-id "$historical_id" --basis technical --direction rise --capital 1700 --limit 1 --affordable-first > individual.json
+          python -c 'import json; p = json.load(open("individual.json")); a = p["affordability"]; assert a["contested"] and a["selected"] == 1 and a["reviews"][0]["reason"] == "size_below_lot" and p["matches"][0]["affordability"]["original_rank"] == 2'
+          stocklab pick-stocks --evidence historical/demo.evidence.json --selector full --as-of "$signal" --book historical/demo.forecast-book --study-id "$historical_id" --basis technical --direction rise --capital 10000 --limit 2 --affordable-first > pair.json
+          slot=$(python -c 'import json; p = json.load(open("pair.json")); print(p["affordability"]["slot_refs"][p["matches"][1]["ticker"]])')
+          stocklab pick-stocks --evidence historical/demo.evidence.json --selector full --as-of "$signal" --book historical/demo.forecast-book --study-id "$historical_id" --basis technical --direction rise --capital 10000 --limit 1 --affordable-first --keep-slot "$slot" --pick-dashboard picks.html > kept.json
+          python -c 'import json, pathlib; p = json.load(open("kept.json")); a = p["affordability"]; c, = a["slot_checks"]; assert c["reason"] == "retained" and c["original_rank"] == 2 and c["slot"] == 1 and p["matches"][0]["ticker"] == c["ticker"] and "Retained" in pathlib.Path("picks.html").read_text(encoding="utf-8")'
+          stock-pick-lab replay-horizons --evidence historical/demo.evidence.json --selector full --as-of 2025-12-31 --book historical/demo.forecast-book --study-id "$historical_id" --detail-limit 0 --funded-horizons --peer-momentum --rsi-momentum --positive-feedback --quantity-model --opening-cap --forecast-deviation --training-spacing --gross-correction --stop-correction --account-dependence --order-dashboard orders.html > replayed.json
+          python -c 'import json, pathlib; r = json.load(open("replayed.json")); assert r["stop_review"]["unknown"] == 16 and not r["stop_review"]["verified_accuracy"] and "Stop distance correction" in pathlib.Path("orders.html").read_text() and all(s["stop_fit"]["sales"] == s["spaced"]["sales"] for s in r["funded"]["scenarios"])'
+          python -c 'import json; a = json.load(open("replayed.json"))["funded"]["account_dependence"]; o = next(g["overlap"]["completed"] for g in a["groups"] if g["horizon"] == "swing"); assert a["status"] == "complete" and a["controls_verified"] == 8 and o["appearances"] == 12 and o["distinct_signal_issuer"] == 3 and not a["verified_accuracy"]'
+          python -c 'import json, pathlib; r = json.load(open("replayed.json")); assert pathlib.Path("orders.html").stat().st_size > 1000 and r["gross_review"]["unknown"] == 10 and all(s["gross_fit"]["sales"] == s["spaced"]["sales"] and all(t["reconciled"] and not t["details"] for t in s["order_review"].values()) for s in r["funded"]["scenarios"])'
+          python -c 'import json; r = json.load(open("replayed.json")); assert r["spacing_review"]["unknown"] == 12 and r["swing"]["training_spacing"]["training"]["skipped_repeats"] == 9 and all(s["spacing_attribution"]["reconciled"] for s in r["funded"]["scenarios"])'
+          stocklab replay-horizons --evidence historical/demo.evidence.json --selector full --as-of 2025-12-31 --book historical/demo.forecast-book --study-id "$historical_id" --detail-limit 0 --funded-horizons --recency --order-dashboard recent.html > recent.json
+          stocklab demo --format slot-replay --market us --output slots > slots.json
+          slot_id=$(python -c 'import json; print(json.load(open("slots.json"))["study_id"])')
+          stocklab replay-horizons --evidence slots/demo.evidence.json --selector full --as-of 2025-12-31 --book slots/demo.forecast-book --study-id "$slot_id" --funded-horizons --slot-study --order-dashboard slots.html > slot-report.json
+          python -c 'import json, pathlib; r = json.load(open("slot-report.json")); f = r["funded"]; assert r["slot_review"]["swing"]["unknown"] == 10 and f["slot_screen"]["swing"]["feasible"] == 24 and [c["slot_sales"]["affordable"]["below_top_three"]["completed"] for c in f["scenarios"]] == [0, 1, 0, 0] and "Before the first three" in pathlib.Path("slots.html").read_text(encoding="utf-8")'
+          stocklab demo --format bonus-replay --market us --output bonus > bonus.json
+          bonus_id=$(python -c 'import json; print(json.load(open("bonus.json"))["study_id"])')
+          stocklab replay-horizons --evidence bonus/demo.evidence.json --selector full --as-of 2025-12-31 --book bonus/demo.forecast-book --study-id "$bonus_id" --funded-horizons --slot-study --order-dashboard bonus.html > bonus-report.json
+          python -c 'import json, pathlib; r = json.load(open("bonus-report.json")); a = r["slot_review"]["action_audit"]; assert (a["distinct_events"], a["compared"], a["below_control"]) == (1, 2, 1) and not a["credited"] and all(not c["affordable"]["complete"] and c["affordable"]["sales"]["completed"] == 0 for c in r["funded"]["scenarios"] if c["horizon"] == "swing") and "Delivery unverified" in pathlib.Path("bonus.html").read_text(encoding="utf-8")'
+          stocklab demo --format market-replay --market us --output market > market.json
+          market_id=$(python -c 'import json; print(json.load(open("market.json"))["study_id"])')
+          stocklab pick-stocks --evidence market/demo.evidence.json --selector full --as-of 2025-08-26 --breadth-context > breadth-picks.json
+          python -c 'import json; b = json.load(open("breadth-picks.json"))["prior_breadth"]; assert b["as_of"] == "2025-08-25" and b["gap_pp"] == -12.5 and b["measured"] == 8'
+          stocklab replay-horizons --evidence market/demo.evidence.json --selector full --as-of 2025-12-31 --book market/demo.forecast-book --study-id "$market_id" --funded-horizons --breadth-gap --order-dashboard breadth.html > breadth.json
+          python -c 'import json, pathlib; r = json.load(open("breadth.json")); s = r["funded"]["scenarios"][0]; p = s["breadth_orders"]["breadth"]; assert r["breadth_review"]["unknown"] == 12 and r["breadth_history"]["signal_dates"] == 6 and p["confirmed"] == 12 and p["isolated"]["completed"] == 8 and p["funded_sales"] == 3 and "Prior-session breadth gap" in pathlib.Path("breadth.html").read_text(encoding="utf-8")'
+          stocklab pick-stocks --evidence market/demo.evidence.json --selector full --as-of 2025-08-26 --market-context > conditions.json
+          python -c 'import json; c = json.load(open("conditions.json"))["market_conditions"]; assert c["prior_market"]["status"] == "unavailable" and c["same_market"]["status"] == "allowed" and not c["changes_picks"]'
+          stocklab replay-horizons --evidence market/demo.evidence.json --selector full --as-of 2025-12-31 --book market/demo.forecast-book --study-id "$market_id" --funded-horizons --market-filter --split-on 2025-08-27 --order-dashboard market.html > filtered.json
+          python -c 'import json, pathlib; r = json.load(open("filtered.json")); c = r["funded"]["scenarios"][0]["market_checks"]["prior_market"]; assert (c["proposals"], c["allowed"], c["refused"], c["unavailable"]) == (10, 4, 4, 2) and c["attribution"]["reconciled"] and not r["market_review"]["verified_accuracy"] and "Market conditions" in pathlib.Path("market.html").read_text(encoding="utf-8")'
+          python -c 'import json, pathlib; r = json.load(open("recent.json")); assert r["recency_review"]["unknown"] == 12 and r["swing"]["recency"]["details"] == [] and all(s["recent_vs_spaced"]["return_change_pp"] == 0 and s["recency_matches"]["recent"]["adjusted"] == 0 for s in r["funded"]["scenarios"]) and "Recency weighting" in pathlib.Path("recent.html").read_text(encoding="utf-8")'
+          python -c 'import json; r = json.load(open("replayed.json")); assert r["deviation_review"]["unknown"] == 12 and all(c["deviation"]["sales"] == c["refit"]["sales"] for c in r["funded"]["scenarios"])'
+          python -c 'import json; r = json.load(open("replayed.json")); assert r["opening_review"]["unknown"] == 8 and all(c["capped_vs_refit"] is not None and not c["opening_audit"]["details"] for c in r["funded"]["scenarios"])'
+          python -c 'import json; r = json.load(open("replayed.json")); assert r["quantity_review"]["unknown"] == 11 and all("quantity_audit" in c for c in r["funded"]["scenarios"])'
+          python -c 'import json; r = json.load(open("replayed.json")); assert r["feedback_review"]["unknown"] == 10 and all("funded_matches" in c for c in r["funded"]["scenarios"])'
+          python -c 'import json; r = json.load(open("replayed.json")); assert r["swing"]["rsi_momentum"]["comparison"]["normal"]["adjusted"] == 0 and all("rsi_vs_refit" in case for case in r["funded"]["scenarios"])'
+          python -c 'import json; r = json.load(open("replayed.json")); s = r["swing"]; assert s["peer_momentum"]["comparison"]["missing_market"] == s["mature"] and all(c["peers_vs_original"]["net_change"] == 0 for c in r["funded"]["scenarios"])'
+          python -c 'import json; pairs = json.load(open("replayed.json"))["funded"]["scenarios"]; assert len(pairs) == 4 and all(p["complete"] and p["difference"]["net_change"] == 0 for p in pairs)'
+          python -c 'import json; r = json.load(open("replayed.json")); assert not r["verified_accuracy"] and all(r[h]["latest"]["normal"]["all"]["completed"] > 0 and not r[h]["details"] for h in ("swing", "positional"))'
+          python -c 'import json; w = json.load(open("replayed.json"))["swing"]["walk_forward"]; assert w["released_sales"] == 0 and w["normal"]["completed"] == 0 and not w["automatic_promotion"]'
+          stocklab demo --format horizon-replay --market uk --output thin > thin.json
+          thin_id=$(python -c 'import json; print(json.load(open("thin.json"))["study_id"])')
+          stocklab replay-horizons --evidence thin/demo.evidence.json --selector full --as-of 2025-12-31 --book thin/demo.forecast-book --study-id "$thin_id" --detail-limit 0 --funded-horizons --opening-cap --account-dependence > thin-replay.json
+          python -c 'import json; a = json.load(open("thin-replay.json"))["funded"]["account_dependence"]; assert a["status"] == "incomplete" and "incomplete_control" in a["blocked_by"] and all(g["normal"] is None and g["doubled"] is None for g in a["groups"])'
+          python -c 'import json; r = json.load(open("thin-replay.json")); swing = [s for s in r["funded"]["scenarios"] if s["horizon"]=="swing"]; assert len(swing)==2 and all(s["capped"]["complete"] and s["refit"]["ending_cash"] is None and s["capped_vs_refit"] is None and s["opening_audit"] is None and s["refit"]["halt"]["attempt"]["available_shares"]==5 and s["refit"]["halt"]["attempt"]["required_shares"]==10 for s in swing)'
+          stock-pick-lab demo --market us --format interrupted --output gap > gap.json
+          gap_id=$(python -c 'import json; print(json.load(open("gap.json"))["study_id"])')
+          stock-pick-lab replay-horizons --evidence gap/demo.evidence.json --selector full --as-of 2025-12-31 --book gap/demo.forecast-book --study-id "$gap_id" --recover-sales --detail-limit 0 > gap-report.json
+          python -c 'import json; r = json.load(open("gap-report.json"))["positional"]["recovery"]; assert r["interrupted"]["normal"]["losses"] == 4 and r["expanded"]["normal"]["completed"] == 6 and not r["verified_accuracy"]'
+          stock-pick-lab demo --market india --format intraday --output demo.intraday.json
+          stock-pick-lab audit-intraday --input demo.intraday.json > minute-audit.json
+          python -c 'import json; a = json.load(open("minute-audit.json")); assert a["matched"] and a["minutes_used"] == 105 and not a["verified_execution"]'
+          stock-pick-lab compare-strategies --evidence demo.evidence.json --selector full --as-of 2025-12-31
+          stock-pick-lab setup --agent codex --skill --apply
+          stock-pick-lab setup --agent codex --skill --undo --apply

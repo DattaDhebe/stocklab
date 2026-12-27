@@ -1,0 +1,344 @@
+# Why a recovered account can still be suspended
+
+A paper account starts at 20,000, reaches a 5% loss and then finishes
+above its starting value. Did a proposal still fit the rules when it
+was checked again? `review-risk` answers that question for a single
+completed session. It compares two paths through the same holdings.
+
+## Try the fictional account
+
+Use a checkout containing `review-risk`. In a virtual environment, run
+`python -m pip install ".[mcp]"` from the repository root. Use a fresh
+working directory for these three commands.
+
+```sh
+stocklab demo --format evidence --market uk --output demo.evidence.json
+stocklab demo --format risk --market uk --output demo.risk.json
+stocklab review-risk --evidence demo.evidence.json --as-of 2025-12-31 --risk-book demo.risk.json
+```
+
+The two fictional sources agree throughout. The account holds 100
+shares and GBP 10,000 in cash. Each quoted penny is worth GBP 0.01.
+The first observation values the position at 100 × 10,000 × 0.01.
+
+| Observation | Raw price in pence | Equity in GBP | Margin above daily limit | Entry check |
+| --- | ---: | ---: | ---: | --- |
+| Initial check | 10,000 | 20,000 | 1,000 | `within_limits` |
+| Price falls | 9,000 | 19,000 | 0 | `suspended` |
+| Price recovers | 10,500 | 20,500 | 1,500 | `suspended` |
+
+A proposal to add 100 shares would use all GBP 10,000 at the first
+price. The assumed stop at 9,500 pence risks GBP 500 plus GBP 10 in
+costs. No shares change hands. At the last price the proposed entry
+would need GBP 10,500, even if the loss rule had never triggered.
+
+```mermaid
+flowchart TD
+    A[Opening balances and whole shares] --> B[Check both price reports]
+    B -->|Missing holding mark| C[Withhold a clear result for the session]
+    B -->|Complete| D[Revalue the account separately for each source]
+    D -->|Both reach the same limit| E[Record the first breach and suspend entries]
+    D -->|Sources disagree at a limit| C
+    D -->|Both below limits| F{Earlier breach or gap?}
+    F -->|Yes| G[Keep the earlier restriction]
+    F -->|No| H[Check proposed cost and loss at the stop]
+    B --> I[Report any carried exit trigger separately]
+```
+
+Switch both demo commands to `india`, `japan` or `us` with fresh output
+names. The examples keep the same local totals and use the selected
+exchange's own time zone, units, currency and lot size. They provide
+software checks only. They contain no completed sales or accuracy sample.
+
+## Size a new position
+
+Version 2 asks how much room remains **after the existing holdings
+reach their stops**. Use a checkout with the `risk-sizing` demo installed
+and run these commands in a fresh directory.
+
+```sh
+stocklab demo --format evidence --market uk --output market.json
+stocklab demo --format risk-sizing --market uk --output sizing.json
+stocklab review-risk --evidence market.json --as-of 2025-12-31 --risk-book sizing.json
+```
+
+Both fictional sources price the existing holding at GBP 100 per share.
+The new candidate costs GBP 40 in one report and GBP 40.50 in the other.
+The first account check has GBP 10,000 in cash. Even so, the proposed
+200 shares exceed its risk budget.
+
+```mermaid
+flowchart LR
+    A[GBP 20,000 equity] --> B[Open risk cap of GBP 1,100]
+    C[Entry debit of GBP 10,102] --> D[Holding risk of GBP 523.5916]
+    E[Net stop proceeds of GBP 9,578.4084] --> D
+    B --> F[GBP 576.4084 remains]
+    D --> F
+    F --> G[Primary allows 111 shares]
+    F --> H[Secondary allows 101 shares]
+    G --> I[101 shares fit both reports]
+    H --> I
+```
+
+Switch both demo commands to another market. Each row uses its own
+currency, quote units, lot size and fictional fees. The three columns
+show `reviews[].joint_quantity` for a fixed stop as the held price changes.
+
+| Market | Initial mark | Mark falls 2% | Mark rises 5% above initial |
+| --- | ---: | ---: | ---: |
+| US | 105 | 103 | 38 |
+| UK | 101 | 99 | 36 |
+| Japan | 100 | 100 | 0 |
+| India | 103 | 101 | 37 |
+
+When the held price rises, a fall back to the same stop would give up
+more value. This can reduce capacity for the new position. In the last
+Japanese comparison even a single 100-share lot exceeds the remaining
+limit. These are independent checks on frozen holdings. The first
+quantity never becomes a purchase in the second observation.
+
+### Supply the sizing inputs
+
+Start with the [book fields below](#supply-a-private-book). Set `format`
+to 2 and use the following changes. Use one listing per issuer, including
+the proposed new position.
+
+| Input | Version 2 meaning |
+| --- | --- |
+| `positions[]` | Add raw `entry` and `stop` prices in current share units and total paid `entry_cost` in settlement currency. A profitable holding can have a stop above its original entry. |
+| `proposal` | Give only `ticker`, `issuer`, requested `quantity` and raw `stop`. The requested whole lots cap the search. Omit the proposal to review existing risk alone. |
+| `max_trade_risk_bps`, `max_open_risk_bps`, `max_exposure_bps` | Three additional integer limits, each 1 to 10,000 basis points of current marked equity. |
+| Evidence manifest | Supply the [venue cost assumptions](economics.md) for future transactions. Include explicit zero rates when appropriate. Missing costs leave the stop budget unknown. |
+
+The review uses five basis points of adverse slippage on each future
+leg. For a holding it sells at the lower of the mark and the stop,
+less slippage and sale charges. For a proposal it prices a purchase
+at the current quote plus slippage and applies the full stop cost.
+When charges depend on session totals, the proposal reserves the larger
+of a same-session or separate-session bill. Existing holdings are
+carried in from the prior session.
+
+1. For each position, `mark_to_stop` measures further loss from the
+   current mark. `open_risk` measures loss from the higher of the mark
+   and the paid entry debit. Floor each loss at zero and sum by source.
+2. Subtract further loss from the daily and drawdown margins. Subtract
+   open risk from its own cap. This keeps a loss already reflected in
+   today's equity from consuming the daily allowance twice.
+3. Compare the candidate's debit with cash and remaining exposure.
+   Compare loss through its stop with all four loss allowances. A
+   positive allowance can be used exactly. An observed breach still
+   suspends new entries. See `failed_limits` for the requested quantity,
+   `sized` for the largest fitting lot count in shares and
+   `next_lot_limits` for the reasons one more lot fails.
+4. Use `joint_quantity` for the smaller of the two capacities, including
+   zero. Check `proposal_disagreement` when one source gives a different
+   verdict. A null quantity means the check is unavailable or was never
+   requested. A missing holding quote, an earlier suspension or an
+   unresolved exit on **any** holding prevents a joint size. A reached
+   stop or a conflict with carried protection persists after a rebound.
+   Individual estimates can still explain a limit during suspension.
+
+Actual gaps, volume restrictions and execution costs can worsen losses.
+This comparison cannot establish whether any shares could be purchased.
+
+## Supply a private book
+
+Use the version 1 `risk` demo as a template. Keep both the input and the
+report private. Supply a UTF-8 object up to 4 MiB. Write quantities,
+prices, balances and costs as JSON numbers. Monetary outputs use exact
+decimal strings so a display rounding decision cannot change a limit.
+
+| Field | Meaning |
+| --- | --- |
+| `format`, `synthetic`, `session`, `currency` | Integer 1, a boolean marking fictional inputs, the exchange date and the venue's currency |
+| `cash`, `unpaid_income` | Spendable cash and a separate nonnegative receivable in settlement currency. Include income in only one balance. |
+| `opening_equity`, `prior_peak` | Positive opening basis and a high water mark at least as large. A breach already present at the open counts. |
+| `prior_balances` | Optional [closing history](#check-the-opening-balance) for either book format. An empty array declares missing evidence. |
+| `daily_loss_bps`, `drawdown_bps` | Integer limits from 1 to 10,000 basis points. A value of 500 means 5%. |
+| `max_gap_pct` | Maximum difference between sources in percent, from 0 to 100 |
+| `positions` | One to 1,000 distinct holdings with `ticker`, `issuer` and positive whole-share `quantity` up to one trillion |
+| `proposal` | Optional single purchase with the same fields, a raw-unit `stop` and total `entry_cost` and `exit_cost` in settlement currency. Use a whole number of listing lots. |
+| `snapshots` | One to 100 complete [quote comparisons](quotes.md#supply-your-own-observations) in increasing time order with stable source roles |
+
+Use current session quantities after any opening split. Keep cash,
+unpaid income, holdings, proposal and any [carried exit
+levels](quotes.md#audit-protection-on-an-existing-paper-holding) fixed.
+A book with sales, deposits, intraday settlements or changes to the
+proposed quantity requires a separate analysis. The review cannot
+reconstruct those movements or roll positions into a new session. For
+multi-currency holdings use the [exposure report](exposure.md).
+
+To check for a disputed earlier price, include the optional
+[`selection` record](quotes.md) on the proposed listing in every
+snapshot. Keep the record unchanged. A changed price history adds
+`selection_changed` to `proposal_reasons`. Other missing or disputed
+evidence adds `selection_unavailable`. Both withhold proposal sizing.
+Check `reviews[].selection` for details. The existing holdings still
+receive their ordinary loss and protection checks.
+
+Each snapshot must request exactly the held listings plus any separate
+proposal. Include the same simulation flag in the book and the snapshots.
+Both reports need a recent exchange event for each valued listing.
+Advance event times for each source and stock. Each quote passes the
+usual issuer, calendar, freshness and gap checks at its comparison time.
+The session decision must also have a reviewed action inventory.
+A later inspection cannot repair a review that missed that decision.
+An unresolved opening adjustment prevents valuation. This is a
+retrospective review. A later inventory review cannot establish what
+was known during trading.
+
+## Check the opening balance
+
+To compare the opening values with earlier closes, add this field to
+either fictional UK book above. The amounts are in pounds. Use the
+existing `review-risk` command again.
+
+```json
+{
+  "prior_balances": [
+    {
+      "sequence": 1,
+      "session": "2025-12-30",
+      "observed_at": "2025-12-30T16:30:00Z",
+      "received_at": "2025-12-30T16:31:00Z",
+      "equity": 20000,
+      "peak": 20000
+    }
+  ]
+}
+```
+
+Use one row per consecutive exchange session ending on the previous
+session. Start the supplied sequence at 1 and advance by one each time.
+The calendar must cover each close and decision. Record the observation
+at or after that session's close and the receipt between the observation
+and the decision, including exact ties. Supply the UTC offset on each
+timestamp. Comparisons preserve fractional seconds beyond microseconds.
+The peak must cover the equity at each close and never fall. The last
+equity and peak must exactly match `opening_equity` and `prior_peak`.
+
+`rollover.status` is `consistent` when these checks agree. A missing,
+repeated, late or out-of-order balance, a lower peak or a different
+opening basis sets it to `withheld`. Read `rollover.reason` for the first
+problem. Both valuations and the entry check stay unavailable from the
+open, even after prices recover. Carried exit checks remain visible.
+Version 2 also retains reached stops from usable quote pairs in
+`unresolved_holdings`. No current quote can replace an earlier close.
+
+Omit `prior_balances` to review the original single-session assumptions
+without this check. The saved risk ID covers the entire supplied history.
+Keep the same book and append only new quote pairs when verifying that
+ID. A consistent history cannot prove the completeness of earlier
+records, the first peak, or the source of the balances.
+
+## Read the decision
+
+1. For each source, add cash, unpaid income and each position's
+   `quantity × raw_price × unit_scale` once. Update that source's peak.
+   Subtract the daily floor and the peak-based floor separately from
+   equity. For example, the daily floor is
+   `opening_equity × (10000 − daily_loss_bps) / 10000`.
+2. A zero or negative margin on both paths for the same rule records
+   `first_breaches`. A suspension survives later gaps and rebounds.
+   Disagreement at a limit or a missing holding price prevents a clear
+   result for the remaining history. See `first_incomplete_at` and
+   `reviews[].reasons`. Later marks cannot recover an unknown peak.
+3. Read `entry_check` separately. A missing price for a new candidate
+   leaves the existing portfolio visible. A proposal must fit spendable
+   cash including entry costs. Its assumed loss through the stop plus
+   both costs must leave a positive margin under each rule on both
+   paths. Check `proposal_reasons` and each source's `proposal` if the
+   checks differ. A prior unresolved protective exit on the same stock
+   prevents a clean entry check. Exit observations remain visible during
+   suspension.
+
+For either book format, include any [retained exit refusal](quotes.md#review-a-restored-paper-exit)
+on the holding in every snapshot. Keep its history unchanged throughout the
+review. The saved `risk_id` includes these records. A retained refusal on
+any open lot blocks new exposure even on another ticker. When balances
+are clear, `entry_check` becomes `protection_unresolved`. Check
+`proposal_reasons` for the affected ticker. A fresh quote pair can still
+show a loss limit or protective breach. A pair that reuses either consumed
+event cannot value the account. This leaves a gap in the peak history and
+withholds a clear result on later snapshots.
+
+The version 1 proposal uses explicit cost assumptions. It does not price the
+entire account through its stops. Gaps, slippage, fees and losses on
+other holdings can increase the loss. Use the [funded replay](economics.md)
+for simulated fills and actual reservation limits. Neither command places
+orders.
+
+## Review retained entry decisions
+
+After restoring a partial account history, add the following field inside
+`proposal` in the UK `risk-sizing` example. Run the same review again. This
+optional check works with both book formats.
+
+```json
+{
+  "entry_history": {
+    "proposal_id": "P7",
+    "recovered_at": "2025-12-31T16:28:00Z",
+    "last_consumed_at": null,
+    "steps": [
+      {
+        "id": "Q1", "proposal_id": "P7", "ticker": "XLON:SPL_WAVE",
+        "issuer": "demo-uk-SPL_WAVE", "kind": "quote_refusal",
+        "observed_at": "2025-12-31T16:27:55Z",
+        "event_at": "2025-12-31T16:27:53Z",
+        "received_at": "2025-12-31T16:27:54Z", "replaced_at": null
+      }
+    ],
+    "decisions": []
+  }
+}
+```
+
+The first pair of trades occurred exactly at recovery. This leaves
+`joint_quantity` null and adds `entry_quote_consumed` to the proposal
+reasons. Both later pairs advance beyond that time. The normal checks
+allow 99 shares and then 36. The value of the holding remains visible
+throughout.
+
+Supply up to 2,000 records across `steps` and `decisions`. Use one stable
+`id` per event and proposal, at most once in each list. Each record needs
+the proposal ID, ticker, issuer, kind and observation time shown above.
+Use offset timestamps no later than the first comparison. Fractional
+seconds beyond microseconds are preserved.
+
+- For `quote_refusal`, supply all three quote clocks with `null` for
+  missing values. A refusal in either list or a saved `last_consumed_at`
+  requires both trades to be strictly later than recovery, the saved
+  time and all retained clocks for this proposal. A later report of the
+  same trade cannot clear the restriction.
+- For other kinds, replace the three quote clocks with the boolean
+  `accepted`. An accepted `rejection`, `release`, `cancellation`, `expiry`,
+  `supersession` or `fill` closes this proposal. A failed attempt leaves it
+  unchanged. An `approval` cannot reopen a closed proposal or waive the
+  account checks.
+
+Read `reviews[].entry_history` for matching, missing or conflicting
+copies, terminal decisions and the quote cutoff. Conflicting copies
+and closed proposals withhold sizing for the entire review. Records
+for other proposal IDs cannot close this proposal. The risk ID covers
+the supplied history, including records omitted from the report.
+An event missing from both lists and all saved clocks cannot be recovered.
+
+## Verify a restart
+
+Retain the latest `risk_id` independently of the book. Append the next
+paired observations while preserving the entire original sequence.
+Repeat the review with `--prior-risk-id` and the saved value, or supply
+both options to [the agent server](agents.md) at startup.
+
+```sh
+stocklab serve --evidence demo.evidence.json --as-of 2025-12-31 --risk-book demo.risk.json
+```
+
+Call `review_risk()` without arguments. The server returns its startup
+snapshot. Restart it to review additional observations. With a supplied
+ID, `prior_verified` confirms the saved sequence under the same evidence,
+implementation, account and quotes. A changed prefix or a rollback before
+that ID fails. An unpinned replay checks only the history supplied.
+The digest cannot authenticate a source, detect observations omitted
+before the first review or establish that the supplied ID is the latest.

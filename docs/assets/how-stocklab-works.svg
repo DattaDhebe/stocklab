@@ -1,0 +1,172 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 664" width="1080" height="664"
+     role="img" aria-labelledby="title description">
+  <title id="title">How StockLab works</title>
+  <desc id="description">Follow steps one to three from left to right and four to six from right to left.
+    StockLab checks dated inputs, ranks stocks and freezes predictions before entry. It simulates fills with
+    costs and stops, then compares net results with a benchmark. Only earlier completed outcomes inform later
+    tests. Missed forecasts and uncertain fills remain visible. No real trades or automatic model promotion.</desc>
+
+  <defs>
+    <style>
+      text { font-family: "Segoe UI", Arial, sans-serif; fill: #14253e }
+      .headline { font-size: 36px; font-weight: 700; letter-spacing: -0.7px }
+      .guard { font-size: 18px; font-weight: 600; fill: #23545c }
+      .step { font-size: 21px; font-weight: 700; letter-spacing: 1px; text-anchor: end }
+      .name { font-size: 24px; font-weight: 700; letter-spacing: -0.4px }
+      .line { font-size: 18px; fill: #344d68 }
+      .note { font-size: 21px; font-weight: 700 }
+      .ink { fill: none; stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round }
+      .route { fill: none; stroke-width: 3.5; stroke-linecap: round; stroke-linejoin: round }
+      .blue { fill: #375ee6 }
+      .green { fill: #007c70 }
+    </style>
+    <pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <path d="M0 24V0H24" fill="none" stroke="#e4eaf5" stroke-width="1"/>
+    </pattern>
+    <g id="card">
+      <rect y="3" width="300" height="180" rx="17" fill="#e6ecf6"/>
+      <rect width="300" height="180" rx="17" fill="white" stroke="#cfdaeb" stroke-width="1.5"/>
+      <path d="M92 44H228" stroke="#e5ebf4" stroke-width="2"/>
+    </g>
+    <rect id="icon" x="20" y="17" width="54" height="54" rx="14"/>
+    <path id="arrow" d="M0 0H31M22-8L31 0L22 8" class="route"/>
+  </defs>
+
+  <rect width="1080" height="664" rx="20" fill="#f6f8fc"/>
+  <rect y="78" width="1080" height="572" fill="url(#grid)"/>
+  <text class="headline" x="36" y="54">How StockLab works</text>
+  <g class="ink" stroke="#007c70" transform="translate(665 26)">
+    <path d="M13 0Q19 4 25 5V14Q24 23 13 29Q2 23 1 14V5Q7 4 13 0Z" fill="#e1f5f0"/>
+    <path d="M7 14L11 18L19 10"/>
+  </g>
+  <text class="guard" x="1044" y="48" text-anchor="end">No real trades or automatic promotion</text>
+
+  <!-- The recorded decision precedes the simulation. -->
+  <g stroke="#375ee6">
+    <use href="#arrow" transform="translate(347 178)"/>
+    <use href="#arrow" transform="translate(701 178)"/>
+  </g>
+  <g stroke="#007c70">
+    <use href="#arrow" transform="translate(894 277) rotate(90)"/>
+    <use href="#arrow" transform="translate(733 406) rotate(180)"/>
+    <use href="#arrow" transform="translate(379 406) rotate(180)"/>
+    <use href="#arrow" transform="translate(186 505) rotate(90)"/>
+  </g>
+  <g class="ink" stroke="#b96912">
+    <path d="M540 502V511Q540 519 548 519H886Q894 519 894 511V502" stroke-dasharray="6 6"/>
+    <path d="M750 519V536M743 529L750 536L757 529"/>
+    <circle cx="750" cy="519" r="3.5" fill="#b96912"/>
+  </g>
+
+  <g transform="translate(36 88)">
+    <use href="#card"/>
+    <use href="#icon" fill="#edf1ff"/>
+    <g class="ink" stroke="#375ee6">
+      <rect x="30" y="30" width="34" height="30" rx="4" fill="white"/>
+      <path d="M30 39H64M38 26V33M56 26V33"/>
+      <path d="M36 53L43 47L49 51L58 44" stroke="#007c70"/>
+      <circle cx="58" cy="44" r="2" stroke="#007c70" fill="#007c70"/>
+    </g>
+    <text class="step blue" x="278" y="51">01</text>
+    <text class="name" x="20" y="103">Load dated inputs</text>
+    <text class="line" x="20" y="132">Local prices, filings, news</text>
+    <text class="line" x="20" y="156">and exchange calendars.</text>
+  </g>
+
+  <g transform="translate(390 88)">
+    <use href="#card"/>
+    <use href="#icon" fill="#edf1ff"/>
+    <g class="ink" stroke="#375ee6">
+      <circle cx="44" cy="41" r="14" fill="white"/>
+      <path d="M44 33V41L49 44M54 51L64 61" stroke-width="3"/>
+      <path d="M28 54L33 59L41 51" stroke="#007c70" stroke-width="3.3"/>
+    </g>
+    <text class="step blue" x="278" y="51">02</text>
+    <text class="name" x="20" y="103">Validate the data</text>
+    <text class="line" x="20" y="132">Check issuers, actions and</text>
+    <text class="line" x="20" y="156">when each record arrived.</text>
+  </g>
+
+  <g transform="translate(744 88)">
+    <use href="#card"/>
+    <use href="#icon" fill="#edf1ff"/>
+    <g class="ink" stroke="#375ee6">
+      <path d="M31 30V59H62"/>
+      <path d="M38 33H60M38 43H54M38 53H46" stroke-width="5"/>
+      <path d="M58 47L62 51L68 43" stroke="#007c70" stroke-width="3"/>
+    </g>
+    <text class="step blue" x="278" y="51">03</text>
+    <text class="name" x="20" y="103">Rank and explain</text>
+    <text class="line" x="20" y="132">Show signals, risk levels</text>
+    <text class="line" x="20" y="156">and reasons for exclusions.</text>
+  </g>
+
+  <g transform="translate(744 316)">
+    <use href="#card"/>
+    <use href="#icon" fill="#e3f6f1"/>
+    <g class="ink" stroke="#007c70">
+      <path d="M31 59V27H49L56 34V59Z" fill="white"/>
+      <path d="M49 27V34H56M37 37H45M37 44H42M37 51H40"/>
+      <path d="M49 46V43A6 6 0 0 1 61 43V46" stroke="#14253e"/>
+      <rect x="45" y="46" width="20" height="15" rx="3" fill="#007c70"/>
+      <path d="M55 52V56" stroke="white" stroke-width="3"/>
+    </g>
+    <text class="step green" x="278" y="51">04</text>
+    <text class="name" x="20" y="103">Freeze predictions</text>
+    <text class="line" x="20" y="132">Save the forecast and rank</text>
+    <text class="line" x="20" y="156">before the next eligible open.</text>
+  </g>
+
+  <g transform="translate(390 316)">
+    <use href="#card"/>
+    <use href="#icon" fill="#e3f6f1"/>
+    <g class="ink" stroke="#007c70">
+      <path d="M34 29V50M47 33V55M60 26V46"/>
+      <rect x="30" y="35" width="8" height="10" rx="1" fill="white"/>
+      <rect x="43" y="39" width="8" height="10" rx="1" fill="#007c70"/>
+      <rect x="56" y="31" width="8" height="10" rx="1" fill="white"/>
+      <path d="M28 58H66" stroke="#b96912" stroke-dasharray="4 5"/>
+    </g>
+    <text class="step green" x="278" y="51">05</text>
+    <text class="name" x="20" y="103">Simulate fills</text>
+    <text class="line" x="20" y="132">Apply size limits, stops,</text>
+    <text class="line" x="20" y="156">slippage and local charges.</text>
+  </g>
+
+  <g transform="translate(36 316)">
+    <use href="#card"/>
+    <use href="#icon" fill="#e3f6f1"/>
+    <g class="ink" stroke="#007c70">
+      <path d="M29 29V59H65" stroke="#8db9b4" stroke-width="2"/>
+      <path d="M34 51L42 44L51 46L63 31" stroke="#375ee6" stroke-dasharray="4 5"/>
+      <path d="M34 49L43 37L53 48L63 42"/>
+      <circle cx="63" cy="42" r="2.4" fill="white"/>
+      <circle cx="63" cy="31" r="2.4" fill="#375ee6" stroke="#375ee6"/>
+    </g>
+    <text class="step green" x="278" y="51">06</text>
+    <text class="name" x="20" y="103">Compare outcomes</text>
+    <text class="line" x="20" y="132">Test net returns and risk</text>
+    <text class="line" x="20" y="156">against the benchmark.</text>
+  </g>
+
+  <g transform="translate(36 544)">
+    <rect width="432" height="96" rx="16" fill="#e6f6f2" stroke="#aeddd3" stroke-width="1.5"/>
+    <g class="ink" stroke="#007c70">
+      <path d="M23 45A16 16 0 0 1 52 39M52 30V40H42M54 51A16 16 0 0 1 25 57M25 66V56H35"/>
+      <path d="M33 47L37 51L44 44"/>
+    </g>
+    <text class="note" x="75" y="29">Learn from earlier results</text>
+    <text class="line" x="75" y="56">Use only completed outcomes</text>
+    <text class="line" x="75" y="79">to test changes to later forecasts.</text>
+  </g>
+  <g transform="translate(492 544)">
+    <rect width="552" height="96" rx="16" fill="#fff6e6" stroke="#efd1a5" stroke-width="1.5"/>
+    <g class="ink" stroke="#b96912">
+      <path d="M35 32Q38 26 41 32L56 58Q59 64 52 64H24Q17 64 20 58Z"/>
+      <path d="M38 41V50M38 56V56.5" stroke-width="3.8"/>
+    </g>
+    <text class="note" x="75" y="29">Missed forecast or uncertain fill?</text>
+    <text class="line" x="75" y="56">Count gaps and unresolved orders separately.</text>
+    <text class="line" x="75" y="79">Leave unknown outcomes ungraded.</text>
+  </g>
+</svg>

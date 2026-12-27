@@ -1,0 +1,97 @@
+"""A second and third shortlist before financing using only the archived model."""
+
+import json
+import unittest
+from contextlib import redirect_stderr
+from io import StringIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from stock_pick_lab.__main__ import parser, run
+
+
+def cli(*args):
+    with redirect_stderr(StringIO()):
+        return run(parser().parse_args(list(args)))
+
+
+def arguments(folder, market="us"):
+    demo = cli("demo", "--market", market, "--output", str(folder / "data"), "--format", "slot-replay")
+    return ["--book", demo["book"], "--study-id", demo["study_id"], "--selector", "full",
+            "--as-of", demo["as_of"], "--evidence", demo["evidence"]]
+
+
+class SlotReplayTests(unittest.TestCase):
+    def test_no_funded_shortcut(self):
+        with TemporaryDirectory() as tmp:
+            args = arguments(Path(tmp))
+            with self.assertRaisesRegex(ValueError, "funded"):
+                cli("replay-horizons", *args, "--slot-study")
+
+    def test_independent_cash_and_no_refill(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            chart = root / "order.stocklab.html"
+            cmd = ["replay-horizons", *arguments(root), "--funded-horizons", "--order-review"]
+            base = cli(*cmd)
+            study = cli(*cmd, "--slot-study", "--order-dashboard", str(chart))
+            hidden = cli(*cmd, "--slot-study", "--detail-limit", "0")
+            self.assertIn("Before the first three", chart.read_text(encoding="utf-8"))
+        json.dumps(study, allow_nan=False)
+        self.assertNotIn("slot_review", base)
+        self.assertNotEqual(study["evidence_id"], base["evidence_id"])
+        self.assertEqual(study["funded"]["comparison_id"], hidden["funded"]["comparison_id"])
+        self.assertFalse(study["verified_accuracy"])
+        self.assertEqual(study["slot_review"]["swing"]["status"], "insufficient_evidence")
+        self.assertFalse(hidden["funded"]["slot_screen"]["swing"]["details"])
+        for case, control in zip(study["funded"]["scenarios"], base["funded"]["scenarios"], strict=True):
+            for key in ("original", "confirmed", "difference", "last_common_close"):
+                self.assertEqual(case[key], control[key])
+            for name in ("original", "qualified", "affordable"):
+                metrics = case["slot_sales"][name]
+                self.assertEqual(case[name]["considered"], metrics["offers"])
+                self.assertLessEqual(metrics["offers"], 3 * case["planned_dates"])
+                self.assertEqual(metrics["completed"], case[name]["sales"]["completed"])
+                self.assertTrue(case["order_review"][name]["reconciled"])
+            bridge = case["slot_purchases"]["affordable_vs_original"]
+            self.assertEqual(bridge["shared"] + bridge["added"], case["slot_sales"]["affordable"]["purchases"])
+            self.assertEqual(bridge["shared"] + bridge["omitted"], case["slot_sales"]["original"]["purchases"])
+            if case["horizon"] == "swing":
+                self.assertGreater(case["slot_sales"]["affordable"]["below_top_three"]["offers"], 0)
+                self.assertTrue(case["affordable"]["complete"])
+                self.assertIsNotNone(case["affordable_vs_qualified"])
+                # A feasible preliminary proposal can still fail in a shared
+                # account. Different sizing can even change who gets filled.
+                self.assertEqual(case["slot_sales"]["affordable"]["below_top_three"]["completed"],
+                                 0 if case["costs"] == "normal" else 1)
+            else:
+                self.assertEqual(case["affordable"]["considered"], 0)
+                self.assertIsNone(case["affordable_vs_original"]["checks"]["no_higher_drawdown"])
+        for plain, stress in zip(study["funded"]["scenarios"][::2], study["funded"]["scenarios"][1::2], strict=True):
+            for arm in ("qualified", "affordable"):
+                self.assertEqual(plain[arm]["considered"], stress[arm]["considered"])
+
+    def test_pending_purchases_and_check_denominators_are_explicit(self):
+        with TemporaryDirectory() as tmp:
+            args = arguments(Path(tmp), "uk")
+            study = cli("replay-horizons", *args, "--slot-study", "--funded-horizons")
+        case = study["funded"]["scenarios"][0]
+        sales = case["slot_sales"]["original"]
+        self.assertEqual((sales["purchases"], sales["completed"], sales["open_positions"]), (4, 1, 3))
+        self.assertGreater(float(sales["open_entry_cost"]), 0)
+        self.assertIsNone(case["affordable_vs_original"])
+        self.assertFalse(case["slot_purchases"]["affordable_vs_original"]["settled"])
+        self.assertEqual(study["slot_review"]["swing"]["unknown"], 10)
+
+    def test_cohort_review_separates_idle_and_incomplete_accounts(self):
+        with TemporaryDirectory() as tmp:
+            args = arguments(Path(tmp), "india")
+            result = cli("replay-horizons", *args, "--slot-study", "--funded-horizons", "--split-on", "2025-08-25")
+        review = result["slot_review"]
+        primary = review["swing"]
+        self.assertEqual(primary["passed"] + primary["failed"] + primary["unknown"], 10)
+        self.assertEqual(review["positional"]["unknown"], 10)
+        self.assertEqual(review["positional"]["accounts"]["earlier_normal"]["reason"], "idle_account")
+        self.assertIn("higher_net_vs_qualified", primary["checks"])
+        self.assertIn("no_higher_drawdown_vs_original", primary["checks"])
+        self.assertFalse(review["verified_accuracy"])

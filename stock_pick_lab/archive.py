@@ -1,0 +1,228 @@
+"""Read-only comparisons for a named set of local economic snapshots."""
+
+from __future__ import annotations
+
+from datetime import date
+from hashlib import sha256
+from pathlib import Path
+
+from .arithmetic import research_arithmetic
+from .coverage import decision_coverage, decision_gap
+from .economics import (
+    HORIZON,
+    POLICY,
+    _common_horizon,
+    _control_sets,
+    _decimal,
+    _fill,
+    _public_plan,
+    _Scenario,
+    _size,
+    _Stats,
+    _terms,
+    evaluate_choices,
+)
+from .evidence import EvidenceMarket, _record_clock
+from .provenance import implementation_pin
+from .replay import _matched, _pct, _wilson
+from .research import Market
+from .snapshot import _snapshot_view, _verified_snapshot
+from .validation import paired_uncertainty
+
+
+def _summarize(stats: _Stats, pending: int) -> dict:
+    # These decisions may overlap. Never build a compounded path from them.
+    n = stats.states["completed"]
+    total = stats.states.total() + pending
+    return {
+        "signals": total, "pending": pending, "completed": n, "wins": stats.wins,
+        "skipped": stats.states["skipped"], "unfilled": stats.states["unfilled"],
+        "unresolved": stats.states["unresolved"], "outcomes": dict(stats.reasons),
+        "opening_proxy": stats.opening_report(),
+        "completion_pct": _pct(n / total) if total else None,
+        "hit_rate_pct": _pct(stats.wins / n) if n else None,
+        "wilson_95_pct": _wilson(stats.wins, n),
+        "mean_trade_net_pct": _pct((stats.positive - stats.negative) / n) if n else None,
+        "profit_factor": round(stats.positive / stats.negative, 6) if stats.negative else None,
+    }
+
+
+def _paired(picks, baseline):
+    return {**_matched(picks, baseline), "paired": paired_uncertainty(picks, baseline)}
+
+
+class _Comparison:
+    def __init__(self, market, settings, multiple):
+        self.terms = _terms(market, settings["cost_bps"], settings["capital"], multiple)
+        self.budget = _decimal(settings["capital"]) / 10
+        self.limit = settings["limit"]
+        self.picks = _Stats()
+        self.pool = _Stats()
+        self.benchmark = []
+
+    def score(self, market, day, period, watch, original):
+        plans = [_public_plan(_size(market, row, day, self.terms, self.budget)) for row in watch]
+        fills = [_fill(market, plan, day, period, self.terms) for plan in plans]
+        chosen = fills[:self.limit]
+        if self.terms.multiple == 1 and [f.report() for f in chosen] != original:
+            raise ValueError("Selections and saved outcomes disagree")
+        self.picks.add(chosen, self.limit)
+        self.pool.add(fills, max(1, len(fills)))
+        if market.benchmark:
+            self.benchmark.append(self.terms.benchmark_return(market, period))
+
+    def report(self, pending_picks, pending_pool, benchmark):
+        return {
+            **self.terms.report(),
+            "picks": _summarize(self.picks, pending_picks),
+            "eligible_pool": _summarize(self.pool, pending_pool),
+            "vs_eligible_pool": _paired(self.picks.windows, self.pool.windows),
+            "vs_benchmark": _paired(self.picks.windows, self.benchmark) if benchmark else None,
+        }
+
+
+def _schedule_step(market, index, period, watch, record, books):
+    day = market.sessions[index]
+    controls = _control_sets(watch, day)
+    by_name = {r["ticker"]: r for r in watch}
+    if (controls["eligible_pool"] != watch or len(by_name) != record["watch_count"]
+            or [r["ticker"] for r in controls["top_3"]] != record["selected"]):
+        raise ValueError("Recorded picks or eligible pool differ from scheduled replay")
+    for name in ("top", "random", "trend"):
+        three = controls[name + "_3"]
+        if (len(three) != min(3, len(watch)) or controls[name + "_1"] != three[:1]
+                or len({r["ticker"] for r in three}) != len(three)
+                or any(by_name.get(r["ticker"]) != r for r in three)):
+            raise ValueError("Invalid control selection for scheduled replay")
+    history = market.signal_series(index)
+    vintage = market.at(index + HORIZON)
+    for scenario in books.values():
+        scenario.step(market, index, period, controls, history, vintage)
+
+
+@research_arithmetic()
+def review_archive(market: Market, snapshots: list[Path], *, scheduled: bool = False) -> dict:
+    """Revalidate every explicit input against one market. Report only after all pass."""
+    if not 1 <= len(snapshots) <= 10_000:
+        raise ValueError("Choose 1 to 10000 snapshots")
+    if type(scheduled) is not bool:
+        raise ValueError("Expected a boolean scheduled flag")
+    if scheduled and not isinstance(market, EvidenceMarket):
+        raise ValueError("Scheduled review requires a dated evidence manifest")
+    # Keep historical views and digest caches local to this audit.
+    market = _snapshot_view(market)
+    records = {}
+    settings = None
+    for path in snapshots:
+        if not Path(path).is_file():
+            raise ValueError("Expected a named snapshot file")
+        # Verify the entire batch before computing any outcomes. Retain the original
+        # choices, not a file path that could point to a different record later.
+        record = _verified_snapshot(market, path)
+        if record["format"] != 2 or record["choices"]["policy"] != POLICY:
+            raise ValueError("Use economic snapshots from one execution policy")
+        if settings is None:
+            settings = record["settings"]
+        if settings != record["settings"]:
+            raise ValueError("Snapshot settings differ")
+        day = date.fromisoformat(record["cutoff"])
+        if day in records:
+            raise ValueError("Duplicate decision date")
+        records[day] = {k: record[k] for k in (
+            "selected", "watch_count", "excluded_count", "captured_utc", "record_sha256",
+            "choices",
+        )}
+
+    normal, doubled = (_Comparison(market, settings, m) for m in (1, 2))
+    if scheduled:
+        if settings["limit"] != 3:
+            raise ValueError("Scheduled review requires limit 3")
+        books = {"normal": _Scenario(normal.terms, settings["capital"]),
+                 "doubled": _Scenario(doubled.terms, settings["capital"])}
+    digest = sha256()
+    previous_clock = previous_index = None
+    eligible = selected = excluded = abstentions = overlaps = 0
+    pending_dates = pending_picks = pending_pool = 0
+    gaps = []
+    for day, record in sorted(records.items()):
+        index = market.sessions.index(day)
+        clock = _record_clock(record["captured_utc"])
+        if previous_clock and clock < previous_clock:
+            raise ValueError("Capture clock reversed across decision dates")
+        if hasattr(market, "evidence") and clock < market.at(index).cutoff:
+            raise ValueError("Capture clock precedes the calendar decision")
+        if scheduled and previous_index is not None and index != previous_index + HORIZON:
+            raise ValueError("Scheduled review requires an unbroken five-session cadence")
+        if previous_index is not None and index - previous_index < HORIZON:
+            overlaps += 1
+        previous_clock, previous_index = clock, index
+        digest.update(bytes.fromhex(record["record_sha256"]))
+        count = len(record["selected"])
+        selected += count
+        eligible += record["watch_count"]
+        excluded += record["excluded_count"]
+        abstentions += count == 0
+        candidates = market.candidates(index)
+        if gap := decision_gap(market, index, candidates, count):
+            gaps.append(gap)
+        graded = evaluate_choices(market, record["choices"])
+        if graded["status"] == "pending":
+            if scheduled:
+                raise ValueError("Scheduled review requires every horizon to be mature")
+            pending_dates += 1
+            pending_picks += count
+            pending_pool += record["watch_count"]
+            continue
+        period = market.sessions[index + 1:index + HORIZON + 1]
+        watch = [r for r in candidates if r["status"] == "WATCH"]
+        for scenario in (normal, doubled):
+            scenario.score(market, day, period, watch, graded["outcomes"])
+        if scheduled:
+            _schedule_step(market, index, period, watch, record, books)
+
+    report = {
+        "context": market.context(), "archive_id": digest.hexdigest(), "implementation": implementation_pin(),
+        "kind": "local_snapshot_replay", "policy": POLICY, "settings": settings,
+        "verified_forward": False, "verified_accuracy": False, "hypothesis_pct": 80,
+        "first_signal": min(records).isoformat(), "last_signal": max(records).isoformat(),
+        "records": len(records), "mature_dates": len(records) - pending_dates,
+        "pending_dates": pending_dates, "overlapping_dates": overlaps,
+        "selected": selected, "unselected": eligible - selected,
+        "eligible": eligible, "excluded": excluded, "abstentions": abstentions,
+        "decision_coverage": decision_coverage(len(records), gaps),
+        "normal": normal.report(pending_picks, pending_pool, market.benchmark),
+        "doubled": doubled.report(pending_picks, pending_pool, market.benchmark),
+        "warnings": [
+            "Local records cannot prove capture time, archive completeness or forward performance.",
+            "Mature dates only for comparisons. Missing outcomes may bias matched averages.",
+            "Windows can overlap. No capital path is inferred. Wilson intervals may be too narrow.",
+        ],
+    }
+    if scheduled:
+        comparison = {
+            "policy": POLICY, "horizon_sessions": HORIZON, "windows": len(records),
+            "first_signal": report["first_signal"], "last_window_end": period[-1].isoformat(),
+            "eligible": eligible, "excluded": excluded,
+            "common_horizon": _common_horizon(books["normal"].portfolio, books["doubled"].portfolio),
+        }
+        for name, reference in (("normal", normal), ("doubled", doubled)):
+            scenario = books[name]
+            scenario.terms.check(market, settings["cost_bps"], settings["capital"])
+            if (scenario.books["top_3"] != reference.picks
+                    or scenario.books["eligible_pool"] != reference.pool
+                    or scenario.index != reference.benchmark):
+                raise ValueError("Scheduled comparison differs from archived outcomes")
+            comparison[name] = scenario.report(market.benchmark)
+        report["schedule_comparison"] = comparison
+        report["record_digests"] = {d.isoformat(): records[d]["record_sha256"] for d in sorted(records)}
+        report["record_clocks"] = {d.isoformat(): records[d]["captured_utc"] for d in sorted(records)}
+        report["warnings"][-1] = (
+            "Only shared_cash models funding. Drawdown uses window ends. "
+            "Correlated outcomes may make Wilson intervals too narrow."
+        )
+    if gaps:
+        report["warnings"].append(
+            "Incomplete decision inputs can change picks and abstentions. Comparisons retain the "
+            "recorded screens, including idle cash. Completed fills cannot establish full-pool accuracy."
+        )
+    return report

@@ -1,0 +1,499 @@
+# Compare two holding periods on the same stocks
+
+A five-session direction forecast asks whether the fifth close will
+exceed the entry price. A stop or target can close a position much sooner
+than its maximum holding period. Stock Pick Lab can record two additional
+estimates for each ranked stock.
+
+| Profile | Maximum sessions from entry | Recorded estimates |
+| --- | ---: | --- |
+| `swing` | 15 | Higher sale price, net gain, signed gross return |
+| `positional` | 90 | Higher sale price, net gain, signed gross return |
+
+**Both longer horizons remain ungraded in forward research.**
+You can [simulate historical exits](#replay-the-original-ranked-stocks)
+without changing the five-session evaluation, original ranking or accounts.
+
+## Try a disagreement
+
+After [installing the CLI](../README.md#try-a-fictional-market), run the
+following in a new directory. All companies, weights, prices, timestamps
+and training counts are fictional.
+
+```python
+import json
+import subprocess
+
+def lab(*args):
+    return json.loads(subprocess.check_output(["stock-pick-lab", *args]))
+
+demo = lab("demo", "--format", "horizons", "--market", "us", "--output", "periods")
+inputs = ["--evidence", demo["evidence"], "--selector", demo["selector"],
+          "--book", demo["book"], "--study-id", demo["study_id"]]
+screen = lab("pick-stocks", *inputs, "--as-of", "2025-12-24",
+             "--horizon", "swing", "--horizon-filter", "disagree")
+for row in screen["matches"]:
+    current = row["current"]["forecast"]
+    print(row["ticker"], current["model_rank"], current["probability"])
+    for name, estimate in current["horizons"].items():
+        print(name, estimate["judgment"], estimate["profit_probability"],
+              estimate["sale_rise_probability"], estimate["expected_gross"])
+    print("Change in percentage points", row["horizon_changes"])
+
+audit = lab("review-forecasts", *inputs, "--as-of", demo["as_of"])
+print("Mature five-session dates", audit["mature_dates"])
+print("Longer sale grades", audit["horizons"]["swing"]["graded_sales"])
+```
+
+The US example includes `XNAS:SPL_THIN`. Its five-session rise estimate is
+0.40. It remains in the direction ranking. The swing estimates pass the
+illustrative conditions and the positional sale-rise estimate falls below
+0.50. This disagreement carries no performance claim.
+
+### Ask an agent
+
+Use the same evidence, book, study ID and date to [start the server](agents.md).
+Then call `pick_stocks(horizon="swing", horizon_filter="disagree")`. The
+server reads the selected book at startup. Clients cannot replace it.
+
+- `horizon` selects the recorded direction model's original top three,
+  in rank order. Below-half scores keep their slots. Only names with a
+  recorded direction score can rank. An abstention in either longer model
+  leaves that name in place.
+- `horizon_filter="kept"` finds passing estimates. `removed` finds
+  failed conditions. `abstained` covers missing inputs. `disagree` requires
+  both estimates to be available and only one to pass. Select a particular
+  failure using `profit_above_sale_rise`, `below_prior`, `at_prior` or
+  `below_half`.
+- Inspect `current.forecast.horizons` and `previous.forecast.horizons`.
+  `horizon_changes` compares recorded judgments, probability changes and the
+  signed gross return change in percentage points. It stays null when
+  either ranked observation is missing or the issuer changed. The original
+  five-session estimates and [prior sale filters](picks.md#check-the-last-sale)
+  keep their meanings. An unrepresentable gross change is null with
+  `gross_change_reason="outside_numeric_range"`.
+
+## Freeze your own profiles
+
+Start a new [forecast book](forecasts.md#freeze-the-experiment). Add
+`--horizon-models local.horizons.json` to `prepare-forecasts`.
+The demo creates `periods/demo.horizons.json` as a complete format example.
+Keep this input, the book and its original installer private. The plan
+stores the validated coefficients. Save the returned `study_id`
+separately. The CLI omits the coefficient bundle from its preparation
+summary. A refit requires a new study.
+
+Supply numeric JSON. The top-level object has `format` equal to 1 and
+`models` with exactly `swing` and `positional`. Each profile requires
+the following fields.
+
+| Fields | Meaning |
+| --- | --- |
+| `horizon_sessions`, `model_id` | 15 or 90 as appropriate and a distinct 64-character lowercase hexadecimal identifier for the external model |
+| `trained_through`, `released_on` | Local dates in YYYY-MM-DD order. Training must finish by release and release by the base session. |
+| `completed`, `distinct_dates`, `cohort_span_days` | At least 300 completed training sales on 120 dates spanning at least 1,095 days |
+| `sale_rise`, `profit`, `gross` | Three linear projections, each with an intercept followed by six slopes |
+| `sale_rise_prior`, `profit_prior`, `gross_prior` | Separate historical means. Gross return is a signed fraction. |
+| `sale_rise_weight`, `profit_weight`, `gross_weight` | Fixed fractions from zero to one for retaining each projection's difference from its own mean |
+
+Use the six [scaled price measurements](stops.md#what-the-two-models-see)
+in table order. The inputs stop at the original decision close. Clip each
+raw probability to the interval from zero to one. For each response return
+`prior + weight × (projection − prior)`. Signed gross return can be
+negative and has a lower bound of −1 after weighting. A value of 0.02
+means a gross return of 2% before costs. It is separate from the net-win
+probability.
+
+The implementation checks the supplied metadata and freezes the profiles
+across calendar years. It cannot verify the training population, model
+origin, freshness, reliability weights or calibration. Use only outcomes
+released by the training cutoff, including the whole 15- or 90-session
+delay for an early exit. Estimate weights on earlier observations and
+keep the final evaluation untouched.
+
+## Read a reservation audit
+
+Follow the usual [recording steps](forecasts.md#record-each-signal).
+No extra scores go in the request. Both forecasts, issuer, input digest
+and model rank go into the same reservation before the eligible opening.
+Replay checks every original row and recalculates both estimates. Changed
+inputs, reordered listings or edited estimates invalidate the record.
+
+The model rule rejects a profit estimate greater than the sale-rise
+estimate. Then profit must strictly exceed its own training mean and
+sale-rise probability must reach 0.50. This is a research assumption.
+Distributions can make a flat or lower sale profitable.
+Comparisons use decimal projections before conversion to display numbers.
+Use `profit_probability_exact` and `sale_rise_probability_exact` to audit
+a close decision. These strings preserve the computed values for the
+parsed coefficients and scaled features, including differences too small
+to display in the rounded changes.
+
+`review-forecasts` reports missing, open and empty dates separately.
+Each horizon counts judgments and recorded dates without a passing
+estimate, including empty rankings. `elapsed_windows` and `pending_windows`
+count listing forecasts by the number of subsequent supplied sessions.
+Use `registered_elapsed_windows`, `registered_pending_windows` and
+`outside_calendar` to partition all reservations by their original scope.
+`outside_calendar_elapsed` counts out-of-scope forecasts whose dates have
+since passed. An appended session cannot extend the original registration.
+No elapsed date proves a fill. [Estimate coverage](forecast_capacity.md)
+before committing to a long study.
+
+## Replay the original ranked stocks
+
+This fictional book starts early enough for both windows to finish.
+Run the following example in an empty directory. The second command
+checks the recorded forecasts. The third simulates exits using exactly
+that set of reservations. Save the reservation ID separately to detect a
+changed set in later runs.
+
+```python
+import json
+import subprocess
+
+def lab(*args):
+    return json.loads(subprocess.check_output(["stock-pick-lab", *args]))
+
+demo = lab("demo", "--format", "horizon-replay", "--market", "us", "--output", "historical")
+inputs = ["--evidence", demo["evidence"], "--as-of", demo["as_of"],
+          "--selector", demo["selector"], "--book", demo["book"], "--study-id", demo["study_id"]]
+audit = lab("review-forecasts", *inputs)
+report = lab("replay-horizons", *inputs, "--reservation-set-id", audit["reservation_set_id"],
+             "--detail-limit", "2")
+print("Missed dates", report["missed_dates"], "Decision coverage", report["decision_coverage"])
+for name in ("swing", "positional"):
+    assert audit["horizons"][name]["accuracy"] is None
+    section = report[name]
+    print(name, "Pending", section["pending"], "Changed", section["changed_observations"])
+    for vintage in ("original", "latest"):
+        view = section[vintage]
+        print(vintage, "Excluded", view["excluded_paths"], view["gap_reasons"])
+        for cost in ("normal", "doubled"):
+            for group in ("all", "kept"):
+                result = view[cost][group]
+                print(cost, group, result["wins"], "net wins in", result["completed"],
+                      "sales", result["states"], "Matched", result["benchmark"]["matched"])
+```
+
+Try `2025-10-01` for both commands' `--as-of` value to see the shorter
+window finish first. For agent access add `--horizon-replay` to
+[`serve`](agents.md#compare-forecasts-and-recent-reports) with the same
+inputs. The CLI and MCP tool use the same calculations.
+
+Add [training spacing](training_spacing.md) to test one training
+window per issuer while scoring every original offer. Before a
+simulated sale can teach a later correction, StockLab checks the
+recorded quantity, timing, costs and proceeds against its original
+execution window. Ordinary costs and doubled costs can lead to
+different quantities and exit dates. Each must match its own evidence.
+
+Use the [order review](order_review.md) to see the proposed shares and
+fees before a refusal. The optional gross return correction tests
+whether better estimates with the same votes change funding after costs.
+
+### Check what changed
+
+A purchase can be refused at doubled costs even if it filled at normal
+costs. An unpriced or blocked sale remains unresolved. StockLab checks
+refused openings against the dated replay before using the paired
+outcomes for learning. Booked exits with share counts must also agree
+with the fixed levels, time of entry, share changes, income and slippage.
+Compact labels without those quantities cannot verify those cash flows.
+
+- `original` uses the evidence available by each window's scheduled final
+  decision. `latest` includes corrections received through the requested
+  cutoff. A withdrawal can affect different windows at different times.
+  Neither view reranks stocks using later prices.
+- A window stays pending until all 15 or 90 sessions have elapsed, even
+  after an early exit. Missing prices, unresolved actions, calendar gaps
+  and changed identities can exclude an elapsed path. Check
+  `excluded_states` and `excluded_completed` for sales outside the sample.
+  A label timestamp alone cannot establish that the full path was available.
+- `all` covers the recorded ranked names with complete paths. `kept`
+  restricts that group to the original passing estimates. Compare the
+  counts before interpreting the rates. A filter can leave no sales.
+  A missing rate is unknown.
+- `details` contains the last rows ordered by signal date and then rank.
+  Use `--detail-limit` from 0 to 100 per horizon (default 20). A page can
+  start partway through a date. The limit never changes the totals or
+  `evidence_id`. Check `attempts` for opening gaps, blocked sales and
+  capped prices, and `adjustments` for changes to shares and levels.
+
+### Interpret the simulation
+
+Each listing has its own copy of the study budget. The next session is
+day one. Both the opening price and simulated purchase must stay within
+0.5% of the adjusted signal close. The study checks the stop, target,
+10% entry risk limit, lot size, price limits and a 1% volume cap.
+An opening through a target caps the sale price. Otherwise a bar touching
+both levels tests the stop first. A gap below the stop can worsen the
+exit. A blocked target can carry forward to a later opening. A blocked
+stop or an unavailable final sale leaves the outcome unresolved.
+
+Normal and doubled costs each apply their own slippage and local charges,
+so even the number of completed sales can change. A sale rise compares
+the split-adjusted sale value with the purchase value before fees and
+cash distributions. A win requires strictly positive net profit after
+charges and supported settled distributions. `profit_forecast` and
+`sale_rise_forecast` compare scored probabilities with their own recorded
+priors using Brier scores. A correct loss forecast is still a losing sale.
+
+The benchmark holds for the whole window. Fixed index fees use the full
+study budget as the reference notional. Compare only matched sales.
+Overlapping observations can make the descriptive Wilson interval too
+narrow. These independent positions have no shared portfolio return or
+drawdown. Daily prices cannot prove a fill or the intraday sequence.
+This report cannot establish forward accuracy or authorize a model change.
+
+To see how overlapping purchases compete for the same cash, add
+`--funded-horizons` and read the [separate account comparison](confirmation.md).
+
+If a price gap after a sale removed it from the original sample, use the
+optional [pre-gap sale review](recovery.md). This leaves both existing
+summaries intact and keeps unresolved positions visible.
+
+### Wait for a target refusal receipt
+
+The default model treats a blocked target as a standing instruction
+that can retry at the next session's open. To test a strategy that
+first needs to learn of the refusal, add `--retry-after-receipt` to
+`replay-horizons` or `serve --horizon-replay`. Using the earlier example,
+compare the same frozen reservations under both timing assumptions.
+
+```python
+delayed = lab("replay-horizons", *inputs, "--retry-after-receipt",
+              "--reservation-set-id", audit["reservation_set_id"])
+assert report["evidence_id"] != delayed["evidence_id"]
+for name in ("swing", "positional"):
+    print(name, delayed[name]["retry_timing"]["original"]["normal"])
+```
+
+The first blocked target bar's receipt is the earliest time the
+simulation can know the refusal. A retry requires a later session whose
+opening is **strictly after** that receipt. For example, a refusal
+received at Tuesday's 09:30 opening rules out that opening even when
+Tuesday has ample volume. The next eligible opening can improve or
+worsen the sale. The target cap, adjusted share count, slippage, fees
+and volume limits still apply. A blocked stop, a stop breach while a
+retry is unavailable or a missing final exit remains unresolved.
+No retry extends the original 15- or 90-session horizon.
+
+Inspect `target_trigger_day`, `target_refusal_received_at`, `retry_days`
+and `retry_opened_at` in the sale details. Each retry attempt records
+its exchange opening and whether it followed the first refusal. A
+liquid but premature opening has `blocked_by` set to
+`target_retry_not_yet_known`. Later failed attempts never reset the
+first refusal clock. `label_available_at` keeps the original maturity
+and evidence requirements for learning from completed sales.
+
+Read `retry_timing` separately for `original`, `latest` and, when enabled,
+the expanded `recovery` sample, under both cost assumptions. `reviewed`
+includes all elapsed offers, even paths excluded from performance.
+`premature_openings` counts all retry openings at or before the receipt,
+including illiquid ones. `delayed_offers` counts offers with at least one
+otherwise executable opening withheld for timing. `blocked_targets`
+splits into `completed_retries` and `unresolved_after_refusal`.
+
+Funded accounts already require each daily bar at that day's scheduled
+decision, before the following open. A late bar can halt an account.
+Changing independent sale labels can still affect later confirmations
+once their windows mature. The timing option changes the evidence ID
+even when no retry occurs. Keep the two comparisons separate.
+
+## Learn from earlier forecast errors
+
+The historical replay compares each recorded estimate with two adjustments
+learned from older price and profit forecasts. The original book stays
+unchanged. The exercise runs locally when you request a replay. It does
+not update the ranking, trade plan or model files.
+
+Continue with the `report` from the example above. The six fictional dates
+overlap. Even with all outcomes visible at the end of the example, none
+had matured before those six decisions. The correct result is zero
+released sales and no measured benefit.
+
+```python
+for name in ("swing", "positional"):
+    section = report[name]
+    walk = section["walk_forward"]
+    print(name, "Outside original calendar", section["outside_calendar"])
+    print("Last signal", walk["last_signal"], "Learned through", walk["training_through"])
+    print("Earlier sales", walk["released_sales"], "Dates", walk["released_dates"])
+    for row in walk["last_projections"]:
+        print(row["ticker"], row["status"], row["models"])
+    for cost in ("normal", "doubled"):
+        comparison = walk[cost]
+        change = comparison["score_minus_original"]
+        print(cost, "Matched sales", comparison["completed"],
+              "Change in squared error", change["gross_mse_change_pp2"])
+        print("Added sales", change["added"]["count"], "Removed sales", change["removed"]["count"])
+```
+
+### Which sales can teach the next forecast?
+
+When preparing a book, supply the prospective calendar through the last
+signal plus 90 sessions. Preparation records the dates and clocks available
+then. A shorter calendar still supports the five-session study. Longer
+windows beyond its end count as `outside_calendar`, separate from pending
+or mature windows. Appending dates later cannot repair them. A change to
+a pinned session invalidates the calendar check. Retain the original build
+for books recorded before this check.
+
+Each horizon learns separately. A signal's eligible sales become available
+as a group **after** their scheduled last session. A stop on day one, a
+sale due today or a later correction cannot affect today's forecast.
+Only completed normal-cost simulations with complete original paths and
+recorded estimates contribute. The first planned signal year is reserved
+for warmup. Adjustments start in a later year with at least 300 sales from
+120 distinct signal dates. Those counts measure sample size. Overlapping
+positions still share market conditions.
+
+### What does the comparison measure?
+
+Each date contributes one unit of weight divided among its eligible sales.
+The errors are realized minus original gross return, rise probability and
+profit probability. Each later forecast uses all eligible earlier dates.
+
+| Estimate | How to read it |
+| --- | --- |
+| `prior` | The original model's training averages. The profit average alone cannot clear its own hurdle. |
+| `original` | The unchanged estimate for the originally ranked listing. |
+| `offset` | Add the mean past error, shrinking it toward zero with 120 extra dates of zero error. |
+| `score` | Estimate error from an intercept and the original five-session probability's difference from its training average, measured in tenths and capped at ±4. Squared coefficient penalties are 120 and 25 respectively. |
+
+Corrections keep probabilities between zero and one and repeat the original
+profit and sale-rise checks. `last_projections` shows up to the detail
+limit for the last elapsed planned signal, including pending outcomes.
+A missed or empty date has no substitute. Each mature detail includes
+the estimate and training counts that applied on its own signal date.
+
+Read `normal`, `doubled` and `by_signal_year` within `walk_forward`.
+Only adjustment-eligible completed sales enter these comparisons.
+Each cost case scores all four estimates on identical sales. A negative
+`gross_mse_change_pp2` means the score adjustment reduced mean squared
+gross-return error in squared percentage points. Positive bias means the
+forecast was too high. Check Brier scores, profit factor and the signed
+net returns on added, removed and shared sales separately. A model may
+lower its errors while selecting losing positions.
+
+For the broader complete-path sample, `conditional_coverage_pct` divides
+completed sales by completed plus unresolved outcomes. The binary
+`accuracy_bounds_pct` values show what happens if every unresolved
+prediction is wrong or every one is right. They exclude abstentions,
+unfilled entries, unavailable paths and pending windows. Show those
+counts alongside the bounds. These scenarios are descriptive and do
+not provide a confidence interval or independent validation.
+
+## Test market and peer momentum
+
+Can a stock's recent peers improve its probability estimates beyond the
+market's move? Add `--peer-momentum` to `replay-horizons`. Continue with
+`lab`, `inputs` and `audit` from the [fictional replay](#replay-the-original-ranked-stocks).
+The small demo exercises fallback behavior. It cannot establish a benefit.
+
+```python
+report = lab("replay-horizons", *inputs, "--peer-momentum", "--funded-horizons",
+             "--reservation-set-id", audit["reservation_set_id"], "--detail-limit", "2")
+for name in ("swing", "positional"):
+    study = report[name]["peer_momentum"]
+    print(name, "Market", study["market"], "Peers", study["peers"])
+    for cost in ("normal", "doubled"):
+        sample = study["comparison"][cost]["adjusted_only"]["peers"]
+        change = sample["peers_minus_market"]
+        print(cost, "Paired sales", change["paired"],
+              "Profit Brier change", change["profit_brier_change"])
+```
+
+For [agent access](agents.md#compare-forecasts-and-recent-reports), start
+`serve --horizon-replay --peer-momentum` with the same inputs. Add
+`--funded-horizons` for the account comparisons. The read-only
+`replay_horizons()` tool returns the report prepared at startup.
+
+### How peers are selected
+
+The original ranking stays fixed. Both features use evidence available
+at the **previous session's decision** on the same exchange. A receipt
+on the signal day cannot revise that history.
+
+1. Require 252 consecutive supplied sessions with valid decision calendars
+   and reviewed action inventories. Each eligible listing needs a stable
+   issuer and complete daily prices with positive volume. Exclude ambiguous
+   identities, all simultaneous eligible listings of a duplicated issuer,
+   and names with a visible corporate action in that window.
+2. End the correlation window 20 sessions before that previous close.
+   Compute Pearson correlations on the preceding 126 daily log returns
+   through that endpoint. Take the ten other securities with the largest
+   strictly positive correlations, breaking ties by ticker. Constant
+   return histories cannot form a match.
+3. Measure each security's simple return from that endpoint to the
+   previous close. The market return is the median across at least 100
+   eligible securities, including the target. The peer return is the
+   median across its ten matches. Divide the market return and the
+   peer return minus the market return separately by 0.05, then clip
+   each feature to the interval from −3 to 3.
+
+Inspect `details[].peer_momentum.context` for the cutoff, eligible count,
+exclusions and peer selection. A missing market or an ineligible target,
+including an issuer mismatch, withholds both features. If fewer than ten
+peers qualify, only the market feature remains.
+
+### What changes a probability?
+
+Each horizon estimates the chance of a higher sale price separately from
+the chance of strictly positive profit after charges and supported cash
+distributions. For each outcome, the market model uses one slope.
+The peer model jointly fits market and peer slopes. Both minimize
+weighted squared error with no intercept and a penalty of 25 times the
+square of each slope. The response is the binary outcome minus the
+original probability. Each signal date has total weight one, divided
+among sales with the inputs required by that fit.
+
+Only scored, completed, normal-cost sales with complete original paths
+can teach a fit. Release them together **after** the scheduled 15th or
+90th session, even for early sales. Each fit needs 300 such sales across
+120 signal dates and a signal year later than the first planned year.
+Read `training_through`, `training_dates`, `training_sales` and
+`adjustment_counts` separately for `market` and `peers`.
+
+Each model adds its correction directly to the frozen probability,
+clips the result to the interval from zero to one and repeats the
+[original judgment rules](#read-a-reservation-audit). The profit
+probability must exceed its training mean and stay at or below the
+sale-rise probability, which must reach 0.50. Gross return stays fixed.
+An unavailable peer correction inherits the market result. An
+unavailable market correction retains the original forecast. An original
+abstention remains unscored. Check `status` and `source` in
+`last_projections` to see which estimate each method actually used.
+
+### Compare the same sales
+
+Under each horizon's `peer_momentum.comparison`, inspect `mature`,
+`excluded_coverage` and `abstained` alongside each cost's `raw_statuses`.
+The coverage and abstention exclusions are disjoint. A scored sale needs
+a complete original path and a completed exit in that cost case. Review
+`normal`, `doubled` and `by_signal_year` separately.
+
+- The full comparison includes fallback estimates. `after_warmup`
+  excludes the first signal year but can still contain fallbacks.
+  `adjusted_only.market` and `adjusted_only.peers` restrict each test to
+  sales with that adjustment available. Compare models within one sample.
+- A probability of at least 0.50 counts as a positive call. `precision`
+  is the fraction of those calls that were correct and stays null without
+  positive calls. `accuracy_pct` includes both positive and negative calls.
+  A negative Brier change in `peers_minus_market` means smaller mean
+  squared probability error.
+- A correct loss prediction still loses money. Compare `kept`, `added`
+  and `removed` sales by count, net win rate, mean net return and profit
+  factor. Independent sales can overlap and use separate budgets.
+
+With [funded comparisons](confirmation.md#run-a-fictional-comparison),
+`market` and `peers` each manage separate cash. Both can admit or remove
+names within the original three ranks. They use the same original gross
+forecast, cost hurdle, allocation rules, stops and exit checks. The
+confirmed account still permits only vetoes. Each of `market_vs_original`,
+`peers_vs_original` and `peers_vs_market` reports the first account's
+change relative to the second only when both finish. Check each account's
+`complete`, `halt` and drawdown. Scenario-level `complete` and
+`last_common_close` still refer to original versus confirmed. This
+historical test never promotes a model or changes the recorded forecasts.

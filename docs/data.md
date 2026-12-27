@@ -2,6 +2,18 @@
 
 Start with completed sessions from a source you can use for research. The importer works offline. It reads local CSVs and writes a new file, leaving the originals in place. Keep licensed data outside the repository.
 
+Preserve the decimal values and quote units supplied by the source. CSV
+prices and decimal numbers in evidence, forecast and review files must
+round-trip through Python's float representation. For example, `100.0100`
+is accepted as `100.01`. A price of `100.000000000000001` would become
+`100` and is rejected. Numeric tokens converted to floats have a
+128-character limit. If a file fails, check the original quote
+precision and the exporter before using it in a replay.
+
+Use `collect --reuse` to repeat a normalization job safely. An identical existing output returns zero added rows and a count of matching rows. Changed output, duplicate source keys or conflicting listing identities stop the import. Keep each revision separately. The return object reconciles source rows with additions, skipped rows, existing duplicates and unresolved rows. A failed import writes no replacement.
+
+CSV drops listing lineage, revision and receipt times, trading rules, cost schedules and action evidence. For time-sensitive claims use the [evidence format](evidence.md). Provider integrations can produce this format from authorized local exports. The agent server never loads provider code or fetches a file named by a client.
+
 ## Try one exchange first
 
 Generate a fictional US dataset and screen its eight stocks.

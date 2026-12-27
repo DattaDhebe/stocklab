@@ -1,0 +1,697 @@
+"""Shared-capital counterfactuals at the exchange's original decision times."""
+
+from dataclasses import dataclass, replace
+from datetime import date
+from fractions import Fraction
+from itertools import pairwise, product
+from pathlib import Path
+
+from . import spacing_metrics
+from .action_audit import bonus_halt, price_halt, summarize_actions
+from .arithmetic import research_arithmetic
+from .deviation_metrics import check_vote, funded_sales
+from .economics import _bar_at, _cash_arithmetic, _decimal, _mature_sessions
+from .evidence import _require
+from .funded_matches import check_isolated, check_offer, match_accounts
+from .gross_correction import check_estimate, match_returns
+from .horizon_account import Account
+from .horizon_account_metrics import compare_sales
+from .market_filter import TIMINGS, FilterHistory, MarketDecisions
+from .notices import _schedule
+from .opening_audit import OpeningLedger, attach_refusals, compare_openings
+from .quantity_accounts import QuantityAudit, check_inputs
+from .quantity_metrics import attach_stress
+from .research import protection_levels
+from .sale_labels import _plain
+from .slot_screen import LISTS, SlotScreen
+from .validation import _digest
+
+_POLICY = "confirmed-horizon-accounts-v1"
+_ALLOCATIONS = ("rank", "skip", "optimize")
+_STOPS = ("standard", "adverse")
+_REVIEWS = ("first_close", "second_close")
+_BASELINE = ("original", "confirmed")
+_MOMENTUM = ("market", "peers")
+_REFIT = ("confirmed", "refit")
+_RSI = ("refit", "rsi")
+_FEEDBACK = ("refit", "feedback")
+_DEVIATION = ("refit", "deviation")
+_SPACING = ("refit", "delayed", "spaced")
+_RECENCY = ("spaced", "recent")
+_SPACING_PAIRS = (("refit", "delayed"), ("delayed", "spaced"), ("refit", "spaced"))
+_GROSS = ("spaced", "gross_fit")
+_STOP_PAIRS = (("spaced", "stop_fit"), ("gross_fit", "stop_fit"))
+_QUANTITY = ("refit", "quantity")
+_CAP = ("refit", "capped")
+_SLOT_PAIRS = (("original", "qualified"), ("original", "affordable"), ("qualified", "affordable"))
+_JUDGMENTS = {"kept", "abstained", "profit_above_sale_rise", "at_prior", "below_prior", "below_half"}
+
+
+def _account_checks(before, after, *, require_sales=False):
+    """Describe one completed pair without ranking scenarios or selecting a policy."""
+    gains = losses = Fraction(0)
+    for sale in after.sales:
+        net = Fraction(sale["net_pnl"])
+        gains += max(net, 0)
+        losses += max(-net, 0)
+    return {
+        "positive_net": after.cash > after.initial if after.sales or not require_sales else None,
+        "higher_net": after.cash > before.cash if after.sales or not require_sales else None,
+        "positive_expectancy": gains > losses if after.sales else None,
+        "profit_factor_above_1_5": 2 * gains > 3 * losses if losses else None,
+        "no_higher_drawdown": after.drawdown <= before.drawdown,
+    }
+
+
+def _spacing_attribution(books, accounts):
+    """Isolate waiting for the fit from changing the fit on the same schedule."""
+    if not all(accounts[name]["complete"] for name in _SPACING):
+        return None
+    refit, delayed, spaced = (books[name] for name in _SPACING)
+    with _cash_arithmetic():
+        wait = delayed.cash - refit.cash
+        training = spaced.cash - delayed.cash
+        combined = spaced.cash - refit.cash
+    _require(refit.initial == delayed.initial == spaced.initial
+             and Fraction(wait) + Fraction(training) == Fraction(combined),
+             "Training spacing cash differences do not reconcile")
+    return {"delayed_minus_refit": _plain(wait), "spaced_minus_delayed": _plain(training),
+            "spaced_minus_refit": _plain(combined), "reconciled": True}
+
+
+def _check_signals(view, rows):
+    """Use the original session's price, identity and adjusted history for every funded offer."""
+    history_by_ticker = view.signal_series(len(view.sessions) - 1) if rows and view.evidence.actions else view.series
+    for row in rows:
+        ticker = row.get("ticker")
+        history = history_by_ticker.get(ticker, {})
+        window = [_bar_at(history, ticker, d) for d in view.sessions[-15:]]
+        _require(len(window) == 15 and None not in window
+                 and row.get("issuer") == view.evidence.issuers.get(ticker)
+                 and row.get("close") == window[-1].close and row.get("volume") == window[-1].volume
+                 and row.get("lot_size") == view.evidence.lots.get(ticker),
+                 "Funded offer differs from the original signal")
+        levels = protection_levels(window, 3 if view.selector == "full" else 2)
+        _require(row.get("levels") == levels and (row.get("stop"), row.get("target")) == tuple(map(float, levels)),
+                 "Protection differs from the original signal")
+
+
+def _check_judgments(rows, peer_momentum, recover_sales, rsi_momentum, positive_feedback, period, quantity_model,
+                     opening_cap=False, forecast_deviation=False, training_spacing=False, gross_day=None,
+                     stop_correction=False, recency=False, breadth_digest=None):
+    """Validate the shared shortlist before any account can filter a rank away."""
+    previous = 0
+    seen = set()
+    for row in rows:
+        rank = row.get("rank")
+        _require(type(rank) is int and previous < rank <= 3, "Expected ordered original ranks")
+        if peer_momentum:
+            _require(all(type(row.get(k)) is str and row[k].strip() for k in _MOMENTUM),
+                     "Expected explicit market and peer judgments")
+        if recover_sales:
+            _require(all(type(row.get(k)) is str and row[k] in _JUDGMENTS for k in ("original", "score", "refit")),
+                     "Expected explicit original, score and refit judgments")
+        if rsi_momentum:
+            _require(type(row.get("rsi")) is str and row["rsi"] in _JUDGMENTS, "Expected an explicit RSI judgment")
+        if positive_feedback or forecast_deviation or training_spacing or quantity_model or opening_cap:
+            _require(row["ticker"] not in seen, "Duplicate funded offer")
+            seen.add(row["ticker"])
+        if quantity_model:
+            check_inputs(row)
+        if forecast_deviation:
+            _require(type(row.get("deviation")) is str and row["deviation"] in _JUDGMENTS,
+                     "Expected a deviation judgment")
+            check_vote(row)
+        if training_spacing:
+            _require(all(type(row.get(k)) is str and row[k] in _JUDGMENTS for k in ("delayed", "spaced")),
+                     "Expected explicit delayed and spaced judgments")
+            if recency:
+                from .recency import check_vote as check_recent
+                check_recent(row)
+            else:
+                spacing_metrics.check_vote(row)
+            if breadth_digest is not None:
+                from .breadth_study import check_vote as check_breadth
+                check_breadth(row, breadth_digest)
+                if not positive_feedback:
+                    check_isolated(row, period)
+            if gross_day is not None:
+                check_estimate(row, gross_day, stop=stop_correction)
+        if positive_feedback:
+            _require(type(row.get("feedback")) is str and row["feedback"] in _JUDGMENTS,
+                     "Expected an explicit feedback judgment")
+            check_offer(row, period)
+        previous = rank
+
+
+@dataclass(frozen=True)
+class FundingOptions:
+    allocation: str = "rank"
+    stop: str = "standard"
+    notices: Path | None = None
+    review: str = "first_close"
+    split_on: date | None = None
+    grid: bool = False
+
+    def __post_init__(self):
+        _require(self.allocation in _ALLOCATIONS and self.stop in _STOPS and self.review in _REVIEWS
+                 and type(self.grid) is bool, "Invalid funded scenario")
+        _require(self.review == "first_close" or self.notices is not None, "Review delay requires issuer notices")
+
+
+def _cohorts(days, schedule, split):
+    if split is None:
+        return {"all": schedule}
+    _require(type(split) is date and days[schedule[0]] < split <= days[schedule[-1]],
+             "Choose a split after the first and no later than the last signal date")
+    return {"earlier": tuple(i for i in schedule if days[i] < split),
+            "later": tuple(i for i in schedule if days[i] >= split)}
+
+
+class _Pair:
+    def __init__(self, days, cohort, indexes, horizon, length, costs, terms, capital, scenario, notices, detail,
+                 methods, quantity_pools, first_year, order_review=False, dependence=False):
+        allocation, stop, review = scenario
+        self.settings = {"cohort": cohort, "horizon": horizon, "costs": costs, "allocation": allocation,
+                         "stop": stop, "review": review, "first_signal": str(days[indexes[0]]),
+                         "last_signal": str(days[indexes[-1]]), "planned_dates": len(indexes)}
+        self.indexes = frozenset(indexes)
+        self.first = indexes[0]
+        self.end = indexes[-1] + length
+        self.length = length
+        self.due = days[self.end] if self.end < len(days) else None
+        self.benchmark = replace(terms, benchmark_gross=capital) if terms.charges else terms
+        self.index_open = self.index_close = self.common = self.through = None
+        pairs = (_REFIT, _RSI, _FEEDBACK, _DEVIATION, _QUANTITY, _CAP, *_SPACING_PAIRS, _GROSS, *_STOP_PAIRS,
+                 _RECENCY, ("spaced", "breadth"), *_SLOT_PAIRS, *(("original", k) for k in TIMINGS))
+        self.common_by_pair = {p: None for p in pairs if p[1] in methods}
+        self.forecasts = {} if "deviation" in methods or "spaced" in methods else None
+        self.index_gap = False
+        match = ("feedback" in methods and allocation == "rank" and stop == "standard"
+                 and review in ("first_close", "none"))
+        self.samples = [] if match else None
+        self.quantity = ({name: QuantityAudit(quantity_pools, horizon, terms, first_year, name == "quantity", detail)
+                          for name in _QUANTITY} if quantity_pools is not None else {})
+        self.detail = detail
+        self.order_review = order_review
+        self.filters = {k: MarketDecisions(k) for k in TIMINGS if k in methods}
+        self.slots = {key: {} for key in LISTS} if "affordable" in methods else {}
+        self.halts = {}
+        self.books = {
+            name: Account(capital, terms, allocation, stop == "adverse", notices,
+                          "original" if name in self.filters or name in self.slots else name, detail,
+                          omission=self.filters[name].veto if name in self.filters else None,
+                          order_review=order_review or (dependence and name == "spaced"),
+                          track=(match and name in _FEEDBACK) or (dependence and name == "spaced")
+                          or (order_review and "breadth" in methods and name in ("spaced", "breadth"))
+                          or name in self.slots or name in self.filters or (name == "original" and bool(self.filters)),
+                          quantity_audit=self.quantity.get(name),
+                          openings=OpeningLedger(name == "capped") if "capped" in methods and name in _CAP else None)
+            for name in methods
+        }
+
+    def _common_close(self, day, names, previous):
+        if any(self.books[name].last != day for name in names):
+            return previous
+        return {"date": str(day), **{
+            name: {"equity": float(self.books[name].equity),
+                   "max_drawdown_pct": float(100 * self.books[name].drawdown),
+                   "completed": len(self.books[name].sales)} for name in names
+        }}
+
+    def step(self, i, view, batch, period, opened, cache, conditions=None, selections=None):
+        day = view.as_of
+        self.through = day
+        if i > self.first:
+            bar = _bar_at(view.series.get(view.benchmark, {}), view.benchmark, day)
+            if bar is None or not view.evidence.calendar_allows_fill(day):
+                self.index_gap = True
+            else:
+                if i == self.first + 1:
+                    self.index_open = bar.open
+                self.index_close = bar.close
+        for name, book in self.books.items():
+            if book.terms.bps is None:
+                book.stop(day, "costs_unknown")
+            book.close(view)
+            if name in self.slots and book.halt and (record := bonus_halt(book, view, self.slots[name])):
+                self.halts[name] = record
+        # A halt in a third account must not shorten either pair's known history.
+        self.common = self._common_close(day, _BASELINE, self.common)
+        for pair, previous in self.common_by_pair.items():
+            self.common_by_pair[pair] = self._common_close(day, pair, previous)
+        if i not in self.indexes:
+            return
+        gap = None
+        if i not in batch:
+            gap = "open_reservation" if str(day) in opened else "missing_reservation"
+        elif batch[i] is None or len(period) != self.length:
+            gap = "outside_calendar"
+        rows = batch.get(i) or ()
+        if self.samples is not None:
+            self.samples.append((day, rows, gap))
+        if self.forecasts is not None:
+            for row in rows:
+                key = str(day), row["ticker"], row["issuer"]
+                _require(key not in self.forecasts, "Duplicate funded forecast")
+                self.forecasts[key] = row
+        revised = {}
+        if "feedback" in self.books or self.forecasts is not None:
+            # The book sees frozen votes only. Even the allocator for a
+            # different control must never receive a later isolated outcome.
+            excluded = {"feedback_models", "isolated", "deviation_models", "deviation_adjusted",
+                        "spacing_models", "spacing_active", "refit_active", "gross_estimate", "gross_fit",
+                        "stop_estimate", "stop_fit", "recency_models", "breadth_models", "breadth_digest"}
+            for name, key in (("gross_fit", "gross_estimate"), ("stop_fit", "stop_estimate")):
+                if name in self.books:
+                    revised[name] = [row[key].corrected for row in rows]
+            rows = [{k: v for k, v in row.items() if k not in excluded} for row in rows]
+        if not gap:
+            for gate in self.filters.values():
+                gate.observe(self.books["original"], day, rows, conditions)
+        for name, book in self.books.items():
+            if gap:
+                book.stop(day, gap)
+            elif name in self.slots:
+                if book.halt is not None:
+                    continue
+                _require(selections is not None, "Missing frozen shortlist")
+                chosen = selections[name]
+                for row in chosen:
+                    key = str(day), row["ticker"], row["issuer"]
+                    _require(key not in self.slots[name], "Duplicate shortlist forecast")
+                    self.slots[name][key] = {k: row[k] for k in ("rank", "screen_rank", "forecast")}
+                # Preserve the original ledger, including negative calls. The
+                # two alternatives submit their final lists once at this close.
+                book.reserve(view, rows if name == "original" else chosen, period, cache)
+            elif name in revised:
+                # Never share mutable proposals or later outcomes with the other books.
+                adjusted = [{**row, "expected_gross": value, name: row["spaced"]}
+                            for row, value in zip(rows, revised[name], strict=True)]
+                book.reserve(view, adjusted, period, cache)
+            else:
+                book.reserve(view, rows, period, cache)
+
+    def _difference(self, accounts, before, after):
+        if not (accounts[before]["complete"] and accounts[after]["complete"]):
+            return None
+        def sales(name):
+            rows = self.books[name].sales
+            if (before, after) not in _SLOT_PAIRS:
+                return rows
+            # A shared purchase can change slots while keeping its full-screen rank.
+            lookup = self.slots[name]
+            return [dict(r, rank=lookup[r["signal_date"], r["ticker"], r["issuer"]]["screen_rank"]) for r in rows]
+        bridge = compare_sales(sales(before), sales(after))
+        # compare_sales names the two sides "original" and "confirmed".
+        for side, name in zip(_BASELINE, (before, after), strict=True):
+            _require(bridge.pop(side) == accounts[name]["sales"], "Mismatched settled sales")
+        return bridge
+
+    def report(self):
+        benchmark = None
+        if not self.index_gap and self.index_open is not None and self.due is not None and self.through == self.due:
+            value = self.benchmark.benchmark_prices(self.index_open, self.index_close)
+            if value is not None:
+                benchmark = value * 100
+        accounts = {name: book.report(self.due, benchmark) for name, book in self.books.items()}
+        bridge = self._difference(accounts, "original", "confirmed")
+        complete = bridge is not None
+        extra = {}
+        if self.slots:
+            from .slot_metrics import slot_sales
+            if self.halts:
+                control = self.books["original"].cash if accounts["original"]["complete"] else None
+                extra["action_audit"] = {k: price_halt(v, self.books[k].terms, control)
+                                         for k, v in self.halts.items()}
+            extra["slot_sales"] = {k: slot_sales(self.books[k], v, settled=accounts[k]["complete"])
+                                   for k, v in self.slots.items()}
+            purchases = {k: {key for key, event in self.books[k].trail.items() if event[0] in ("entry", "completed")}
+                         for k in self.slots}
+            extra["slot_purchases"] = {
+                f"{new}_vs_{old}": {
+                    "shared": len(purchases[new] & purchases[old]), "added": len(purchases[new] - purchases[old]),
+                    "omitted": len(purchases[old] - purchases[new]),
+                    "settled": accounts[old]["complete"] and accounts[new]["complete"],
+                } for old, new in _SLOT_PAIRS}
+        if "market" in accounts:
+            for before, after in (("original", "market"), ("original", "peers"), ("market", "peers")):
+                extra[f"{after}_vs_{before}"] = self._difference(accounts, before, after)
+        for (old, new), common in self.common_by_pair.items():
+            unavailable = new == "quantity" and accounts[new]["reasons"].get("quantity_unavailable")
+            change = None if unavailable else self._difference(accounts, old, new)
+            if change is not None:
+                before, after = self.books[old], self.books[new]
+                change.update(return_change_pp=float(100 * (after.cash - before.cash) / before.initial),
+                              max_drawdown_change_pp=float(100 * (after.drawdown - before.drawdown)))
+                if new in ("rsi", "feedback", "deviation", "quantity", "delayed", "spaced", "gross_fit", "recent",
+                           "breadth", "qualified", "affordable", *TIMINGS):
+                    change["checks"] = _account_checks(before, after, require_sales=new != "rsi")
+                    if (old, new) in _SLOT_PAIRS and (not before.sales or not after.sales):
+                        change["checks"].update(higher_net=None, no_higher_drawdown=None)
+                if new == "quantity":
+                    change["checks"]["at_least_control_net"] = after.cash >= before.cash if after.sales else None
+                if new in ("capped", "stop_fit"):
+                    change["checks"] = _account_checks(before, after)
+            if new == "capped":
+                extra["opening_audit"] = compare_openings(self.books[old], self.books[new], change, self.detail)
+            label = (f"{new}_vs_{old}" if (old, new) in (*_SLOT_PAIRS, ("refit", "spaced")) or new == "stop_fit"
+                     else new)
+            extra[label + "_last_common_close"] = common
+            extra[f"{new}_vs_{old}"] = change
+        if self.filters:
+            extra["market_checks"] = {
+                name: gate.report(self.books["original"], self.books[name],
+                                  extra[name + "_vs_original"] is not None, self.detail)
+                for name, gate in self.filters.items()
+            }
+        if self.samples is not None:
+            extra["funded_matches"] = match_accounts(self.samples, self.settings["costs"], self.books, accounts)
+        if "deviation" in self.books:
+            extra["deviation_matches"] = funded_sales(self.forecasts, self.books)
+        if "spaced" in self.books:
+            extra["spacing_matches"] = spacing_metrics.funded_sales(self.forecasts, self.books)
+            extra["spacing_attribution"] = _spacing_attribution(self.books, accounts)
+        if "recent" in self.books:
+            from .recency import funded_sales as match_recent
+            extra["recency_matches"] = match_recent(self.forecasts, self.books)
+        if "breadth" in self.books:
+            from .breadth_study import funded_sales as match_breadth
+            extra["breadth_matches"] = match_breadth(self.forecasts, self.books)
+        if "gross_fit" in self.books:
+            extra["gross_matches"] = match_returns(self.forecasts, self.books)
+        if "stop_fit" in self.books:
+            extra["stop_matches"] = match_returns(self.forecasts, self.books, stop=True)
+        if self.order_review:
+            extra["order_review"] = {name: book.order_report() for name, book in self.books.items()}
+            if "breadth" in self.books:
+                from .breadth_study import order_path
+                extra["breadth_orders"] = {
+                    k: order_path(self.forecasts, self.books[k], extra["order_review"][k], self.settings["costs"])
+                    for k in ("spaced", "breadth")}
+        if self.quantity:
+            extra["quantity_audit"] = {name: audit.report(self.books[name]) for name, audit in self.quantity.items()}
+        return {**self.settings, "due": str(self.due) if self.due else None,
+                "complete": complete, "last_common_close": self.common,
+                "cash_return_pct": 0 if complete else None, "benchmark_return_pct": benchmark,
+                **accounts, "difference": bridge, **extra}
+
+
+def _notices(view, path):
+    if path is None:
+        return [], {"none": {}}
+    try:
+        return _schedule(view, Path(path))
+    except (KeyError, TypeError, AttributeError, OverflowError, RecursionError):
+        raise ValueError("Invalid issuer notice list") from None
+
+
+@research_arithmetic()
+def compare_accounts(market, schedule, offers, lengths, terms, capital, options, detail_limit, opened,
+                     *, original_span=None, replay_id=None, peer_momentum=False, recover_sales=False,
+                     rsi_momentum=False, positive_feedback=False, quantity_pools=None, opening_cap=False,
+                     forecast_deviation=False, training_spacing=False, gross_correction=False, order_review=False,
+                     account_dependence=False, stop_correction=False, recency=False, market_filter=False,
+                     breadth_gap=False, slot_history=None):
+    """Replay original and confirmed batches with optional alternative accounts."""
+    _require(isinstance(options, FundingOptions) and schedule, "Expected a planned funded comparison")
+    _require(type(peer_momentum) is bool, "Expected an explicit peer momentum flag")
+    _require(type(recover_sales) is bool, "Expected an explicit sale recovery flag")
+    _require(type(rsi_momentum) is bool, "Expected an explicit RSI momentum flag")
+    _require(type(positive_feedback) is bool, "Expected an explicit positive feedback flag")
+    _require(type(forecast_deviation) is bool, "Expected an explicit forecast deviation flag")
+    _require(type(training_spacing) is bool, "Expected an explicit training spacing flag")
+    _require(type(gross_correction) is bool and type(order_review) is bool,
+             "Use explicit gross correction and order review flags")
+    _require(type(account_dependence) is bool, "Expected an explicit account dependence flag")
+    _require(type(stop_correction) is bool, "Expected an explicit stop correction flag")
+    gross_correction = gross_correction or stop_correction
+    _require(type(recency) is bool, "Expected an explicit recency flag")
+    _require(type(market_filter) is bool, "Expected an explicit market filter flag")
+    _require(type(breadth_gap) is bool, "Expected an explicit breadth gap flag")
+    training_spacing = training_spacing or gross_correction or account_dependence or recency or breadth_gap
+    _require(type(opening_cap) is bool, "Expected an explicit opening price flag")
+    quantity_model = quantity_pools is not None
+    if quantity_model or opening_cap or forecast_deviation or training_spacing or market_filter or slot_history is not None:
+        _require(terms.keys() == {"normal", "doubled"}
+                 and terms["normal"].multiple == 1 and replace(terms["normal"], multiple=2) == terms["doubled"],
+                 "Supply matched ordinary and doubled terms")
+    if quantity_model:
+        _require(callable(getattr(quantity_pools, "estimate", None)), "Supply annual quantity estimates")
+    recover_sales = (recover_sales or rsi_momentum or positive_feedback or forecast_deviation or training_spacing
+                     or quantity_model or opening_cap)
+    methods = _BASELINE + (_MOMENTUM if peer_momentum else ()) + (("refit",) if recover_sales else ())
+    if rsi_momentum:
+        methods += ("rsi",)
+    if positive_feedback:
+        methods += ("feedback",)
+    if forecast_deviation:
+        methods += ("deviation",)
+    if training_spacing:
+        methods += ("delayed", "spaced")
+    if recency:
+        methods += ("recent",)
+    if breadth_gap:
+        from .breadth_study import BreadthHistory
+        participation = BreadthHistory(0)
+        methods += ("breadth",)
+    if gross_correction:
+        methods += ("gross_fit",)
+    if stop_correction:
+        methods += ("stop_fit",)
+    if quantity_model:
+        methods += ("quantity",)
+    if opening_cap:
+        methods += ("capped",)
+    conditions = FilterHistory(detail_limit) if market_filter else None
+    if market_filter:
+        methods += TIMINGS
+    slots = None
+    if slot_history is not None:
+        from .history import ForecastHistory
+        from .screen_forecasts import screen_forecasts
+        _require(isinstance(slot_history, ForecastHistory) and tuple(schedule) == slot_history.planned_indexes
+                 and slot_history.study_capital == capital and original_span == slot_history.horizon_calendar_sessions,
+                 "Use the original screen schedule, calendar and capital")
+        slots = SlotScreen(detail_limit)
+        methods += LISTS[1:]
+    days = tuple(market.evidence._source.calendar)
+    if market_filter or breadth_gap:
+        _require(all(type(i) is int and 0 < i < len(days) for i in schedule)
+                 and all(a < b for a, b in pairwise(schedule)),
+                 "Expected a strictly increasing market schedule with a previous session")
+    if original_span is not None:
+        days = days[:schedule[0] + original_span]
+    cohorts = _cohorts(days, schedule, options.split_on)
+    scheduled = frozenset(schedule)
+    notices, active = _notices(market, options.notices)
+    primary = (options.allocation, options.stop, options.review if options.notices else "none")
+    variants = list(product(_ALLOCATIONS, _STOPS, active)) if options.grid else [primary]
+    initial = _decimal(capital)
+    pairs = [
+        _Pair(days, group, dates, name, length, cost, model, initial, variant, active[variant[2]],
+              detail_limit if variant == primary else 0, methods, quantity_pools, days[schedule[0]].year,
+              order_review, account_dependence and variant[0] == "rank")
+        for group, dates in cohorts.items() for name, length in lengths.items()
+        for cost, model in terms.items() for variant in variants
+    ]
+    runs = list(pairs)
+    if account_dependence:
+        from .account_dependence import Dependence
+
+        # Complete the rank controls privately to this comparison. The user's
+        # chosen portfolio and displayed scenario list stay unchanged.
+        for variant in product(("rank",), _STOPS, active):
+            if variant in variants:
+                continue
+            runs.extend(
+                _Pair(days, group, dates, name, length, cost, model, initial, variant, active[variant[2]],
+                      0, ("original", "confirmed", "refit", "delayed", "spaced"), None, days[schedule[0]].year,
+                      dependence=True)
+                for group, dates in cohorts.items() for name, length in lengths.items()
+                for cost, model in terms.items()
+            )
+        audit = Dependence(market, days, offers, schedule, notices, detail_limit)
+    last = min(len(market.sessions), len(days), max(pair.end for pair in runs) + 1)
+    mature = len(_mature_sessions(market))
+    for i in range(schedule[0], last):
+        # Project once for all portfolios and discard after this session.
+        view = market.at(i).market(market.min_turnover, selector=market.selector)
+        observation = conditions.record(view) if conditions is not None and i in scheduled else None
+        breadth_digest = participation.record(view)["digest"] if breadth_gap and i in scheduled else None
+        periods = {name: days[i + 1:i + length + 1] for name, length in lengths.items()}
+        selections = {}
+        if slots is not None and i in scheduled and i in slot_history._records:
+            pool = screen_forecasts(view, slot_history, i)
+            _check_signals(view, pool)
+            for name in lengths:
+                if offers[name].get(i) is not None:
+                    selections[name] = slots.freeze(view, pool, name, offers[name][i], terms["normal"], initial)
+        for name in lengths:
+            if offers[name].get(i) is not None and i in scheduled:
+                _check_signals(view, offers[name][i])
+                if market_filter:
+                    rows = offers[name][i]
+                    _require(len({r["ticker"] for r in rows}) == len({r["issuer"] for r in rows}) == len(rows)
+                             and all(type(r.get(k)) is str and r[k] in _JUDGMENTS
+                                     for r in rows for k in ("original", "score")),
+                             "Expected unique market offers and original selection judgments")
+                    _check_judgments(rows, False, False, False, False, None, False)
+                if peer_momentum or recover_sales:
+                    _check_judgments(offers[name][i], peer_momentum, recover_sales, rsi_momentum,
+                                     positive_feedback, periods[name] if i + lengths[name] < mature else None,
+                                     quantity_model, opening_cap, forecast_deviation, training_spacing,
+                                     days[i] if gross_correction else None, stop_correction, recency, breadth_digest)
+        cache = {}
+        for pair in runs:
+            if pair.first <= i <= pair.end:
+                name = pair.settings["horizon"]
+                pair.step(i, view, offers[name], periods[name], opened, cache, observation, selections.get(name))
+    for model in terms.values():
+        model.check(market, None, capital)
+    scenarios = [pair.report() for pair in pairs]
+    if quantity_model:
+        attach_stress(pairs, scenarios)
+    if opening_cap:
+        attach_refusals(pairs, scenarios)
+    split = str(options.split_on) if options.split_on else None
+    identity = _digest([_POLICY, replay_id, market.evidence.input_id, capital, notices, split,
+                        [[p.settings, case["due"], case["benchmark_return_pct"],
+                          *[(case[k]["ledger_id"], case[k]["halt"]) for k in p.books]]
+                         for p, case in zip(pairs, scenarios, strict=True)]])
+    if opening_cap:
+        identity = _digest([identity, "slipped-opening-cap-v1",
+                            [(s["opening_audit"] or {}).get("digest") for s in scenarios]])
+    if order_review:
+        identity = _digest([identity, "closing-order-review-v1",
+                            [{k: v["digest"] for k, v in s["order_review"].items()} for s in scenarios]])
+    if conditions is not None:
+        identity = _digest([identity, conditions.report()["policy"], conditions.report()["digest"]])
+    if breadth_gap:
+        identity = _digest([identity, participation.report()["method"], participation.report()["digest"]])
+    if slots is not None:
+        screen = slots.report()
+        identity = _digest([identity, screen["policy"], screen["digest"]])
+        actions = summarize_actions(scenarios)
+        if actions["halts"]:
+            identity = _digest([identity, actions["policy"], actions["digest"]])
+    if account_dependence:
+        dependence = audit.review([p for p in runs if p.settings["allocation"] == "rank"])
+        identity = _digest([identity, dependence["policy"], dependence["digest"]])
+    report = {
+        "policy": _POLICY, "comparison_id": identity, "initial_cash": capital, "currency": market.evidence.currency,
+        "notice_count": len(notices), "notice_input_supplied": options.notices is not None,
+        "split_on": split, "scenarios": scenarios,
+        "verified_accuracy": False, "automatic_promotion": False, "trading_authority": False,
+        "limitations": [
+            "Historical simulations on the original shortlist. Unobserved executions and daily bar order are unknown.",
+            "Both accounts use the original gross estimate and ordinary cost hurdle. Actual costs affect sizing.",
+            "Each signal cohort starts with fresh cash. Earlier exits can overlap later signals across cohorts.",
+            "Per-position charges and one venue only. Idle cash earns zero interest. Sales can overlap.",
+            "A halt withholds the full comparison. Closed sales before it remain descriptive.",
+        ],
+    }
+    if account_dependence:
+        report["account_dependence"] = dependence
+    if peer_momentum:
+        report["peer_momentum"] = True
+    if peer_momentum or recover_sales or market_filter or slots is not None:
+        report["limitations"][1] = (
+            "All accounts use original gross estimates and ordinary cost hurdles. Actual costs affect sizing."
+        )
+        report["limitations"][-1] = (
+            "Complete and last_common_close describe original versus confirmed. Each additional comparison "
+            "requires both named accounts to finish. Sales before any halt remain descriptive."
+        )
+    if slots is not None:
+        from .slot_review import slot_review
+        report["slot_screen"] = screen
+        report["slot_review"] = slot_review(pairs, scenarios, split, options.notices is not None)
+        report["slot_review"]["action_audit"] = actions
+        if actions["halts"]:
+            report["slot_review"]["limitations"].append(
+                "A bonus scenario assumes immediate delivery and sale at the slipped high, then idle cash. "
+                "It verifies neither delivery nor execution. Repeated scenarios can reflect one event.")
+        report["limitations"][0] = (
+            "Historical simulations. Qualified and affordable can use reconstructed lower ranks. "
+            "Only the original top three carry archived horizon forecasts.")
+    if breadth_gap:
+        report["breadth_gap"] = True
+        report["breadth_digest"] = participation.report()["digest"]
+        report["limitations"].append(
+            "Breadth compares each account's purchases with both probability forecasts. The spaced control "
+            "uses the same release dates and sizing estimates.")
+    if recover_sales:
+        report["recover_sales"] = True
+        report["limitations"].append(
+            "Refit and score confirmations can only veto original offers. Changes are refit minus confirmed. "
+            "The refit_last_common_close field gives the last valuation shared by these two accounts."
+        )
+    if rsi_momentum:
+        report["rsi_momentum"] = True
+        report["limitations"].append(
+            "RSI is an alternative veto on the same original ranks. Its comparison is RSI minus refit "
+            "and requires both accounts to finish. Inspect rsi_last_common_close for partial paths."
+        )
+    if positive_feedback:
+        report["positive_feedback"] = True
+        report["limitations"].append(
+            "Feedback only vetoes original offers. Feedback minus refit requires two complete accounts. "
+            "The matched sales describe historical selection and can overlap. They are not independent evidence."
+        )
+    if forecast_deviation:
+        report["forecast_deviation"] = True
+        report["limitations"].append(
+            "Deviation minus refit compares two accounts on the same offers. Each deviation_matches sample "
+            "scores both forecasts on one account's settled purchases, including sales before a halt.")
+    if training_spacing:
+        report["training_spacing"] = True
+        report["limitations"].append(
+            "Delayed minus refit measures waiting. Spaced minus delayed measures the change in training "
+            "on that schedule. The cash attribution needs all three accounts to finish. Each spacing_matches "
+            "sample describes only the named account's completed sales.")
+    if recency:
+        report["recency"] = True
+        report["limitations"].append(
+            "Recent minus spaced changes probability weights only. Inspect recency_matches on each account's "
+            "own completed sales. Both alternatives can only veto original purchases.")
+    if gross_correction:
+        report["gross_correction"] = True
+        report["limitations"][1] = (
+            "Only gross_fit changes the estimated return for costs and allocation. Both gross_fit and spaced "
+            "require the same probability judgments. Actual costs affect sizing. Hurdle rates stay ordinary.")
+        report["limitations"].append(
+            "gross_matches compares both prior estimates on each named account's actual simulated sales. "
+            "These price changes exclude distributions. Settled account profit includes paid income.")
+    if stop_correction:
+        report["stop_correction"] = True
+        report["limitations"][1] = (
+            "Spaced, gross_fit and stop_fit share probability votes, original stops and ordinary cost hurdles. "
+            "Only the return estimates used for costs and allocation differ. Actual costs affect sizing.")
+        report["limitations"].append(
+            "stop_matches compares all three forecasts on each account's own settled sales. "
+            "Use both paired account comparisons to see the effect on cash and drawdown.")
+    if order_review:
+        report["order_review"] = True
+        report["limitations"].append(
+            "Closing quantities are proposals. Check later openings, unresolved positions and completed sales "
+            "before interpreting costs. A proposal that never reached sizing has no quantity.")
+    if quantity_model:
+        report["quantity_model"] = True
+        report["limitations"].append(
+            "Quantity tests the proposed shares at doubled costs after refit confirmation. An unavailable "
+            "estimate withholds the proposal and the account comparison. Fixed fills need not remain affordable."
+        )
+    if opening_cap:
+        report["opening_cap"] = True
+        report["limitations"].append(
+            "Capped entries require the slipped opening to be at or below the action-adjusted signal close. "
+            "Compare completed accounts with refit. A refusal can change later positions and cash. "
+            "Repricing the original fills does not establish availability or profitability.")
+    if conditions is not None:
+        report["market_filter"] = conditions.report()
+        report["limitations"].append(
+            "Previous-session and same-close observations can only block new original proposals. "
+            "Unavailable observations withhold proposals and cannot establish a protective effect. "
+            "The two checks reuse prices and are dependent historical scenarios.")
+    return report

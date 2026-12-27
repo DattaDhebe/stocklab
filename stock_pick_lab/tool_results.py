@@ -1,0 +1,601 @@
+"""Stable fields for discovery by MCP clients. Preserve adapter-specific diagnostics."""
+
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict
+
+
+class _Fields(BaseModel):
+    model_config = ConfigDict(extra="allow", strict=True, allow_inf_nan=False)
+
+
+class Context(_Fields):
+    schema_version: Literal[1]
+    policy: str
+    input_id: str
+    as_of: str
+    exchange: str
+    benchmark: str | None
+    data_kind: str
+    warnings: list[str]
+    probability_available: Literal[False]
+
+
+class _Report(_Fields):
+    context: Context
+
+
+class MarketContext(_Fields):
+    policy: Literal["two-index-market-replay-v1"]
+    signal_date: str
+    changes_picks: Literal[False]
+    prior_market: dict | None
+    same_market: dict
+
+
+class BreadthInput(_Fields):
+    kind: Literal["prior-breadth-gap-v1"]
+    signal_date: str
+    as_of: str
+    cutoff: str
+    measured: int
+    population: int
+    above_sma50: int
+    above_sma200: int
+    gap_pp: float
+    feature: float
+    excluded: dict[str, int]
+    digest: str
+
+
+class BreadthHistory(_Fields):
+    signal_dates: int
+    digest: str
+    omitted: int
+    details: list[BreadthInput]
+
+
+class OutcomeReview(_Fields):
+    kind: Literal["outcome_review"]
+    historical_only: Literal[True]
+    input_id: str
+    currency: str
+    issuer_scope: str
+    as_of: str
+    synthetic: bool
+    training_uses: int
+    receipts: int
+    overall: dict
+    by_strategy: dict[str, dict]
+    source_verified: Literal[False]
+    verified_accuracy: Literal[False]
+    automatic_promotion: Literal[False]
+    trading_authority: Literal[False]
+    limitations: list[str]
+
+
+class SlotChecks(_Fields):
+    checks: dict[str, bool | None]
+    accounts: dict
+    passed: int
+    failed: int
+    unknown: int
+    status: Literal["failed", "insufficient_evidence", "met_in_sample"]
+
+
+class ActionAudit(_Fields):
+    policy: Literal["bonus-high-v1"]
+    digest: str
+    halts: int
+    distinct_events: int
+    conditional: int
+    compared: int
+    below_control: int
+    at_least_control: int
+    execution_verified: Literal[False]
+    credited: Literal[False]
+    training_allowed: Literal[False]
+
+
+class SlotReview(_Fields):
+    action_audit: ActionAudit
+    primary: Literal["swing"]
+    review: Literal["first_close", "none"]
+    split_on: str | None
+    exploratory: Literal[True]
+    swing: SlotChecks
+    positional: SlotChecks
+    verified_accuracy: Literal[False]
+    trading_authority: Literal[False]
+    automatic_promotion: Literal[False]
+    limitations: list[str]
+
+
+class MarketReview(_Fields):
+    exploratory: Literal[True]
+    primary: Literal["prior_market"]
+    sensitivity: Literal["same_market"]
+    review: str
+    split_on: str | None
+    prior_market: dict
+    same_market: dict
+    verified_accuracy: Literal[False]
+    automatic_promotion: Literal[False]
+    trading_authority: Literal[False]
+    limitations: list[str]
+
+
+class RenameReview(_Report):
+    format: Literal[1]
+    kind: Literal["historical-rename-direction-v1"]
+    historical_only: Literal[True]
+    automatic_promotion: Literal[False]
+    review_id: str
+    decision_id: str
+    start: str
+    model_years: list[str]
+    changes: list[dict]
+    overall: dict
+    years: dict[str, dict]
+    recent_differences: list[dict]
+    comparison: dict
+    limitations: list[str]
+
+
+class RiskObservation(_Fields):
+    risk_id: str
+    compared_at: str
+    status: Literal["clear", "suspended", "withheld"]
+    entry_check: str
+    primary: dict | None
+    secondary: dict | None
+    reasons: list[str]
+    protection: dict
+
+
+class SizedRiskObservation(RiskObservation):
+    joint_quantity: int | None
+    unresolved_holdings: list[str]
+
+
+class PortfolioRisk(_Report):
+    kind: Literal["portfolio_risk"]
+    format: Literal[1, 2]
+    risk_id: str
+    prior_verified: bool
+    synthetic: bool
+    trading_authority: Literal[False]
+    status: Literal["clear", "suspended", "withheld"]
+    first_breaches: dict[str, str]
+    first_incomplete_at: str | None
+    reviews: list[SizedRiskObservation | RiskObservation]
+    limitations: list[str]
+
+
+class Health(_Report):
+    feed_verified: Literal[False]
+    latest_session_matches_cutoff: bool
+    history_sufficient: bool
+    complete_histories: int
+
+
+class Overview(_Report):
+    watch: int
+    breadth_at_last_session: dict
+    missing_or_short: int
+    regime: dict
+
+
+class Listing(_Fields):
+    ticker: str
+    status: Literal["WATCH", "NO_TRADE"]
+    reasons: list[str]
+    score: float | None
+    features: dict
+    components: dict
+    close: float | None
+    stop: float | None
+    target: float | None
+
+
+class Screen(_Report):
+    watch_count: int
+    excluded_count: int
+    rejection_counts: dict[str, int]
+    watchlist: list[Listing]
+    excluded_examples: list[dict]
+
+
+class RsiMomentum(_Fields):
+    earlier: float | None
+    current: float | None
+    change: float | None
+    status: Literal["rising", "fading", "unchanged", "flat", "unavailable"]
+
+
+class Signal(_Fields):
+    date: str
+    sector: str | None
+    sector_index: str | None
+    sector_review: Literal["current", "pending", "expired", "conflict", "unreviewed"]
+    close: float | None
+    direction: Literal["rise", "fall", "mixed", "non_rise", "unavailable"]
+    screen_status: Literal["WATCH", "NO_TRADE"]
+    signals: dict
+    reports: dict
+    forecast: dict | None
+    levels: dict | None
+    stop_distance: dict | None
+    rsi_momentum: RsiMomentum
+
+
+class Pick(_Fields):
+    ticker: str
+    issuer: str | None
+    current: Signal
+    previous: Signal | None
+    change: str
+    call_change: Literal["added", "retained", "removed", "neither"] | None
+    stop_distance_change_sigma: float | None
+    changed_signals: list[str]
+    added_signals: list[str]
+    lost_signals: list[str]
+    forecast_change_pp: float | None
+    profit_change_pp: float | None
+    sale_rise_change_pp: float | None
+    news_updated: bool
+    filing_updated: bool
+    last_mature: dict | None
+    prior_sale: str | None
+    horizon_changes: dict | None
+    track_record: dict | None
+
+
+class ForecastCalendar(_Fields):
+    kind: Literal["forecast_calendar"]
+    planning_only: Literal[True]
+    calendar_digest: str
+    entry: dict | None
+    horizons: dict
+    supplied_sessions: int
+    reviewed_sessions: int
+    registered_sessions: int | None
+    verified_calendar: Literal[False]
+    trading_authority: Literal[False]
+
+
+class Affordability(_Fields):
+    method: Literal["reference-close-v1"]
+    contested: bool
+    reviewed: int
+    eligible: int
+    feasible: int
+    selected: int
+    reasons: dict[str, int]
+    reviews: list[dict]
+    reviews_omitted: int
+    slot_refs: dict[str, str]
+    slot_checks: list[dict]
+    shared_capital: Literal[False]
+    trading_authority: Literal[False]
+
+
+def _pick_schema(schema):
+    # Advertise the optional extension without adding a null field to
+    # existing responses on clients that serialize every model default.
+    schema["properties"]["affordability"] = Affordability.model_json_schema()
+
+
+class Picks(_Report):
+    model_config = ConfigDict(json_schema_extra=_pick_schema)
+    signal_date: str
+    previous_date: str | None
+    matched: int
+    matches: list[Pick]
+    profit_reference: dict | None
+    horizon_models_id: str | None
+    forecast_calendar: ForecastCalendar | None
+    verified_accuracy: Literal[False]
+
+
+class Analysis(_Report, Listing):
+    hypothetical_entry: str | None
+
+
+class Explanation(_Report):
+    ticker: str
+    rejected: bool
+    status: Literal["WATCH", "NO_TRADE"]
+    reasons: list[str]
+    features: dict
+    history: dict
+
+
+class Plan(_Report):
+    policy: str
+    status: Literal["WATCH", "NO_TRADE"]
+    ticker: str
+    quantity: int
+    reason: str
+    horizon_sessions: Literal[5]
+
+
+class Comparison(_Report):
+    policy: str
+    windows: int
+    decision_coverage: dict
+    normal: dict
+    doubled: dict
+    verified_accuracy: Literal[False]
+
+
+class Backtest(_Report):
+    horizon_sessions: int
+    windows: int
+    decision_coverage: dict
+    picks: dict
+    watch_pool: dict
+    benchmark: dict | None
+
+
+class Forward(_Report):
+    status: Literal["unavailable", "pending", "evaluated"]
+    diagnostic_status: Literal["unavailable", "pending", "incomplete", "diagnostic_only"]
+    diagnostic_blockers: list[str]
+    verified_forward: Literal[False]
+    verified_accuracy: Literal[False]
+
+
+class ForecastCapacity(_Report):
+    kind: Literal["forecast_capacity"]
+    study_id: str | None
+    reservation_set_id: str | None
+    projection_id: str
+    cadence: Literal[1, 5]
+    schedule: dict
+    assumptions: dict
+    inventory: dict
+    projection: dict
+    horizons: dict[str, dict | None]
+    limitations: list[str]
+    planning_only: Literal[True]
+    trading_authority: Literal[False]
+    verified_accuracy: Literal[False]
+
+
+class ForecastWindow(_Fields):
+    signal_date: str
+    entry_date: str
+    matures_on: str
+    mature: bool
+    disjoint: bool
+    registration: Literal["open", "missed", "recorded"]
+    reservation_id: str | None
+    shortlists: dict[str, list[str]] | None
+    selections: list[dict]
+
+
+class WindowAudit(_Fields):
+    windows: list[ForecastWindow]
+    total: int
+    omitted: int
+    sha256: str
+
+
+class ForecastReview(_Report):
+    kind: Literal["reserved_forecast_audit"]
+    study_id: str
+    evidence_id: str
+    reservation_set_id: str
+    window_audit: WindowAudit
+    all: dict
+    disjoint: dict
+    limitations: list[str]
+    verified_accuracy: Literal[False]
+    verified_forward: Literal[False]
+    automatic_promotion: Literal[False]
+    probability_available: Literal[False]
+
+
+class SaleSummary(_Fields):
+    completed: int
+    without_result: int
+    wins: int
+    losses: int
+    breakeven: int
+    win_rate_pct: float | None
+    net_pnl: str | None
+
+
+class PaperDecisions(_Fields):
+    study_id: str
+    model_id: str
+    policy: Literal["calls"]
+    elapsed_signals: int
+    missing_signals: int
+    recorded_calls: int
+    calls_without_lot: int
+    linked_lots: int
+    disputed_lots: int
+    visible_receipts: int
+    unmatched_receipts: int
+    forecast_digest: str
+
+
+class PaperSales(_Report):
+    kind: Literal["paper_sales_review"]
+    version: Literal[1, 2, 3]
+    decisions: PaperDecisions | None
+    synthetic: bool
+    review_id: str
+    visible_lots: int
+    states: dict
+    price: SaleSummary
+    economic: SaleSummary
+    details: list[dict]
+    details_omitted: int
+    verified_accuracy: Literal[False]
+    verified_forward: Literal[False]
+    automatic_promotion: Literal[False]
+    trading_authority: Literal[False]
+
+
+class ReactionSample(_Fields):
+    reports: int
+    groups: int
+    before_calendar: int
+    awaiting_start: int
+    spacing: dict
+    follow_ups: dict
+    details: list[dict]
+    details_omitted: int
+    detail_digest: str
+
+
+class ReactionClock(_Fields):
+    filings: ReactionSample
+    sentiment: ReactionSample
+
+
+class Reactions(_Report):
+    kind: Literal["disclosure_reactions"]
+    review_id: str
+    claims: dict
+    publication: ReactionClock
+    available: ReactionClock
+    verified_accuracy: Literal[False]
+    trading_authority: Literal[False]
+    automatic_promotion: Literal[False]
+
+
+class HorizonReplay(_Report):
+    kind: Literal["historical_horizon_replay"]
+    study_id: str
+    reservation_set_id: str
+    evidence_id: str
+    decision_coverage: dict
+    swing: dict
+    positional: dict
+    verified_accuracy: Literal[False]
+    verified_forward: Literal[False]
+    trading_authority: Literal[False]
+    automatic_promotion: Literal[False]
+    grading_enabled: Literal[False]
+
+
+class FundedPair(_Fields):
+    horizon: Literal["swing", "positional"]
+    costs: Literal["normal", "doubled"]
+    allocation: Literal["rank", "skip", "optimize"]
+    stop: Literal["standard", "adverse"]
+    review: Literal["none", "first_close", "second_close"]
+    cohort: Literal["all", "earlier", "later"]
+    complete: bool
+    original: dict
+    confirmed: dict
+    difference: dict | None
+    last_common_close: dict | None
+
+
+class FundedStudy(_Fields):
+    comparison_id: str
+    initial_cash: float
+    currency: str
+    scenarios: list[FundedPair]
+    verified_accuracy: Literal[False]
+    trading_authority: Literal[False]
+    automatic_promotion: Literal[False]
+
+
+class FundedHorizonReplay(HorizonReplay):
+    funded: FundedStudy
+
+
+class AccountDependence(_Fields):
+    policy: Literal["spaced-account-dependence-v1"]
+    account: Literal["spaced"]
+    status: Literal["incomplete", "complete"]
+    digest: str
+    groups: list[dict]
+    controls_verified: int
+    omission_accounts: int
+    blocked_by: list[str]
+    verified_accuracy: Literal[False]
+    automatic_promotion: Literal[False]
+    trading_authority: Literal[False]
+
+
+class DependenceStudy(FundedStudy):
+    account_dependence: AccountDependence
+
+
+class DependenceReplay(FundedHorizonReplay):
+    funded: DependenceStudy
+
+
+class HistoricalReview(_Fields):
+    status: Literal["failed", "insufficient_evidence", "met_in_sample"]
+    horizon: Literal["swing"]
+    checks: dict[str, bool | None]
+    passed: int
+    failed: int
+    unknown: int
+    blocked_by: list[str]
+    verified_accuracy: Literal[False]
+    automatic_promotion: Literal[False]
+    trading_authority: Literal[False]
+
+
+class StopReturnReview(HistoricalReview):
+    """Fixed stop-distance comparison."""
+
+
+class StopReturnReplay(HorizonReplay):
+    stop_review: StopReturnReview
+
+
+class StopFundedReplay(StopReturnReplay):
+    funded: FundedStudy
+
+
+class StopDependenceReplay(StopReturnReplay):
+    funded: DependenceStudy
+
+
+class MinuteAccount(_Fields):
+    rule: Literal["fixed", "learned"]
+    ranking: Literal["technical", "turnover"]
+    stress: Literal[1, 2]
+    complete: bool
+    unresolved: dict | None
+    counts: dict[str, int]
+    completed: int
+    wins: int
+    net_win_rate_pct: float | None
+    closing_drawdown_pct: float | None
+    decision_digest: str
+    last_events: list[dict]
+
+
+class MinuteReplay(_Fields):
+    kind: Literal["historical_intraday_replay"]
+    replay_id: str
+    input_id: str
+    policy: Literal["immediate", "delayed", "reserve", "coverage", "cost"]
+    retry_after_receipt: bool
+    precommitted_exit_retries: bool
+    synthetic: bool
+    exchange: str
+    currency: str
+    timezone: str
+    test_start: str
+    last_date: str
+    latest_receipt: str
+    coverage: dict
+    opportunities: dict
+    accounts: list[MinuteAccount]
+    listing_controls: list[dict] | None
+    verified_accuracy: Literal[False]
+    verified_execution: Literal[False]
+    trading_authority: Literal[False]
+    automatic_promotion: Literal[False]

@@ -1,12 +1,14 @@
 """Fictional daily prices for exercising the whole workflow without a data feed."""
 
 import csv
+import json
 from collections.abc import Iterator
-from datetime import date, timedelta
+from datetime import date, datetime, time, timedelta
 from itertools import islice
 from math import exp, sin, tau
 from pathlib import Path
 from random import Random
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .data import Bar
 
@@ -23,6 +25,13 @@ _PROFILES = {
     "uk": ("XLON", 20251233),
     "japan": ("XTKS", 20251234),
 }
+# Fictional clocks, price units, lots and round-trip fee assumptions for illustration only.
+_TERMS = {
+    "us": ("America/New_York", time(9, 30), time(16), "USD", 1, 1, 12),
+    "uk": ("Europe/London", time(8), time(16, 30), "GBP", .01, 1, 35),
+    "japan": ("Asia/Tokyo", time(9), time(15), "JPY", 1, 100, 16),
+    "india": ("Asia/Kolkata", time(9, 15), time(15, 30), "INR", 1, 1, 22),
+}
 
 # Symbol, starting scale, daily log drift, cycle amplitude, phase, noise, typical volume.
 _SERIES = (
@@ -36,11 +45,22 @@ _SERIES = (
     ("SPL_FLAT", 410, 0.0, 0.018, 2.0, 0.007, 430000),
     ("SPL_TURN", 95, 0.0009, 0.090, 5.8, 0.012, 580000),
 )
+# Two expensive lots and four smaller alternatives for the preselection example.
+_SLOT_SERIES = (
+    ("SPL_PEAK", 900000, .0014, .018, .2, .005, 250000),
+    ("SPL_RIDGE", 850000, .0016, .030, .1, .006, 360000),
+    ("SPL_GLASS", 18, .0015, .025, .4, .007, 280000),
+    ("SPL_PINE", 22, .0012, .018, .1, .006, 620000),
+    ("SPL_CLAY", 25, .0014, .021, .3, .004, 490000),
+    ("SPL_IRON", 29, .0016, .016, .6, .007, 750000),
+)
 _END = date(2025, 12, 31)
 _DAYS = [d for d in (_END - timedelta(days=i) for i in reversed(range(630))) if d.weekday() < 5]
+_BONUS_SIGNAL = _DAYS.index(date(2025, 8, 20))
+_BONUS_NAMES = ("SPL_CREST", "SPL_MESA", "SPL_SUMMIT", "SPL_BONUS")
 
 
-def _generate(market: str) -> Iterator[Bar]:
+def _generate(market: str, series=_SERIES) -> Iterator[Bar]:
     venue, seed = _PROFILES[market]
     index = DEMO_MARKETS[market].split(":")[1]
     rng = Random(seed)
@@ -48,7 +68,7 @@ def _generate(market: str) -> Iterator[Bar]:
     shocks = {}
     for i, day in enumerate(_DAYS):
         common_move = rng.uniform(-0.006, 0.006)
-        for symbol, base, drift, amplitude, phase, noise, volume in _SERIES:
+        for symbol, base, drift, amplitude, phase, noise, volume in series:
             cycle = amplitude * sin(tau * i / 150 + phase)
             shocks[symbol] = 0.7 * shocks.get(symbol, 0) + rng.uniform(-noise, noise)
             close = base * exp(drift * i + cycle + common_move + shocks[symbol])
@@ -61,7 +81,24 @@ def _generate(market: str) -> Iterator[Bar]:
             previous[symbol] = close
 
 
-_MARKERS = {s for s, *_ in _SERIES if s and s.startswith("SPL_")}
+def _bonus_bars(market):
+    """Three unaffordable lots and a fourth listing quoted in new units on the ex-date."""
+    venue = _PROFILES[market][0]
+    scale, lot = _TERMS[market][4:6]
+    for i, benchmark in enumerate(_generate(market, _SERIES[:1])):
+        yield benchmark
+        # Small alternating moves give each listing a measurable trend.
+        offset = i - _BONUS_SIGNAL
+        for name, price in zip(_BONUS_NAMES, (50000, 60000, 70000, 30 if lot == 100 else 100), strict=True):
+            factor = 2 if name == "SPL_BONUS" and offset >= 2 else 1
+            unit = price / (scale * factor)
+            opening = unit * (1 + .002 * ((offset - 1) // 2))
+            closing = unit * (1 + .002 * (offset // 2))
+            prices = [round(x, 5) for x in (opening, closing * 1.002, opening * .998, closing)]
+            yield Bar(benchmark.date, venue, name, *prices, 1_000_000)
+
+
+_MARKERS = {s for s, *_ in _SERIES + _SLOT_SERIES if s and s.startswith("SPL_")} | set(_BONUS_NAMES)
 # ALPHA and NIFTY50 alone are ambiguous. Compare actual early rows for these slices.
 _SIGNATURES = {bar for name in DEMO_MARKETS for bar in islice(_generate(name), len(_SERIES) * 5)}
 
@@ -82,6 +119,10 @@ def write_demo(output: Path, market: str = "india") -> dict:
             prices = [f"{x:.2f}" for x in (b.open, b.high, b.low, b.close)]
             writer.writerow([b.date, b.exchange, b.symbol, *prices, b.volume])
 
+    return _summary(output, market)
+
+
+def _summary(output, market):
     return {
         "synthetic": True,
         "market": market,
@@ -94,3 +135,99 @@ def write_demo(output: Path, market: str = "india") -> dict:
         "last_date": _DAYS[-1].isoformat(),
         "output": str(output),
     }
+
+
+def write_evidence_demo(output: Path, market: str, *, interrupted=False, market_filter=False, slot_study=False,
+                        bonus_replay=False) -> dict:
+    """Wrap the same raw demo panel in a fictional receipt and disclosure history."""
+    if market not in DEMO_MARKETS:
+        raise ValueError(f"unknown demo market, choose from {', '.join(DEMO_MARKETS)}")
+    timezone, opening, closing, currency, scale, lot, costs = _TERMS[market]
+    try:
+        zone = ZoneInfo(timezone)
+    except ZoneInfoNotFoundError:
+        raise ValueError("Missing time zone database. Install tzdata.") from None
+    venue = _PROFILES[market][0]
+    sessions, bars, listings, filings, sentiment = [], [], [], [], []
+    receipts = {}
+    for day in _DAYS:
+        start = datetime.combine(day, opening, zone)
+        end = datetime.combine(day, closing, zone)
+        if day == date(2025, 12, 24):
+            end = start + timedelta(hours=3)
+        receipts[day] = (end + timedelta(minutes=1)).isoformat()
+        sessions.append({
+            "date": day.isoformat(), "open": start.isoformat(), "close": end.isoformat(),
+            "actions_reviewed_at": (end + timedelta(minutes=2)).isoformat(),
+            "decision": (end + timedelta(minutes=5)).isoformat(),
+        })
+    panel = _bonus_bars(market) if bonus_replay else _generate(market, _SERIES + _SLOT_SERIES if slot_study else _SERIES)
+    for bar in panel:
+        if interrupted and bar.symbol == "ALPHA" and bar.date == _DAYS[-11]:
+            continue
+        identity = {"ticker": bar.key, "issuer": f"demo-{market}-{bar.symbol}"}
+        bars.append({
+            **identity, "date": bar.date.isoformat(), "received_at": receipts[bar.date],
+            "open": bar.open, "high": bar.high, "low": bar.low, "close": bar.close,
+            "volume": bar.volume,
+        })
+        if bar.date != _DAYS[0] or bar.exchange == "INDEX":
+            continue
+        i = len(listings)
+        listings.append({
+            **identity, "from": sessions[0]["date"], "known_at": sessions[0]["open"],
+            "eligible": True, "sector": ("utilities", "materials", "technology")[i % 3],
+        })
+        for year in (2024, 2025):
+            published = datetime(year, 10, 10, 10, tzinfo=zone)
+            filings.append({
+                **identity, "period": "quarter", "period_end": f"{year}-09-30",
+                "scope": "group", "currency": currency, "basis": "demo",
+                "published_at": published.isoformat(),
+                "received_at": (published + timedelta(minutes=5)).isoformat(),
+                "reviewed_at": (published + timedelta(days=1)).isoformat(),
+                "revenue": 1000 + 80 * i + (year - 2024) * (120 - 30 * i),
+                "net_profit": 90 - 15 * i + (year - 2024) * 8,
+                "operating_cash_flow": 120 - 12 * i, "total_debt": 200 + 20 * i,
+                "cash_and_equivalents": 60 + 4 * i, "total_equity": 500 + 10 * i,
+            })
+        for index, score in ((-7, .35), (-3, -.15)):
+            sentiment.append({
+                **identity, "id": f"event-{i}-{abs(index)}",
+                "published_at": sessions[index]["close"],
+                "received_at": sessions[index + 1]["open"], "score": score * (-1)**i,
+            })
+    evidence = {
+        "version": 1, "source_id": f"demo-{market}-v1", "synthetic": True,
+        "exchange": venue, "timezone": timezone, "calendar_id": "fictional-weekdays-v1",
+        "currency": currency, "unit_scale": scale, "lot_size": lot, "cost_bps": costs,
+        "price_basis": "raw", "benchmark": DEMO_MARKETS[market],
+        "sessions": sessions, "listings": listings, "bars": bars, "actions": [],
+        "filings": filings, "sentiment": sentiment,
+    }
+    bonus = {}
+    if bonus_replay:
+        entry, ex = sessions[_BONUS_SIGNAL + 1:_BONUS_SIGNAL + 3]
+        listing = next(item for item in listings if item["ticker"] == venue + ":SPL_BONUS")
+        evidence["actions"].append({
+            "ticker": listing["ticker"], "issuer": listing["issuer"], "kind": "bonus",
+            "numerator": 1, "denominator": 1, "ex_date": ex["date"], "known_at": entry["decision"],
+        })
+        bonus = {"bonus_ticker": listing["ticker"], "entry_date": entry["date"], "ex_date": ex["date"]}
+    if market_filter:
+        # A temporary decline and one late publication on separate dates
+        # exercise both vetoes without changing the original price panel.
+        evidence["market_index"] = "INDEX:DEMO_BROAD"
+        for i, session in enumerate(sessions):
+            price = 900 + .6 * i - (21 if i in (len(sessions) - 95, len(sessions) - 94) else 0)
+            stamp = sessions[i + 1]["open"] if i == len(sessions) - 93 else receipts[_DAYS[i]]
+            bars.append({"ticker": evidence["market_index"], "issuer": "demo-broad",
+                         "date": session["date"], "received_at": stamp, "open": price,
+                         "high": price + 1, "low": price - 1, "close": price, "volume": 0})
+    with Path(output).open("x", encoding="utf-8", newline="\n") as file:
+        json.dump(evidence, file, indent=2, allow_nan=False)
+        file.write("\n")
+    return {**_summary(output, market), "format": "evidence", "currency": currency,
+            "listings": len(listings), "rows": len(bars), **bonus,
+            **({"gap_date": _DAYS[-11].isoformat()} if interrupted else {}),
+            "unit_scale": scale, "lot_size": lot, "cost_bps": costs}

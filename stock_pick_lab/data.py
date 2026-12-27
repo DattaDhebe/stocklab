@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from itertools import pairwise
 from pathlib import Path
 
+from .arithmetic import checked_float
+
 _COLUMNS = ("date", "exchange", "symbol", "open", "high", "low", "close", "volume")
 _SINGLE = ("date", "open", "high", "low", "close", "volume")
 _IDENTIFIERS = {"exchange", "venue", "symbol", "ticker", "isin", "src", "tckrsymb", "mic"}
@@ -52,9 +54,9 @@ def _bar(day: str, venue: str, symbol: str, numbers: list[str]) -> Bar:
     if any(not p.isascii() or "_" in p for p in raw_prices):
         raise ValueError("invalid OHLC number")
     try:
-        prices = tuple(map(float, raw_prices))
+        prices = tuple(map(checked_float, raw_prices))
     except ValueError:
-        raise ValueError("invalid OHLC number") from None
+        raise ValueError("invalid OHLC number or loss of precision") from None
     if not all(1e-8 <= price <= 1e12 for price in prices):
         raise ValueError("OHLC prices must be finite and between 1e-8 and 1e12")
     opening, high, low, close = prices
@@ -122,9 +124,9 @@ def _load(
                     else:
                         day, venue, symbol, *numbers = [row[col] for col in columns]
                     bar = _bar(day, venue, symbol, numbers)
-                    if udiff and (isin := row.get("isin", "").upper()):
-                        if identities.setdefault(bar.key, isin) != isin:
-                            raise ValueError(f"ISIN changed for {bar.key}, review history first")
+                    if (udiff and (isin := row.get("isin", "").upper())
+                            and identities.setdefault(bar.key, isin) != isin):
+                        raise ValueError(f"ISIN changed for {bar.key}, review history first")
                     bars.append(bar)
                 if len(bars) == start:
                     raise ValueError("no matching daily bars")
@@ -143,21 +145,32 @@ def read_bars(path: str | Path) -> list[Bar]:
     return _load([Path(path)], allow_udiff=False)[0]
 
 
-def collect(inputs: list[Path], output: Path, ticker: str | None = None) -> dict:
+def collect(inputs: list[Path], output: Path, ticker: str | None = None, *,
+            reuse: bool = False) -> dict:
     """Merge canonical and UDiFF files or assign a ticker to single-listing exports."""
     if not inputs:
         raise ValueError("supply at least one input CSV")
     bars, skipped = _load([Path(p) for p in inputs], allow_udiff=True, ticker=ticker)
     output = Path(output)
-    with output.open("x", encoding="utf-8", newline="") as dest:
-        writer = csv.writer(dest, lineterminator="\n")
-        writer.writerow(_COLUMNS)
-        writer.writerows(
-            (b.date, b.exchange, b.symbol, b.open, b.high, b.low, b.close, b.volume)
-            for b in bars
-        )
+    existing = reuse and output.exists()
+    if existing:
+        if read_bars(output) != bars:
+            raise ValueError("Existing output differs. Keep both versions and review corrections.")
+    else:
+        with output.open("x", encoding="utf-8", newline="") as dest:
+            writer = csv.writer(dest, lineterminator="\n")
+            writer.writerow(_COLUMNS)
+            writer.writerows(
+                (b.date, b.exchange, b.symbol, b.open, b.high, b.low, b.close, b.volume)
+                for b in bars
+            )
     return {
         "input_files": len(inputs),
+        "source_rows": len(bars) + skipped,
+        "added": 0 if existing else len(bars),
+        "duplicates": len(bars) if existing else 0,
+        "unresolved": 0,
+        "limitations": ["Daily CSV omits receipt times, identity evidence, calendars, actions and costs."],
         "rows": len(bars),
         "skipped_rows": skipped,
         "listings": len({b.key for b in bars if b.exchange != "INDEX"}),

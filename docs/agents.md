@@ -1,10 +1,10 @@
 # Connect an agent to StockLab
 
-The local MCP server gives an agent four research tools. An optional project rule or skill tells it when to call them. You can use the tools without changing any project instructions.
+The local MCP server gives an agent ten read-only research tools by default. An optional project rule or skill tells it when to call them. You can use the tools without changing any project instructions.
 
 ## 1. Prepare a synthetic snapshot
 
-From a trusted clone of [StockLab](https://github.com/DattaDhebe/stocklab), activate a Python 3.11+ virtual environment and run the following commands.
+From a trusted clone of [StockLab](https://github.com/DattaDhebe/stocklab), activate a Python 3.11+ virtual environment and run the following commands. The CLI accepts both `stocklab` and `stock-pick-lab`. Keep the existing server and skill names when upgrading.
 
 ```sh
 python -m pip install ".[mcp]"
@@ -23,6 +23,19 @@ To try another region, generate a separate file and change the server arguments 
 | India | `--market india` (default) | `--exchange NSE --benchmark INDEX:NIFTY50` | `NSE:ALPHA` |
 
 For real research, keep each exchange with its own calendar, quote units and benchmark. Use the last completed local session as the cutoff. A shared date can cover different trading hours. Set realistic costs for each market. The example 20 basis points is a test input.
+
+Use `YYYY-MM-DD` for session dates. If an economic record requires a different
+release, compare the record with the [retained wheel](snapshots.md#keep-a-replayable-build)
+from the CLI. Do not let an agent modify the record or choose an executable.
+With a version 2 fee profile, ask for both an entry-day stop and a later sale
+at the same price. The fee can change even if the quantity stays fixed.
+
+Check `context.charges` before discussing costs. A zero percentage can coexist
+with fixed commissions or per-side taxes. Leave the optional fee override
+unset when using an itemized schedule. For multi-venue issuer concentration,
+the [local exposure command](exposure.md) needs the separate venue files,
+dated issuer links, quantities and currency rates. It runs outside the
+single-venue MCP server.
 
 ## 2. Register the local server
 
@@ -71,10 +84,364 @@ Start a fresh session and use `/mcp` in Codex or Claude Code to check the server
 | --- | --- |
 | `market_overview()` | Snapshot date and market coverage |
 | `screen_stocks(limit=5)` | Ranked candidates and exclusions |
+| `pick_stocks(basis="technical", direction="rise", compare_sessions=5, limit=2)` | Changes from five sessions ago, conditional entry, stop, target and cost scenarios |
+| `pick_stocks(sector_review="expired")` | Stocks with an expired sector review. Explain why a shared portfolio would skip a new position even if the technical signal still looks favorable. |
+| `pick_stocks(direction="rise", max_stop_sigma=4, compare_sessions=5)` | Stocks whose planned stop lies within four units of recent daily volatility, plus the change since the earlier screen |
 | `analyze_stock(ticker="XNAS:ALPHA")` | Reasons and any hypothetical risk levels |
 | `backtest_picks(limit=3, horizon=5, cost_bps=20.0)` | Historical sample, costs and comparisons |
+| `data_health()` | Input ID, venue, number of listings with complete history, coverage and limitations |
+| `explain_rejection(ticker="XNAS:SPL_FALL")` | Rejected criteria, latest break in the history and available measurements |
+| `paper_plan(ticker="XNAS:ALPHA", gross_move_pct=0.4)` | Conditional entry limits, stop, size and optional cost comparison for a hypothetical 0.4% move |
+| `compare_strategies()` | Five-session controls, shared cash and doubled-cost scenarios |
+| `evaluate_forward()` | [One saved screen](snapshots.md#compare-one-economic-screen), its diagnostic status and any blockers. Economic screens include the original decision gaps and both cost scenarios after maturity. |
+
+For a dated study, replace `--data /path/demo.csv` with `--evidence /path/demo.evidence.json`, supply the correct local date and use `--selector full`. Add `--snapshot /path/signal.snapshot.json` to evaluate a prior capture. Restart for each change. The CSV target experiment uses `backtest_picks`. Use `compare_strategies` with manifests. Try asking the agent the following.
+
+> Check whether the latest close is usable. Explain the first rejection and why a WATCH candidate still might not fill. Show the units, cost assumptions and any evidence that arrived too late.
+
+> Compare the top three to their eligible pool and benchmark. Count missed entries, unresolved sales and profitable fills. What changed when costs doubled? Keep the funded account separate.
 
 The demo should report a 2025-12-31 cutoff. If the agent cannot call the tools, check its MCP status, executable path, CSV path and installed MCP extra. If the shortlist is empty, ask why the candidates failed the checks. A ranking score does not measure future success.
+
+## Ask in your language
+
+Use the [fictional Japan screen](snapshots.md#compare-one-economic-screen)
+and connect your agent with the following arguments. Use absolute paths
+to the two example files in your client configuration.
+
+```sh
+stock-pick-lab serve --evidence jp.evidence.json --selector full --as-of 2025-12-31 --snapshot jp.snapshot.json
+```
+
+Try one of these equivalent requests. The connected agent interprets
+the language. Tool names and JSON keys stay the same.
+
+**English**
+
+> Check the saved screen. For normal and doubled costs, how many completed
+> trades made a net profit? Show missing data and unresolved trades separately.
+> Skip the benchmark comparison if the results cannot be matched.
+
+**हिन्दी**
+
+> सहेजे गए शेयरों की सूची जाँचें। सामान्य और दोगुनी लागत पर पूरे हुए कितने
+> सौदों में शुद्ध लाभ हुआ? लापता डेटा और अनिर्णीत सौदे अलग-अलग दिखाएँ।
+> अगर नतीजों का मिलान नहीं हो सके, तो बेंचमार्क से तुलना न करें।
+
+**日本語**
+
+> 保存した銘柄の選定結果を確認してください。通常のコストとその2倍のコストで、
+> 決済済みの取引のうち何件が純利益を出しましたか。欠損データと結果が未確定の
+> 取引は分けて示し、比較条件がそろわない場合はベンチマークとの比較を省いてください。
+
+**Español**
+
+> Revisa la selección guardada. ¿Cuántas operaciones cerradas dieron un
+> beneficio neto con los costes habituales y cuántas al duplicarlos?
+> Separa los datos faltantes de las operaciones sin resultado confirmado.
+> Omite la comparación con el índice si los resultados no son comparables.
+
+Check that the answer keeps both denominators, labels the example as
+fictional and omits any unsupported excess return. Restart with
+`--as-of 2025-12-30` to try the same question while results are pending.
+
+## Compare forecasts and recent reports
+
+To explain the market around a pick, start the server with dated evidence and
+`--market-context`. Compare the two observations in `market_overview()` and
+`pick_stocks()`. Give their dates, index trends, volatility and breadth coverage.
+Neither observation changes the shortlist. To measure the hypothetical effect
+on new purchases, follow the [funded market replay](market_filter.md).
+Use the previous session as the primary test even when the same close looks better.
+
+For a [funded shortlist study](slot_study.md), start the server with
+`--horizon-replay --funded-horizons --slot-study` and a dated horizon book.
+Try asking the agent the following question.
+
+> Compare the first three stocks with the first three that passed the probability
+> and budget tests. How many came from lower ranks, how many were bought and
+> how many closed after costs? Show both cost assumptions and explain how
+> much cash remained exposed. Which results still lack an exit price?
+
+For the [bonus issue example](slot_study.md#when-the-share-count-changes), ask
+the agent to count distinct events in `slot_review.action_audit`, show both
+price changes and explain what the account actually booked. Require a
+separate explanation of any hypothetical proceeds and missing delivery evidence.
+
+For a view based on stocks alone, add `--breadth-context`. Report the previous
+session, how many listings had complete histories and the difference between
+the two percentages. Test that input with the [breadth comparison](breadth_gap.md).
+Use `--outcomes FILE` to make a separate [historical audit](outcome_links.md)
+available to the read-only `review_outcomes()` tool. Report its own cutoff,
+issuer scope and currency separately from the configured market.
+
+Add `--forecast-capacity` to `serve` on dated evidence to estimate the
+[space and later dates a study needs](forecast_capacity.md). With no book,
+call `forecast_capacity(windows=40, cadence=1, reservation_bytes=30000,
+source_bytes=200, free_bytes=250000)` for a fictional scenario. With a
+verified startup book, omit `windows` and `cadence`. The tool uses the
+frozen schedule, never reads client paths and cannot reserve space.
+
+For a proposed gzip book, add `stored_bytes=8000` to model an 8,000-byte
+file per 30,000-byte original. For a loaded compressed book, examine
+`inventory.storage` for measured savings and use `assumptions.stored_basis`
+to explain the projection. Keep the full original size for research limits.
+
+> Can we save the full population on each date and still keep enough
+> prices to assess the 90-session forecasts? Show the first limit,
+> the missing dates and the count of non-overlapping windows.
+
+For a five-session book add `--forecast-review` to `serve` with `--book` and
+`--study-id`. This enables `review_forecasts()` on the verified startup
+snapshot. Set `--window-limit` or `--signal-date` at startup to focus the
+[window details](forecasts.md#trace-a-frozen-pick). Reload the server after
+new evidence arrives. The client cannot change the book or recording dates.
+
+> Show the original rank and entry deadline for the last three recorded
+> signals. Did any correct price calls lose money? Show the stop, simulated
+> sale, costs and missing outcomes. Compare the two fee assumptions.
+
+The [offline dashboard](dashboard.md) compares the historical screen with
+its controls. Use the CLI to write the report. The server has no file-writing tool.
+
+For a book with [longer forecasts](horizons.md), try the following request.
+
+> Show stocks where the 15-session and 90-session estimates disagree.
+> Keep the original ranking and compare the previous estimates for the
+> same issuer. Show me the profit hurdle, expected gross move, current
+> filings and any missing observations. Which forecasts remain ungraded?
+
+For [position and execution checks](sale_chain.md) use a version 3 paper-sales file.
+Ask which closed lots have conflicting prices, quantities or signed returns.
+Report unmatched receipts separately.
+
+For a [simulated sale review](sales.md), supply dated evidence, an as-of
+date and `--paper-sales lots.json` at startup. Call `review_sales()` with
+no arguments. Use `--sales-limit 0` for totals or request up to 100 lots
+(default 20). Check the counts of open lots, missing evidence and pending
+distributions before comparing price and economic results. Selected
+receipts alone cannot measure how well the agent picked stocks.
+
+For [sales linked to original forecasts](sales.md#trace-a-purchase-to-the-original-forecast),
+also supply `--book`, `--study-id` and the original selector. Ask the agent
+to show the calls with no matching lot, disputed receipts and after-fee
+results. A version 1 sales file stays independent even when the server also
+loads a forecast book. Its `decisions` field is null.
+
+For a [disclosure review](reactions.md), start the server with dated
+evidence and `--reactions --reaction-limit 10`. This enables
+`review_reactions()`. The limit applies separately to each source and
+clock. The aggregate results include every group.
+
+> Which news items and filings were available before the move? Compare
+> publication with receipt and review time. Show first-session excess
+> returns, the price gap and relative volume. Recheck the five-session
+> result with five-session spacing. Count missing prices and pending
+> starts. Was there another report before the fifth close? Show how
+> many issuers still have a benchmark comparison if we require one
+> starting report and no observed follow-up. How does removing one
+> issuer at a time change the result?
+
+Use `pick_stocks(direction="rise", rsi_trend="fading")` to find a positive
+signal with weakening recent momentum. Compare the original reports and
+forecast before interpreting a disagreement. Add `--rsi-momentum` to the
+horizon replay settings below to [test the extra input](rsi.md).
+
+To enable [intraday comparisons](minute_replay.md), add
+`--minute-panel sample.intraday.json --minute-policy delayed` to a
+`serve --evidence` command. The exchange, currency, timezone and
+synthetic status must match and every minute receipt must be available
+at the daily cutoff. The minute panel has its own listing pool and dates.
+The read-only `replay_intraday()` tool accepts no file paths or overrides.
+Use `--retry-after-receipt` to compare sales that must wait until a
+refusal is known. This startup option applies to both configured
+replays. Keep the original reports for the standing instruction case.
+
+> Where did the two rankings disagree? Explain why the first stock
+> failed sizing or why an order was rejected. Did the price rise enough
+> to cover costs? Which accounts still have an unconfirmed sale?
+
+For a [historical replay](horizons.md#replay-the-original-ranked-stocks),
+start `serve` with the same evidence, selector, date, book and study ID.
+Add `--horizon-replay --detail-limit 2` and, if available,
+`--reservation-set-id` with the value saved from `review-forecasts`.
+This adds the read-only tool `replay_horizons()`. The server
+computes the report once at startup. Restart after updating the evidence.
+
+> Compare the original 15-session and 90-session picks with the stocks
+> that passed the filter. How many sales made money after costs? Which
+> attempted exits were blocked? Did any later corrections change the
+> sample? Show the doubled-cost result and explain what remains unknown.
+
+To [compare estimates learned from earlier errors](horizons.md#learn-from-earlier-forecast-errors),
+ask the following with the same tool enabled.
+
+> On the most recent planned signal, how many earlier sales were available
+> to each model? Compare the original forecast with both adjustments. If
+> there is enough history, identify the additional and removed stocks and
+> compare matched errors and after-cost results. Explain any warmup,
+> missing sessions or unresolved outcomes. Keep the original call visible.
+
+Add `--peer-momentum` to compare [market and peer adjustments](horizons.md#test-market-and-peer-momentum).
+Add `--recover-sales` for [exits before a price interruption](recovery.md).
+Add `--positive-feedback` to enable [earlier positive call comparisons](feedback_review.md)
+in both the replay and stock picker. This includes sale recovery.
+Add `--forecast-deviation` with `--horizon-replay` to [test an additional
+probability correction](forecast_deviation.md) on historical sales. Ask
+the agent to compare missed rises and Brier scores on the same sales,
+then show what changed in each funded account. It cannot change a pick.
+For [repeated forecasts on one company](training_spacing.md), add
+`--training-spacing` to `--horizon-replay`. With `--funded-horizons`,
+ask how much of the difference in cash arose from activating the
+correction later. Check each account's completion before quoting an
+amount. A missing comparison stays unknown.
+
+For [order costs and refusals](order_review.md), add
+`--funded-horizons --order-review --gross-correction` to that startup.
+Ask the agent to explain the largest reason for lost proposals and
+compare `spaced` and `gross_fit` at both costs. Have it state how many
+sales received an active correction. The server reads the result at
+startup. Only the CLI can write the optional dashboard.
+
+For the [three return estimates](stop_correction.md), add
+`--stop-correction` to a horizon replay. Ask the agent to compare
+active sales, forecast errors and account outcomes. It should explain
+why a missing or inactive estimate limits the comparison.
+
+For a [budget review](picks.md#check-which-picks-fit-a-budget), ask
+for `pick_stocks(affordable_first=True, capital=1700, limit=1, basis="technical", direction="rise")`.
+Have the agent give the original rank, affordable quantity, target
+after fees and each rejection reason. Each candidate uses the full
+test budget independently.
+
+To check [dependence on an issuer or quarter](account_dependence.md),
+start `serve` with `--horizon-replay --funded-horizons --account-dependence`
+and the same evidence and forecast book. Ask the agent to use
+`replay_horizons()` and read `funded.account_dependence`.
+
+> How many distinct issuer and signal date pairs produced the completed
+> sales? Give the counts separately by horizon and period. If all checks
+> finished, compare net profit and drawdown after removing one issuer or
+> one quarter at a time. Show how the remaining positions changed at both
+> cost levels. Otherwise explain which results are missing and why.
+
+Add `--quantity-model` to test a [hypothetical order size](order_size.md).
+Use `pick_stocks(horizon="swing", order_size=100)` to compare both dates.
+[Check the result in four languages](order_size.md#check-the-agents-answer)
+against the fictional amounts and missing forecasts.
+The optional `--funded-horizons` flag also shows [shared cash effects](quantity_accounts.md).
+These options work together and alongside `--reactions` and `--paper-sales`.
+
+Add `--funded-horizons --opening-cap` to test a
+[maximum entry price](opening_cap.md) against the same signal dates. Ask your agent to use
+`replay_horizons()` with this request.
+
+> Which hypothetical orders did the cap refuse after slippage? For each
+> missing purchase, show the exact reason, whether it was a winner after
+> costs and which later purchase became possible. Separate the effect of
+> doubling costs on the original trades from changes in the trades themselves.
+> Report the number of closed sales, drawdown and any unresolved holdings.
+
+> Use pick_stocks with horizon swing and feedback_filter reviewed. Which stocks
+> have new reports and a change in estimated profit? Show both forecasts,
+> dates, stops and targets. Which estimates fell back to the old model?
+> Check feedback_review and funded_matches before discussing performance.
+
+> Did a gap later in the window exclude any earlier losses? Separate
+> resolved exits, known refusals and positions still open. Compare the
+> old and revised estimates on the same sales. Did the change affect
+> any funded positions after costs?
+
+> Did yesterday's market and peer moves help predict whether a stock
+> would rise or make money? Show which peers qualified, which forecasts
+> fell back to earlier estimates and how many sales actually tested
+> each change. Compare the same sales across years and costs. Leave
+> any forecast with insufficient history unchanged.
+
+For a [shared account comparison](confirmation.md), add
+`--funded-horizons` alongside `--horizon-replay` when starting the server.
+The `replay_horizons` tool then advertises a `funded` field. The account
+settings and any issuer notice file are fixed at startup.
+
+> Would requiring a second positive forecast have reduced our drawdown?
+> Compare the original and confirmed accounts for both holding periods.
+> Show what the second opinion vetoed, which later purchases became
+> affordable and the costs of each change. Separate a change in quantity
+> from a change in the stocks we bought. Withhold the final comparison
+> if either account lacks a price. Show the last common close instead.
+
+To add [a price check](quotes.md), supply `--quotes` at server startup.
+Ask the agent to use `data_health` for coverage and `analyze_stock` for the
+comparison time and any discrepancy on a particular listing.
+If you supplied [paper holding levels](quotes.md#audit-protection-on-an-existing-paper-holding),
+check `quote_observation.protection` for pending triggers, effective levels
+and stale daily signals. A price observation cannot prove execution.
+
+For a [paper portfolio review](portfolio_risk.md), add `--risk-book` to
+`serve` with dated evidence. Supply `--prior-risk-id` on restart to verify
+the previous observations. This enables the read-only `review_risk()`
+tool. Its output includes holding sizes and balances. Connect only a
+client authorized to see them.
+
+> When did the account first reach a loss limit? Show the two valuations,
+> the amount available for a proposed purchase and any prior exit trigger.
+> Explain what changed after prices recovered. Flag gaps in either source
+> and tell me whether the earlier observations were checked on restart.
+
+For a [version 2 book](portfolio_risk.md#size-a-new-position), try this prompt.
+
+> How much could the existing holdings lose from today's marks at their
+> stops? Compare that with the risk since entry. Show which limit prevents
+> the next whole lot under each price report. Give the number of shares
+> that would fit both calculations, and flag any unresolved exits first.
+
+When connected to a [profit forecast book](profit.md), an agent can now
+inspect the most recent fully elapsed [sale simulation](picks.md#check-the-last-sale).
+
+> Find stocks with `prior_sale="rise_no_win"`. Which sale prices rose as predicted?
+> Did the profit estimate also anticipate the result? Show the two grades,
+> the cost stress and the latest company reports. Separate names that had a
+> positive direction call from other eligible names.
+
+To investigate changes in the risk of a pick, try this prompt with [dated inputs](picks.md).
+
+> For each rise signal, compare the stop gap and daily volatility with five sessions ago. Which gaps widened even as volatility fell? Show the underlying numbers, the latest report and the gap-down loss scenario. Explain any missing stops.
+
+Use the [offline study](stops.md) to check whether stop distance added predictive information on past sales. A narrower stop alone says nothing about the probability of a net gain.
+
+For [the forecast example](picks.md), start the server with the dated evidence file, `--selector full`, `--as-of 2025-12-24`, `--book` and `--study-id`. Only the person starting the server chooses the files. Restart the server to include new evidence or predictions. The CSV demo provides technical signals only.
+
+> Use pick_stocks with basis forecast, previous direction rise and current direction non_rise. Explain how the recorded probability changed. Then compare the same ticker using combined signals. Separate changes in the filings, recent news and price trend. Show the number of completed earlier calls and any missing outcomes.
+
+> Find fall signals, including excluded stocks. Then check which stocks received new reports over five sessions. Explain a mixed result and show why a long position would be withheld.
+
+For a [funded model comparison](profit.md), use the same startup
+arguments with the book generated by `demo --format funded`.
+
+> Use pick_stocks with profit_filter kept. Show the original rank, profit reference and changes in the three probabilities. Flag disagreements. Which names were removed before sizing? Keep the profit test separate from the price trend and show what evidence is still missing.
+
+With the [joint example](profit.md#test-profit-and-sale-price-together), try this follow-up.
+
+> Use pick_stocks with profit_filter joint_removed. Which picks cleared the profit hurdle but failed the sale-price test? Compare their latest and previous forecasts, recent reports, and joint_reason. For each issuer, how often did a correct price call lose money after costs? Show the number of matched sales and any unknown outcomes.
+
+## Inspect a ticker change
+
+Use a separate historical review to see whether a documented name
+change explains a short price history. This optional tool operates on
+the two files selected at startup. Clients cannot supply a path.
+
+```sh
+stocklab demo --market japan --format renames --output change.renames.json
+stocklab serve --selector full --evidence change.evidence.json --renames change.renames.json --as-of 2025-12-31
+```
+
+> Use review_renames(). Which stocks entered or left the top three?
+> Compare both entry costs. Separate measured outcomes, missed openings
+> and pending prices. Did we gain history or improve forecast quality?
+
+The demo has no annual model. Report the [coverage difference](renames.md)
+and leave forecast accuracy unavailable. The separate review never
+changes `pick_stocks` or the archived forecast book.
 
 ## Optional project instructions
 
@@ -92,9 +459,17 @@ stock-pick-lab setup --agent codex --apply
 | `gemini` | `GEMINI.md` |
 | `copilot` | `.github/copilot-instructions.md` |
 
-Setup appends a single marked paragraph to a UTF-8 file. Codex and Cursor share one paragraph. Repeating setup leaves it in place. Review the change and start a new session with project instructions enabled.
+Setup appends a single marked paragraph to a UTF-8 file. Codex and Cursor share one paragraph. Setup can update the previous intact paragraph on explicit application. Repeating setup leaves the current version in place. Review the change and start a new session with project instructions enabled.
 
-For an on-demand skill instead, copy the [stock-pick-lab folder](../skills/stock-pick-lab/) into [`.agents/skills/`](https://developers.openai.com/codex/skills) for Codex or [`.claude/skills/`](https://code.claude.com/docs/en/skills) for Claude Code in your project. Keep the folder name and its `SKILL.md` file together. Neither option registers the MCP connection.
+To use the packaged [skill](../skills/stock-pick-lab/) alone, preview and then install it. Choose `codex` for [`.agents/skills/`](https://developers.openai.com/codex/skills) or `claude` for [`.claude/skills/`](https://code.claude.com/docs/en/skills). Both commands work with the installed wheel. Neither registers the MCP connection.
+
+```sh
+stock-pick-lab setup --agent codex --skill
+stock-pick-lab setup --agent codex --skill --apply
+stock-pick-lab setup --agent codex --skill
+```
+
+After application, expect `verified: true` and an `unchanged` action on the last preview. The installer refuses to overwrite different instructions. For removal, use the same commands with `--undo`. Only apply the removal after reviewing its preview.
 
 ## Remove the integration
 

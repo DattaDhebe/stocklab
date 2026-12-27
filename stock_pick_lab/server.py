@@ -1,44 +1,415 @@
 """Small, fixed-snapshot MCP surface. No file or network tools."""
 
-from typing import Any
-
+from . import economics, picks
+from .history import ForecastHistory
+from .quotes import attach_quotes
 from .replay import backtest
 from .research import Market
 
 
-def serve(market: Market) -> None:
+def serve(market: Market, forward: dict | None = None, *, history: ForecastHistory | None = None,
+          quotes: dict | None = None, horizon_replay: dict | None = None, reactions: dict | None = None,
+          sales: dict | None = None, minute_replay: dict | None = None, feedback_index=None,
+          quantity_index=None, forecast_review: dict | None = None, capacity_enabled: bool = False,
+          risk: dict | None = None, renames: dict | None = None, market_context: bool = False,
+          breadth_context: bool = False, outcomes: dict | None = None) -> None:
     try:
         from mcp.server.fastmcp import FastMCP
         from mcp.types import ToolAnnotations
+        from pydantic import StrictBool, StrictFloat, StrictInt, create_model
+
+        from . import tool_results as schema
     except ImportError as error:
         raise ValueError('Install the server extra with python -m pip install ".[mcp]"') from error
 
+    extra = {}
+    fields = {}
+    pick_schema, overview_schema = schema.Picks, schema.Overview
+    if market_context:
+        from .market_filter import current_conditions
+
+        extra["market_conditions"] = current_conditions(market)
+        fields["market_conditions"] = (schema.MarketContext, ...)
+    if breadth_context:
+        from .breadth_input import breadth_input
+
+        extra["prior_breadth"] = breadth_input(market)
+        fields["prior_breadth"] = (schema.BreadthInput, ...)
+    if fields:
+        pick_schema = create_model("MarketPicks", __base__=schema.Picks, **fields)
+        overview_schema = create_model("MarketOverview", __base__=schema.Overview, **fields)
+
     server = FastMCP("Stock Pick Lab", log_level="WARNING", instructions=(
-        "Use market_overview first. Quote the data date, scope and limitations. "
-        "Ranks are not probabilities. Only report historical simulated results. "
+        "Use data_health and market_overview first. Quote the data date, scope and limitations. "
+        "Use pick_stocks for direction changes, filings, news and conditional risk scenarios. "
+        "Separate recorded forecasts from research signals. Label all simulated results. "
         "Never place orders or treat synthetic data as market history."
     ))
     readonly = ToolAnnotations(readOnlyHint=True, destructiveHint=False,
                                idempotentHint=True, openWorldHint=False)
 
     @server.tool(annotations=readonly)
-    def market_overview() -> dict[str, Any]:
+    def data_health() -> schema.Health:
+        """Report provenance, missing sessions and optional quote checks at the recorded comparison time."""
+        return schema.Health.model_validate(attach_quotes(market.health(), quotes))
+
+    if outcomes is not None:
+        saved_outcomes = schema.OutcomeReview.model_validate(outcomes)
+
+        @server.tool(annotations=readonly)
+        def review_outcomes() -> schema.OutcomeReview:
+            """Inspect a separate historical bundle by its own cutoff, scope and currency.
+
+            Report completed and unknown outcomes separately. A non-overlapping count cannot
+            establish independence. Never use this bundle to score the configured shortlist.
+            """
+            return saved_outcomes
+
+    if renames is not None:
+        if renames.get("context") != market.context():
+            raise ValueError("Rename review and startup market differ")
+        saved_renames = schema.RenameReview.model_validate(renames)
+
+        @server.tool(annotations=readonly)
+        def review_renames() -> schema.RenameReview:
+            """Compare reset and linked historical screens around reported ticker changes.
+
+            Give identity checks, displaced names and top-three coverage at both slippages.
+            Separate coverage gains from model accuracy and any claims of profitability.
+            An absent annual model means no probability comparison is available.
+            """
+            return saved_renames
+
+    if risk is not None:
+        if risk.get("context") != market.context():
+            raise ValueError("Risk review and startup evidence differ")
+        saved_risk = schema.PortfolioRisk.model_validate(risk)
+
+        @server.tool(annotations=readonly)
+        def review_risk() -> schema.PortfolioRisk:
+            """Review paired marks, sticky loss limits and paper entry checks from the startup book.
+
+            Report the first breach or incomplete observation, both valuations and any protection triggers.
+            For version 2, give joint_quantity and each source's next_lot_limits. Null means unavailable.
+            Never treat a clear check as an order or fill.
+            """
+            return saved_risk
+
+    @server.tool(annotations=readonly)
+    def explain_rejection(ticker: str) -> schema.Explanation:
+        """Explain why a qualified listing was excluded or remains eligible."""
+        return schema.Explanation.model_validate(market.explain(ticker))
+
+    @server.tool(annotations=readonly)
+    def paper_plan(ticker: str, cost_bps: StrictFloat | None = None,
+                   capital: StrictFloat = 100000.0, gross_move_pct: StrictFloat | None = None) -> schema.Plan:
+        """Size a hypothetical plan. Optionally test a stated percentage move against both cost scenarios."""
+        return schema.Plan.model_validate(
+            economics.paper_plan(market, ticker, cost_bps, capital, gross_move_pct=gross_move_pct)
+        )
+
+    @server.tool(annotations=readonly)
+    def compare_strategies(cost_bps: StrictFloat | None = None,
+                           capital: StrictFloat = 100000.0) -> schema.Comparison:
+        """Replay top picks, controls, shared cash and doubled costs over five sessions."""
+        return schema.Comparison.model_validate(economics.compare_strategies(market, cost_bps, capital))
+
+    @server.tool(annotations=readonly)
+    def evaluate_forward() -> schema.Forward:
+        """Inspect one saved screen configured at startup. No client file access.
+
+        Check diagnostic_status and diagnostic_blockers before quoting results. Economic snapshots
+        include original decision coverage. After maturity compare normal and doubled costs,
+        completed net wins, uncertainty, eligible pool and benchmark coverage. Never infer verified
+        performance from a local replay.
+        """
+        return schema.Forward.model_validate(forward if forward is not None else {
+            "context": market.context(), "status": "unavailable",
+            "reason": "No saved screen configured at startup.", "verified_forward": False,
+            "diagnostic_status": "unavailable", "diagnostic_blockers": ["no_snapshot"],
+            "verified_accuracy": False,
+        })
+
+    if capacity_enabled:
+        from .evidence import EvidenceMarket
+        from .forecast_capacity import forecast_capacity as project
+        if not isinstance(market, EvidenceMarket):
+            raise ValueError("Supply dated evidence to project forecast capacity")
+        if history is not None:
+            project(market, history=history)
+
+        @server.tool(annotations=readonly)
+        def forecast_capacity(windows: StrictInt | None = None, cadence: StrictInt | None = None,
+                              candidate_rows: StrictInt | None = None, reservation_bytes: StrictInt | None = None,
+                              stored_bytes: StrictInt | None = None, free_bytes: StrictInt | None = None,
+                              source_bytes: StrictInt | None = None,
+                              source_free_bytes: StrictInt | None = None) -> schema.ForecastCapacity:
+            """Estimate how many full forecast records and later price dates might fit.
+
+            For a new study supply windows (1 to 2000) and optionally cadence (1 or 5 sessions).
+            For an existing book omit both. Candidate rows include exclusions. Use reservation_bytes for
+            the original record. For a new or compressed book, stored_bytes estimates the gzip file on
+            disk. Both exclude the receipt. Free bytes are additional space. Source bytes accrue per venue session
+            on the same budget unless a separate source budget is given. Never infer trades or accuracy.
+            """
+            return schema.ForecastCapacity.model_validate(project(
+                market, history=history, windows=windows, cadence=cadence, candidate_rows=candidate_rows,
+                reservation_bytes=reservation_bytes, stored_bytes=stored_bytes, free_bytes=free_bytes,
+                source_bytes=source_bytes,
+                source_free_bytes=source_free_bytes))
+
+    if forecast_review is not None:
+        from .forecasts import _reservation_set_id
+        if history is None:
+            raise ValueError("Forecast review requires a configured book")
+        history._check(market, len(market.sessions) - 1)
+        records = [(market.sessions[i].isoformat(), digest) for i, (digest, _) in history._records.items()]
+        if (forecast_review.get("context") != market.context()
+                or forecast_review.get("study_id") != history.study_id
+                or forecast_review.get("open_dates") != list(history.open_dates)
+                or forecast_review.get("reservation_set_id") != _reservation_set_id(history.study_id, records)):
+            raise ValueError("Forecast review and history disagree at startup")
+        saved_review = schema.ForecastReview.model_validate(forecast_review).model_copy(deep=True)
+
+        @server.tool(annotations=readonly)
+        def review_forecasts() -> schema.ForecastReview:
+            """Trace frozen five-session shortlists and simulated outcomes from the startup book.
+
+            Count open, missed and pending signals before quoting disjoint.calls. Separate direction
+            from net wins. Check normal and doubled costs, coverage and limitations. Display filters
+            leave study totals unchanged. This review cannot verify accuracy or place trades.
+            """
+            return saved_review
+
+    if sales is not None:
+        if sales.get("context") != market.context():
+            raise ValueError("Paper sales do not belong to the configured market")
+        saved_sales = schema.PaperSales.model_validate(sales)
+        if saved_sales.version == 2 or saved_sales.decisions is not None:
+            from .forecast_sales import call_inventory
+            inventory = call_inventory(market, history)
+            if saved_sales.decisions is None or saved_sales.decisions.model_dump(include=set(inventory)) != inventory:
+                raise ValueError("Paper sales require the original forecast receipts")
+
+        @server.tool(annotations=readonly)
+        def review_sales() -> schema.PaperSales:
+            """Reconcile the configured simulated lots. Separate price rises from after-fee and income results.
+
+            When decisions are supplied, report missing calls and disputed lots separately.
+            For version 3 inspect chain for unmatched positions, executions and return conflicts.
+            Compare the original forecast with the sale after fees. These selected
+            sales cannot establish forecast accuracy or authorize a trade.
+            """
+            return saved_sales
+
+    if minute_replay is not None:
+        from .evidence import EvidenceMarket, _clock
+        from .provenance import require_implementation
+        from .validation import _digest
+
+        require_implementation(minute_replay)
+        if (not isinstance(market, EvidenceMarket)
+                or any(minute_replay.get(k) != market.context()[k] for k in ("exchange", "timezone", "currency"))
+                or minute_replay.get("synthetic") != market.synthetic
+                or _clock(minute_replay.get("latest_receipt")) > market.evidence.cutoff
+                or minute_replay.get("replay_id") != _digest({k: v for k, v in minute_replay.items()
+                                                              if k != "replay_id"})):
+            raise ValueError("Use matching dated evidence, venue, cutoff and an unchanged minute replay")
+        saved_minutes = schema.MinuteReplay.model_validate(minute_replay)
+
+        @server.tool(annotations=readonly)
+        def replay_intraday() -> schema.MinuteReplay:
+            """Compare historical minute rankings and costs on a separate, preloaded pool.
+
+            Check refused orders, execution assumptions, training coverage and unresolved holdings.
+            Distinguish standing retries from those requiring a receipt before a later opening.
+            Report price rises separately from net wins. Do not combine overlapping scenarios.
+            """
+            return saved_minutes
+
+    if reactions is not None:
+        if reactions.get("context") != market.context():
+            raise ValueError("Disclosure review does not belong to the configured market")
+        saved_reactions = schema.Reactions.model_validate(reactions)
+
+        @server.tool(annotations=readonly)
+        def review_reactions() -> schema.Reactions:
+            """Compare publication and first availability of local filings and news.
+
+            Inspect missing prices and pending sessions. Use follow_ups for later news,
+            single-report groups and issuer concentration. Never attribute a move to a headline.
+            """
+            return saved_reactions
+
+    for index in (feedback_index, quantity_index):
+        if index is not None:
+            if horizon_replay is None:
+                raise ValueError("Diagnostics require the configured horizon replay")
+            index.verify(market, history, horizon_replay)
+
+    if horizon_replay is not None:
+        if (history is None or horizon_replay.get("study_id") != history.study_id
+                or horizon_replay.get("context") != market.context()):
+            raise ValueError("Horizon replay does not belong to the configured market and book")
+        replay_schema = schema.FundedHorizonReplay if "funded" in horizon_replay else schema.HorizonReplay
+        if "account_dependence" in horizon_replay.get("funded", {}):
+            replay_schema = schema.DependenceReplay
+        if "stop_review" in horizon_replay:
+            replay_schema = {
+                schema.HorizonReplay: schema.StopReturnReplay,
+                schema.FundedHorizonReplay: schema.StopFundedReplay,
+                schema.DependenceReplay: schema.StopDependenceReplay,
+            }[replay_schema]
+        if "recency_review" in horizon_replay:
+            replay_schema = create_model("Recency" + replay_schema.__name__, __base__=replay_schema,
+                                         recency_review=(schema.HistoricalReview, ...))
+        if "market_review" in horizon_replay:
+            replay_schema = create_model("Market" + replay_schema.__name__, __base__=replay_schema,
+                                         market_review=(schema.MarketReview, ...))
+        if "breadth_review" in horizon_replay:
+            replay_schema = create_model("Breadth" + replay_schema.__name__, __base__=replay_schema,
+                                         breadth_review=(schema.HistoricalReview, ...),
+                                         breadth_history=(schema.BreadthHistory, ...))
+        if "slot_review" in horizon_replay:
+            replay_schema = create_model("Slots" + replay_schema.__name__, __base__=replay_schema,
+                                         slot_review=(schema.SlotReview, ...))
+        saved_replay = replay_schema.model_validate(horizon_replay)
+
+        @server.tool(annotations=readonly)
+        def replay_horizons() -> replay_schema:
+            """Inspect historical 15- and 90-session simulations, never verified forward grades.
+
+            Compare original terminal evidence with later corrections. Report pending observations,
+            full-path exclusions, profitable fills and benchmark matches under both cost assumptions.
+            Inspect walk_forward for prior error corrections, training dates and matched sales.
+            If peer_momentum is present, compare adjusted subsets with their original forecasts.
+            If rsi_momentum is present, compare matched profit and direction errors with the score correction.
+            Read feedback_review for earlier positive calls, unknown tests and matched account outcomes.
+            With forecast deviation enabled, compare deviation_review and both funded accounts.
+            For training_spacing, inspect the first activation dates and spacing_review. Use spacing_matches
+            on identical purchases and spacing_attribution for the separate effects on account cash.
+            For recency_review, compare recent against spaced. Report effective dates, adjusted sales,
+            probability errors and recency_matches on each account's own purchases. Check recent_vs_spaced.
+            In market_review, use prior_market as the primary test and same_market as a sensitivity check.
+            Keep refused proposals separate from missing market evidence in market_checks.
+            For breadth_review, inspect breadth_history for missing listings, then compare breadth with spaced
+            on the same sales in breadth_matches. This estimate never changes the live shortlist.
+            For slot_review compare original, qualified and affordable. Use funded.slot_screen for refusals
+            and slot_sales for lower-ranked purchases. Later ranks use reconstructed historical estimates.
+            Use slot_review.action_audit to count distinct bonus events. Hypothetical proceeds never
+            settle a halted account, verify a sale or supply a training label.
+            For gross_correction, check gross_review and compare gross_fit against spaced. Inspect
+            order_review for proposed shares, costs and refusals before explaining an idle account.
+            For stop_review compare stop_fit with both spaced and gross_fit. Report adjusted sales,
+            paired errors and after-cost changes separately. The stop and target rules stay fixed.
+            Check account_dependence for repeated issuer dates and the effect of omitting an issuer or a
+            signal quarter. Compare subtraction with full replay. Avoid pooling repeated settings as new evidence.
+            Inspect false negatives, calibration and sale outcomes before interpreting accuracy.
+            Inspect quantity_model for earlier sales and quantity_review for unsupported comparisons.
+            Use quantity_audit on identical purchases and fixed_fill_stress to separate fees from changed trades.
+            For opening_review, explain order refusals using opening_audit. Compare capped_vs_refit with
+            refit_cost_stress separately. Only complete shared accounts support a full comparison.
+            Check retry_after_receipt before comparing different retry clocks.
+            For recovery, keep full paths separate from sales before a gap. Report unresolved
+            holdings and separate the effect of adding sales from changing the forecast.
+            When funded is present, check the cash accounts and their last common close before
+            reporting the effect of vetoing a purchase.
+            """
+            return saved_replay
+
+    @server.tool(annotations=readonly)
+    def market_overview() -> overview_schema:
         """Describe the configured exchange, data quality and market breadth at the last close."""
-        return market.overview()
+        return overview_schema.model_validate({**market.overview(), **extra})
 
     @server.tool(annotations=readonly)
-    def screen_stocks(limit: int = 5) -> dict[str, Any]:
+    def screen_stocks(limit: StrictInt = 5) -> schema.Screen:
         """Rank eligible listings, show up to 1–50 WATCH rows and summarize exclusions."""
-        return market.screen(limit)
+        return schema.Screen.model_validate(market.screen(limit))
 
     @server.tool(annotations=readonly)
-    def analyze_stock(ticker: str) -> dict[str, Any]:
+    def pick_stocks(ticker: str | None = None, limit: StrictInt = 5, basis: picks.Basis = "combined",
+                    direction: picks.Direction = "any", change: picks.Change = "any", updated: picks.Updated = "any",
+                    previous_direction: picks.Direction = "any",
+                    prior_accuracy: picks.PriorAccuracy = "any", prior_result: picks.PriorResult = "any",
+                    prior_sale: picks.PriorSale = "any", prior_sale_accuracy: picks.PriorAccuracy = "any",
+                    prior_profit_accuracy: picks.PriorAccuracy = "any",
+                    horizon: picks.Horizon = "any", horizon_filter: picks.HorizonFilter = "any",
+                    feedback_filter: picks.FeedbackFilter = "any",
+                    order_size: StrictInt | None = None,
+                    sector_review: picks.SectorReview = "any", call_filter: picks.CallFilter = "any",
+                    rsi_trend: picks.RsiTrend = "any", affordable_first: StrictBool = False,
+                    keep_slots: list[str] | None = None,
+                    profit_filter: picks.ProfitFilter = "any", min_profit_probability: StrictFloat | None = None,
+                    max_stop_sigma: StrictFloat | None = None,
+                    compare_sessions: StrictInt | None = None, report_days: StrictInt = 120, news_days: StrictInt = 7,
+                    min_rise_probability: StrictFloat | None = None, reward_risk: StrictFloat = 2.0,
+                    capital: StrictFloat = 100000.0, cost_bps: StrictFloat | None = None,
+                    gross_move_pct: StrictFloat | None = None) -> pick_schema:
+        """Compare latest and prior signals, filings and news. Inspect one ticker or filter the full market.
+
+        Use updated for events since the comparison date. Only recorded forecasts have probabilities.
+        Use call_filter for original rise calls or stocks added, retained or removed between recorded dates.
+        Use rsi_trend for five-session changes in 14-change RSI. The filter adds no vote or probability.
+        Use affordable_first to check individual lot, cost and net target constraints before assigning
+        contested slots. Report original ranks and reasons. The reference close cannot establish a fill.
+        Pass selected slot_refs values as keep_slots to revisit unchanged scenarios at the same decision.
+        Inspect slot_checks before describing a name as retained. This grants no authority to trade.
+        Prior accuracy and result filter the most recent fully elapsed study window, including missing dates.
+        Correct direction and profitable fills are different outcomes.
+        Use prior_sale, prior_sale_accuracy and prior_profit_accuracy to inspect the last mature
+        independent sale, even for direction non-calls. These require a profit forecast book.
+        Profit filters need a separate model. Kept and removed refer to the original three before sizing.
+        Use joint_kept or joint_removed for books registered to test both profit and sale price. Check joint_reason.
+        Use max_stop_sigma for a ceiling on the original stop distance in daily volatility units.
+        Choose horizon swing or positional for recorded 15- or 90-session estimates in direction model rank order.
+        Check forecast_calendar for the next open, review gaps and original schedule limits.
+        A missed deadline requires a new signal and snapshot. Never move an older forecast to a later opening.
+        Use horizon_filter disagree for different pass decisions. Neither longer forecast has an outcome grade.
+        With positive feedback enabled, use feedback_filter reviewed for both dated projections.
+        Added or removed compares confirmation against the prior-error refit on the same day.
+        With the quantity model enabled, supply order_size in whole shares and one horizon. Use original costs.
+        Check order_analysis on both dates for valid lots, independent limits and missing annual support.
+        These historical estimates never change a vote, rank or target.
+        Filter sector_review using current, pending, expired, conflict or unreviewed.
+        Long setups include illustrative targets, stop-loss and alternative price and cost scenarios.
+        Use gross_move_pct to test one assumed percentage move at fixed and resized quantities.
+        """
+        if feedback_filter != "any" and feedback_index is None:
+            raise ValueError("Start the server with --horizon-replay --positive-feedback")
+        if order_size is not None and quantity_index is None:
+            raise ValueError("Start the server with --horizon-replay --quantity-model")
+        result = picks.pick_stocks(
+            market, history=history, ticker=ticker, limit=limit, basis=basis, direction=direction, change=change,
+            updated=updated, previous_direction=previous_direction, compare_sessions=compare_sessions,
+            prior_accuracy=prior_accuracy, prior_result=prior_result,
+            prior_sale=prior_sale, prior_sale_accuracy=prior_sale_accuracy, prior_profit_accuracy=prior_profit_accuracy,
+            horizon=horizon, horizon_filter=horizon_filter,
+            feedback_filter=feedback_filter, _feedback_index=feedback_index,
+            order_size=order_size, _quantity_index=quantity_index,
+            sector_review=sector_review, call_filter=call_filter, rsi_trend=rsi_trend,
+            affordable_first=affordable_first, keep_slots=keep_slots,
+            min_profit_probability=min_profit_probability, profit_filter=profit_filter,
+            max_stop_sigma=max_stop_sigma,
+            report_days=report_days, news_days=news_days,
+            min_rise_probability=min_rise_probability, reward_risk=reward_risk, capital=capital, cost_bps=cost_bps,
+            gross_move_pct=gross_move_pct,
+        )
+        if affordable_first:
+            schema.Affordability.model_validate(result["affordability"])
+        return pick_schema.model_validate({**attach_quotes(result, quotes), **extra})
+
+    @server.tool(annotations=readonly)
+    def analyze_stock(ticker: str) -> schema.Analysis:
         """Explain an EXCHANGE:SYMBOL, including rejection reasons or hypothetical stop and target."""
-        return market.analyze(ticker)
+        return schema.Analysis.model_validate(attach_quotes(market.analyze(ticker), quotes))
 
     @server.tool(annotations=readonly)
-    def backtest_picks(limit: int = 3, horizon: int = 5, cost_bps: float = 20.0) -> dict[str, Any]:
+    def backtest_picks(limit: StrictInt = 3, horizon: StrictInt = 5,
+                       cost_bps: StrictFloat = 20.0) -> schema.Backtest:
         """Replay 1–50 picks over 1–252 sessions with round-trip costs in basis points."""
-        return {"context": market.context(), **backtest(market, limit, horizon, cost_bps)}
+        return schema.Backtest.model_validate({
+            "context": market.context(), **backtest(market, limit, horizon, cost_bps)
+        })
 
     server.run(transport="stdio")

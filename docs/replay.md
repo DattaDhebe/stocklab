@@ -1,8 +1,21 @@
 # How to read a replay
 
+This guide covers the CSV target experiment. For a manifest, shared cash or the fixed five-session stop and time exit use [compare-strategies](economics.md). Selection and exit policies are separate. Both selectors work with the CSV replay.
+
 Ask the agent to run `backtest_picks(limit=3, horizon=5, cost_bps=20)`. Start with `windows`, `picks.resolved_trades`, `picks.skips` and `picks.unresolved`. These counts show how much of the ranking you could actually test. The five most recent selections appear in `recent_picks`, including skipped and unresolved outcomes.
 
+Check `decision_coverage.gaps` for missing listings or benchmark history visible in
+the supplied data. An incomplete watchlist can leave money in cash or change the
+top picks even when every selected trade has a known outcome. CSV cannot detect a
+listing or session missing from the entire file.
+
 ## What one window measures
+
+Snapshot capture and evaluation reject future CSV session dates using
+the current UTC date. A CSV has no venue clock to verify whether today's
+close is available. For [dated evidence](evidence.md), the configured
+decision instant must have arrived before capture. Evaluation also
+requires the valuation cutoff to have passed.
 
 1. At the close of the last warm-up session, run the screen using information through that date. Freeze the top `limit` WATCH listings and their stop and target levels. Each pick gets one equal slot. Empty slots hold cash at zero interest.
 2. Enter at the next observed session's open only if the price is strictly between the two levels. An opening price outside that range leaves the slot in cash. Never promote another stock based on tomorrow's prices.
@@ -24,6 +37,12 @@ The supported ranges are 1–50 slots, 1–252 sessions per window and 0–1,000
 The pool includes the selected stocks. Comparing against it tests whether sorting the eligible names helped. A benchmark comparison also captures differences in how much cash the screen held. Exchange listings are separate, so one company can occupy multiple slots.
 
 ## Reading an accuracy claim
+
+The CSV replay and saved CSV snapshots subtract the round-trip cost
+in price units before dividing by the entry price. An exact tie earns
+zero. Tiny gains and losses retain their sign for grading. If the
+rounded `net_pct` looks flat, check the fractional `net_return` in
+`recent_picks` or `selected_outcomes`. A missing return stays null.
 
 - `hit_rate_pct` counts resolved trades with a strictly positive return after costs, divided by all resolved trades. A flat exit counts as a non-win. Check `mean_trade_net_pct` alongside it. Many small wins can coexist with a larger loss.
 - `wilson_95_pct` gives a [Wilson interval](https://www.itl.nist.gov/div898/handbook/prc/section2/prc241.htm) for the observed win rate under an independent binomial model. Shared market moves and repeated picks weaken that assumption. It cannot give the probability of the next pick winning.

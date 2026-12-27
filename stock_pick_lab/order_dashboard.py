@@ -1,0 +1,874 @@
+"""Standalone aggregate view of a completed or in-progress historical order review."""
+
+import re
+from base64 import b64encode
+from datetime import date
+from decimal import Decimal
+from fractions import Fraction
+from hashlib import sha256
+from html import escape
+from math import ceil, isfinite
+from pathlib import Path
+
+_CAUSES = {
+    "negative_price": "Negative projected sale price",
+    "nonpositive_before_charges": "No gain before charges",
+    "fixed_charges_decisive": "Fixed charges decisive",
+    "other_charges": "Other charges",
+    "inseparable": "Charges inseparable",
+}
+_LABELS = {
+    "swing": "Swing · 15 sessions", "positional": "Positional · 90 sessions",
+    "all": "All dates", "none": "No notices", "normal": "Normal costs", "doubled": "Doubled costs",
+    "rank": "Rank order", "rsi": "RSI", "gross_fit": "Gross correction", "cost_hurdle": "Cost test",
+    "standard": "Standard stop", "adverse": "Adverse stop", "stop_fit": "Stop distance",
+    "quantity_veto": "Quantity veto", "size_below_lot": "Size below lot",
+    "prior_market": "Previous session", "same_market": "Same close",
+}
+
+# Only numeric indexes select pre-rendered panels. No report content enters this script.
+_SCRIPT = """
+const scenario = document.querySelector('#scenario');
+const account = document.querySelector('#account');
+const panels = document.querySelectorAll('article');
+function showAccount() {
+  const target = scenario.selectedIndex * account.length + account.selectedIndex;
+  panels.forEach((panel, index) => panel.hidden = index !== target);
+  document.querySelector('#selected').textContent = panels[target].querySelector('h2').textContent;
+}
+scenario.addEventListener('change', showAccount);
+account.addEventListener('change', showAccount);
+showAccount();
+"""
+
+_STYLE = """
+*{box-sizing:border-box}
+body{margin:0;background:#f4f7fc;color:#14253e;font:16px/1.45 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1168px;padding:28px 30px 42px;margin:auto;overflow-wrap:anywhere}
+header,.line{display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+h1,h2,h3,p,dl,dd{margin:0}
+h1,h2,h3{line-height:1.22;letter-spacing:-.025em}
+h1{font-size:clamp(24px,4vw,34px)}
+h2{font-size:22px}
+h3{font-size:19px}
+p,footer{color:#465b75;font-size:14px}
+.brand,small,label{font-weight:700;font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:#455e82}
+.brand{display:flex;gap:9px;align-items:center;color:#2652cc;margin-bottom:5px}
+.brand:before{content:"";height:21px;width:26px;background:linear-gradient(#375ee6,#375ee6) 0 100%/6px 46%,
+linear-gradient(#375ee6,#375ee6) 50% 100%/6px 74%,linear-gradient(#007c70,#007c70) 100% 100%/6px 100%;
+background-repeat:no-repeat;border-bottom:2px solid #14253e}
+.pill{display:inline-block;background:#fff1d6;color:#7b4409;padding:5px 11px;border-radius:20px;
+font-size:13px;font-weight:650}
+.good{color:#006257;background:#daf5eb}
+nav,.grid,.cards{display:grid;gap:16px;margin:16px 0}
+nav{grid-template-columns:minmax(0,3fr) minmax(180px,1fr)}
+nav>div,section,select{min-width:0}
+label{display:block;margin-bottom:5px}
+select{width:100%;max-width:100%;font:inherit;border-radius:11px;background:white;color:#14253e;
+padding:10px;border:1px solid #bacce0;text-overflow:ellipsis}
+select:focus-visible{outline:3px solid #375ee6;outline-offset:2px}
+.grid{grid-template-columns:minmax(0,1.4fr) minmax(0,1fr)}
+.cards{grid-template-columns:repeat(3,minmax(0,1fr))}
+section{padding:21px 22px;background:white;border:1px solid #d8e2ee;border-radius:18px}
+section p,.line+p,header+p{margin-top:8px}
+.flow{background:#10243d;border:0;color:white}
+.flow p,.flow small,.flow dt{color:#c3d4eb}
+.steps{display:grid;gap:13px;margin:20px 0}
+.step{display:grid;grid-template-columns:100px minmax(0,1fr) minmax(36px,auto) 58px;gap:12px;
+align-items:center;text-align:right}
+.step span:first-child{text-align:left;font-size:15px}
+.step span:last-child{color:#c4d6ee;font-size:14px}
+.track{height:13px;background:#28415f;border-radius:5px;overflow:hidden}
+.track i{display:block;height:100%;background:#91adff;border-radius:5px}
+.step:last-child i{background:#50dfc1}
+.shares{display:flex;gap:12px;flex-wrap:wrap;justify-content:space-between;border-top:1px solid #39516d;
+padding-top:12px;font-size:13px}
+.shares dd{font-size:19px}
+dd{font-weight:650}
+.metric{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap;margin:8px 0}
+.metric b{font-size:clamp(25px,3vw,36px);letter-spacing:-.025em}
+.metric strong{color:#264bb6;font-size:16px}
+.facts{margin-top:10px}
+.facts div{display:flex;gap:14px;justify-content:space-between;padding:6px 0;border-bottom:1px solid #e5ebf3;
+font-size:14px}
+.facts div:last-child{border:0}
+.facts dt{color:#354c69}
+.facts dd{text-align:right}
+.warning{background:#fff2dc;color:#704106;padding:10px 14px;border-radius:11px;margin-top:10px}
+.hint{margin-top:12px;font-size:13px}
+.distribution{display:flex;height:14px;border-radius:6px;background:#e5ebf3;margin-top:16px;overflow:hidden}
+.key{display:inline-block;width:.75em;height:.75em;margin-right:.55em;border-radius:3px}
+.allowed{background:#007c70}.refused{background:#c75234}.unavailable{background:#77889f}
+.sr{position:absolute;width:1px;height:1px;clip-path:inset(50%);overflow:hidden}
+footer{padding:5px 2px;max-width:90ch}
+@media(max-width:900px){main{padding:20px 15px}.grid,.cards{grid-template-columns:repeat(2,minmax(0,1fr))}
+.flow,.cards section:last-child{grid-column:1/-1}.grid section:nth-child(2){grid-column:1/-1}}
+@media(max-width:620px){main{padding:17px 12px}section{padding:17px 15px}nav,.grid,.cards{grid-template-columns:minmax(0,1fr);
+gap:11px;margin:12px 0}.step{grid-template-columns:84px minmax(0,1fr) auto 48px;gap:7px}
+.step span:first-child,.step span:last-child{font-size:13px}.shares{gap:7px}.shares dt{font-size:12px}}
+@media print{body{background:white}main{padding:0}nav{display:none}section{break-inside:avoid}
+.flow{print-color-adjust:exact;-webkit-print-color-adjust:exact}}
+"""
+
+
+def _name(key):
+    return _LABELS.get(key, key.replace("_", " ").capitalize())
+
+
+def _number(value, *, suffix="", signed=False):
+    if value is None:
+        return "Unavailable"
+    if type(value) not in (int, float) or not isfinite(value):
+        raise ValueError("Invalid dashboard amount")
+    if 0 < abs(value) < .005:
+        return (f"{value:+.2g}" if signed else f"{value:.2g}") + suffix
+    return (f"{value:+,.2f}" if signed and value else f"{value:,.2f}") + suffix
+
+
+def _facts(rows):
+    return '<dl class="facts">' + "".join(
+        f"<div><dt>{escape(label)}</dt><dd>{escape(str(value))}</dd></div>" for label, value in rows
+    ) + "</dl>"
+
+
+def _reasons(title, counts):
+    if not counts:
+        return ""
+    rows = [(_name(k), n) for k, n in sorted(counts.items(), key=lambda pair: (-pair[1], pair[0]))]
+    return f'<p class="hint"><b>{title}</b></p>' + _facts(rows)
+
+
+def _flow(order):
+    opening = order["opening"]
+    counts = (("Considered", order["considered"]), ("Proposed", order["proposed"]),
+              ("Reserved", order["reserved"]), ("Filled", opening["filled"]), ("Completed", order["completed"]))
+    total = order["considered"]
+    steps = []
+    for label, count in counts:
+        if type(count) is not int or not 0 <= count <= total:
+            raise ValueError("Invalid order review count")
+        share = 100 * count / total if total else 0
+        rate = f"{share:.1f}%" if total else "—"
+        steps.append(f'<div class="step"><span>{label}</span><div aria-hidden="true" class="track">'
+                     f'<i style="width:{share:.5f}%"></i></div><b>{count:,}</b><span>{rate}</span></div>')
+    lots = (("Proposed", order["proposed_shares"]), ("Reserved", order["reserved_shares"]),
+            ("Filled", opening["filled_shares"]))
+    shares = "".join(f"<div><dt>{label} shares</dt><dd>{value:,}</dd></div>" for label, value in lots)
+    return f"""<section class="flow"><h3>From signal to sale</h3>
+<p>Orders at each stage · share of all offers considered</p>
+<div class="steps">{''.join(steps)}</div><dl class="shares">{shares}</dl></section>"""
+
+
+def _performance(case, book, benchmark):
+    complete = book["complete"]
+    result = _number(book["return_pct"] if complete else None, suffix="%", signed=True)
+    comparison = case["benchmark_return_pct"]
+    difference = book["excess_vs_benchmark_pp"] if complete and comparison is not None else None
+    spread = _number(difference, signed=True, suffix=" pp")
+    summary = _facts([
+        (f"Benchmark · {benchmark}", _number(comparison, suffix="%", signed=True)),
+        ("Maximum drawdown", _number(book["max_drawdown_pct"] if complete else None, suffix="%")),
+        ("Ending cash", _number(book["ending_cash"] if complete else None)),
+        ("Last valued", book["last_valued"] or "Unavailable"),
+    ])
+    return f"""<section><h3>Account return after costs</h3>
+<div class="metric"><b>{result}</b><strong>{spread} vs benchmark</strong></div>
+{summary}<p class="hint">The benchmark holds through the full window. The difference is in percentage points.</p>
+</section>"""
+
+
+def _orders(order, book):
+    opening = order["opening"]
+    breakdown = _facts([
+        ("Not sized", order["unsized"]), ("Zero quantity", order["zero_quantity"]),
+        ("Opening refused", opening["unfilled"]), ("Opening pending", opening["pending"]),
+        ("Unresolved openings", opening["unresolved"]), ("Open positions", book["open_positions"]),
+        ("Unresolved positions", book["unresolved"] - opening["unresolved"]),
+    ])
+    return (f"<section><h3>Order status</h3>{breakdown}"
+            '<p class="hint">Not sized means no quantity was calculated. Zero means sizing found no whole lot.</p>'
+            + _reasons("Before reservation", order["reasons"]) + _reasons("At the open", opening["reasons"])
+            + "</section>")
+
+
+def _costs(order):
+    causes = order["cost_causes"]
+    summary = _facts([(label, causes[k]) for k, label in _CAUSES.items()])
+    return f"""<section><h3>Cost test</h3>
+<p>{order['cost_hurdle']:,} of {order['proposed']:,} positive sizes failed the projected gain test.</p>
+{summary}<p class="hint">The test uses ordinary rates even under doubled costs. Fixed charges are decisive
+when removing them alone restores a gain. Mixed charges may resist separation.</p></section>"""
+
+
+def _sales(sales, currency):
+    n = _count(sales["completed"])
+    wins = _count(sales["wins"], n)
+    rate = 100 * wins / n if n else None
+    if (wins + _count(sales["losses"], n) + _count(sales["breakeven"], n) != n
+            or sales["net_win_rate_pct"] != rate or type(sales["net_win_rate_pct"]) is bool):
+        raise ValueError("Inconsistent completed sales or win rate")
+    summary = _facts([
+        ("Wins", sales["wins"]), ("Losses", sales["losses"]), ("Break-even", sales["breakeven"]),
+        ("Net win rate", _number(rate, suffix="%")),
+        ("Gross profit or loss", _number(sales["gross_pnl"] if n else None, signed=True)),
+        ("Charges", _number(sales["charges"] if n else None)),
+        ("Net profit or loss", _number(sales["net_pnl"] if n else None, signed=True)),
+    ])
+    note = f"Settled results in {currency}" if n else "No completed sales"
+    return (f"<section><h3>Completed sales</h3><p>{escape(note)}</p>{summary}"
+            '<p class="hint">Gross includes slippage and paid income. Charges are deducted once. '
+            'Open positions have no sale result.</p></section>')
+
+
+def _scenario(case):
+    return " · ".join(_name(case[k]) for k in ("horizon", "costs", "cohort", "allocation", "stop", "review"))
+
+
+def _market_panel(case, name, currency):
+    if name not in ("prior_market", "same_market"):
+        return ""
+    data = case["market_checks"][name]
+    limit = 3 * _count(case["planned_dates"]) if case["original"]["halt"] else case["original"]["considered"]
+    total = _count(data["proposals"], limit)
+    counts = {k: _count(data[k], total) for k in ("allowed", "refused", "unavailable")}
+    if sum(counts.values()) != total:
+        raise ValueError("Inconsistent market proposal counts")
+    bars, legend = [], []
+    for key, value in counts.items():
+        share = value * 100 / total if total else 0
+        bars.append(f'<i class="{key}" style="width:{share:.5f}%"></i>')
+        rate = f"{share:.1f}%" if total else "—"
+        legend.append(f'<div><dt><i class="key {key}"></i>{key.capitalize()}</dt>'
+                      f'<dd>{value:,} · {rate}</dd></div>')
+    role = "Primary test" if name == "prior_market" else "Sensitivity check"
+    effects = '<p class="warning">Cash comparison unavailable until both accounts settle.</p>'
+    audit = data["attribution"]
+    if audit is not None:
+        if audit["reconciled"] is not True or not (case["original"]["complete"] and case[name]["complete"]):
+            raise ValueError("Expected reconciled market accounts")
+        labels = (("refused_effect", "Refused purchases"), ("unavailable_effect", "Missing evidence"),
+                  ("indirect_effect", "Other purchases and resizing"), ("net_change", "Total cash change"))
+        effects = _facts([(label, _number(float(audit["cash"][k]), signed=True)) for k, label in labels])
+    reasons = _reasons("Reasons can overlap", data["reasons"])
+    return f"""<div class="grid"><section><h3>Market conditions</h3>
+<p>{role} · {total:,} scheduled proposals before funding, including any after an account halt</p>
+<div class="distribution" aria-hidden="true">{''.join(bars)}</div>
+<dl class="facts">{''.join(legend)}</dl>{reasons}</section>
+<section><h3>Cash change vs original</h3><p>After costs · {escape(currency)}</p>{effects}
+<p class="hint">Positive values mean more ending cash. A skipped purchase can free cash for later picks.
+The check only affects new purchases.</p></section></div>"""
+
+
+def _slot_counts(row, maximum=None):
+    n = _count(row["offers"], maximum)
+    reserved = _count(row["reserved"], n)
+    purchases = _count(row["purchases"], reserved)
+    completed = _count(row["completed"], purchases)
+    if (n != reserved + _count(row["skipped"])
+            or reserved != purchases + _count(row["unfilled"]) + _count(row["pending_orders"])
+            or purchases != completed + _count(row["open_positions"])):
+        raise ValueError("Inconsistent shortlist purchases")
+    return n, completed, _count(row["wins"], completed)
+
+
+def _slot_panel(case, currency):
+    if "slot_sales" not in case:
+        return ""
+    cards = []
+    for name, title, summary in (
+        ("original", "Original", "Take three, then check probabilities."),
+        ("qualified", "Qualified", "Check probabilities, then take three."),
+        ("affordable", "Affordable", "Also check lot size and net gain first."),
+    ):
+        account = case[name]
+        row = case["slot_sales"][name]
+        tail = row["below_top_three"]
+        total, sales, wins = _slot_counts(row)
+        lower, extra, tail_wins = _slot_counts(tail, total)
+        if (account["considered"] != total or account["sales"]["completed"] != sales
+                or wins != account["sales"]["wins"] or not 0 <= wins - tail_wins <= sales - extra <= total - lower
+                or row["settled"] is not account["complete"]):
+            raise ValueError("Inconsistent shortlist totals")
+        width = 100 * lower / total if total else 0
+        profit = _number(account["sales"]["net_pnl"], signed=True) if sales and account["complete"] else "Unavailable"
+        brier = " / ".join(_brier(row["profit"][k]["brier"], sales) for k in ("forecast", "prior"))
+        facts = _facts([("Offers from rank 4+", f"{lower} of {total}"), ("Purchases", _count(row["purchases"], total)),
+                        ("Closed from rank 4+", f"{extra} of {sales}"), ("Profit error", brier),
+                        (f"Settled net ({currency})", profit)])
+        cards.append(f"""<section><h3>{title}</h3><p>{summary}</p>
+<div class="distribution" aria-hidden="true"><i class="allowed" style="width:{width:.4f}%"></i></div>
+{facts}</section>""")
+    return f"""<h3>Before the first three</h3>
+<p>Teal shows offers from rank four or lower. Each list has its own account under the selected scenario.
+Profit error compares the forecast and its training prior on the same closed sales. Lower Brier scores are better.
+An idle or incomplete account has no settled comparison.</p><div class="cards">{"".join(cards)}</div>"""
+
+
+_ACTION_STYLE = """
+.bonus{margin:16px 0}
+.bonus-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,288px),1fr));gap:12px;margin:16px 0}
+.bonus-card{min-width:0;padding:16px;background:#f4f7fc;border-radius:13px}
+.bonus-card h4{font-size:17px;margin:0 0 12px}
+.bonus-card .line{font-size:14px}
+.bonus-card .line b{color:#183e94}
+.bonus-track{position:relative;margin:7px 0 14px;height:12px;border-radius:4px;background:#dfe7f2}
+.bonus-track:after{content:"";position:absolute;left:50%;top:-4px;width:2px;height:20px;
+background:#334965;transform:translateX(-1px)}
+.bonus-track i{position:absolute;height:100%;border-radius:3px;background:#c75234}
+.bonus-track.adjusted i{background:#007c70}
+.bonus-zero{text-align:center;color:#465b75;font-size:12px;margin-top:-9px}
+.bonus-card .facts{border-top:1px solid #c9d6e6;padding-top:5px}
+.bonus-card .facts div:last-child{font-weight:700}
+@media print{.bonus{print-color-adjust:exact;-webkit-print-color-adjust:exact}}
+"""
+
+_ACTION_FIELDS = {
+    "previous_close", "close", "high", "quantity", "conditional_quantity", "numerator", "denominator",
+    "screen_rank", "rank", "raw_change_pct", "raw_change_pct_exact", "adjusted_change_pct",
+    "adjusted_change_pct_exact", "gross_proceeds", "slippage", "charges", "net_proceeds",
+    "conditional_cash", "control_cash", "required_proceeds", "shortfall", "at_least_control", "reason",
+}
+
+
+def _action_values(row):
+    """Reconcile hypothetical price changes and cash before drawing any part of the comparison."""
+    if (not isinstance(row, dict) or row.get("credited") is not False
+            or row.get("execution_verified") is not False):
+        raise ValueError("Expected an uncredited hypothetical bonus review")
+    if row.get("status") == "unavailable":
+        if type(row.get("reason")) is not str or not row["reason"].strip():
+            raise ValueError("Missing reason for unavailable bonus scenario")
+        return None
+    if row.get("status") != "conditional" or not _ACTION_FIELDS <= row.keys() or row["reason"] is not None:
+        raise ValueError("Incomplete conditional bonus scenario")
+    if (not 1 <= _count(row["rank"], 3) <= _count(row["screen_rank"])
+            or not _count(row["quantity"], 10**64)
+            or not all(_count(row[k], 10**9) for k in ("numerator", "denominator"))
+            or not all(type(row[k]) in (int, float) and 1e-8 <= row[k] <= 1e12
+                       for k in ("previous_close", "close", "high")) or row["high"] < row["close"]):
+        raise ValueError("Invalid bonus scenario units or prices")
+    factor = 1 + Fraction(row["numerator"], row["denominator"])
+    if _count(row["conditional_quantity"]) != row["quantity"] * factor:
+        raise ValueError("Inconsistent hypothetical bonus share count")
+    growth = Fraction(str(row["close"])) / Fraction(str(row["previous_close"]))
+    raw, adjusted = 100 * (growth - 1), 100 * (growth * factor - 1)
+    for field, value in (("raw_change_pct", raw), ("adjusted_change_pct", adjusted)):
+        if (type(row[field]) not in (int, float) or row[field] != float(value)
+                or row[field + "_exact"] != str(value)):
+            raise ValueError("Inconsistent bonus price move")
+    gross, slip, charges, net, cash = (Fraction(_net(row[k])) for k in
+                                       ("gross_proceeds", "slippage", "charges", "net_proceeds", "conditional_cash"))
+    if (gross <= 0 or slip not in (gross / 2000, gross / 1000) or min(charges, net) < 0
+            or gross - slip - charges != net or cash < net):
+        raise ValueError("Inconsistent hypothetical bonus proceeds")
+    if row["control_cash"] is None:
+        if any(row[k] is not None for k in ("required_proceeds", "shortfall", "at_least_control")):
+            raise ValueError("Unexpected comparison with an unsettled control")
+    else:
+        control = Fraction(_net(row["control_cash"]))
+        if (control < 0 or control - cash != Fraction(_net(row["shortfall"]))
+                or control - cash + net != Fraction(_net(row["required_proceeds"]))
+                or row["at_least_control"] is not (cash >= control)):
+            raise ValueError("Unreconciled bonus cash comparison")
+    return raw, adjusted
+
+
+def _bonus_amount(text):
+    amount = _net(text).copy_abs()
+    return f"{amount:.3g}" if 0 < amount < Decimal(".005") else f"{amount:,.2f}"
+
+
+def _action_card(name, row, values, scale, currency):
+    heading = f'<div class="bonus-card"><h4>{_name(name)}</h4>'
+    if values is None:
+        reason = {"fractional_shares": "The ratio would produce fractional shares.",
+                  "lot_mismatch": "The share count does not match the trading lot.",
+                  "negative_proceeds": "Sale costs exceed the assumed proceeds."}.get(
+                      row["reason"], "The evidence cannot support a hypothetical sale.")
+        return heading + f'<span class="pill">Unavailable</span><p>{reason}</p></div>'
+    parts = [heading]
+    for label, style, move in (("Raw price", "raw", values[0]), ("Share-adjusted", "adjusted", values[1])):
+        offset = float(50 * move / scale)
+        parts.append(f"""<div class="line"><span>{label}</span><b>{_number(float(move), suffix="%", signed=True)}</b></div>
+<div class="bonus-track {style}" aria-hidden="true">
+<i style="left:{50 + min(0, offset):.5f}%;width:{abs(offset):.5f}%"></i></div>""")
+    parts.append('<div class="bonus-zero">0%</div>')
+    facts = [(f"Hypothetical cash ({currency})", _bonus_amount(row["conditional_cash"]))]
+    if row["control_cash"] is None:
+        facts.append(("Comparison", "Control unavailable"))
+    else:
+        gap = _net(row["shortfall"])
+        facts.append(("Control cash", _bonus_amount(row["control_cash"])))
+        facts.append(("Shortfall" if gap > 0 else "Above control" if gap < 0 else "Matches control",
+                      _bonus_amount(row["shortfall"])))
+    return "".join(parts) + _facts(facts) + "</div>"
+
+
+def _action_panel(case, currency):
+    audits = case.get("action_audit", {})
+    names = ("original", "qualified", "affordable")
+    if not isinstance(audits, dict) or not audits.keys() <= set(names):
+        raise ValueError("Invalid bonus scenario accounts")
+    if not audits:
+        return ""
+    values = {k: _action_values(audits[k]) for k in names if k in audits}
+    scale = max((abs(v) for pair in values.values() if pair for v in pair), default=1)
+    cards = "".join(_action_card(k, audits[k], pair, scale, currency) for k, pair in values.items())
+    return f"""<section class="bonus"><div class="line"><h3>Bonus issue · price and share count</h3>
+<span class="pill">Hypothetical sale at the high</span></div>
+<p>Both bars compare consecutive closes. The second counts the additional shares.
+All bars use the same scale, with zero in the center.</p>
+<div class="bonus-grid">{cards}</div>
+<p class="warning"><b>Delivery unverified. No equity credit.</b> This illustration assumes immediate delivery
+and one sale at the session high after slippage and charges. The account stays halted.</p></section>"""
+
+
+def _panel(case, name, currency, benchmark, first):
+    order, book = case["order_review"][name], case[name]
+    if (order["reconciled"] is not True or order["completed"] != book["sales"]["completed"]
+            or order["considered"] != book["considered"] or order["reserved"] != book["reserved"]
+            or sum(order["cost_causes"].values()) != order["cost_hurdle"]):
+        raise ValueError("Expected reconciled order counts")
+    badge = '<span class="pill good">Complete</span>'
+    warning = ""
+    if not book["complete"]:
+        halt = book["halt"]
+        badge = '<span class="pill">Halted</span>' if halt else '<span class="pill">Pending</span>'
+        reason = (f"Stopped on {halt['date']} · {_name(halt['reason'])}." if halt
+                  else "The full account window has not settled.")
+        warning = f'<p class="warning">{escape(reason)} Only completed sales contribute to the amounts below.</p>'
+    heading = escape(_name(name) + " · " + _scenario(case))
+    span = (f"Signal on {case['first_signal']}" if case["planned_dates"] == 1 else
+            f"Signals {case['first_signal']} to {case['last_signal']} · {case['planned_dates']} planned dates")
+    return f"""<article{'' if first else ' hidden'}>
+<div class="line"><h2>{heading}</h2>{badge}</div><p>{escape(span)}</p>{warning}
+<div class="grid">{_flow(order)}{_performance(case, book, benchmark)}</div>
+{_market_panel(case, name, currency)}
+{_slot_panel(case, currency)}
+{_action_panel(case, currency)}
+<div class="cards">{_orders(order, book)}{_costs(order)}{_sales(book['sales'], currency)}</div>
+</article>"""
+
+
+def _select(field, options):
+    items = "".join(f"<option>{escape(text)}</option>" for text in options)
+    return f'<div><label for="{field}">{field.capitalize()}</label><select id="{field}">{items}</select></div>'
+
+
+_DEPENDENCE_STYLE = """
+.dependence{margin:22px 0}
+.group{margin-top:22px;border-top:1px solid #d8e2ee;padding-top:19px}
+.overlap{margin:12px 0;color:#354c69;font-size:14px}
+.overlap .track{background:#dbe5ff;height:9px;margin:8px 0}
+.overlap .track i{display:block;height:100%;background:#365ee6}
+.comparisons{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin-top:14px}
+.cost{background:#f4f7fc;border-radius:12px;padding:16px}
+.cost h4{margin:0;font-size:17px}
+.cost h5{margin:15px 0 3px;font-size:15px}
+.cost b{color:#183e94}
+.axis{position:relative;height:8px;margin:13px 6px;background:#d7e1f0;border-radius:3px}
+.axis i,.axis b,.axis span{position:absolute}
+.axis i{height:100%;min-width:2px;background:#007c70;border-radius:3px}
+.axis b{width:12px;height:12px;margin:-2px 0 0 -6px;border:2px solid white;border-radius:50%;background:#153c94}
+.axis span{height:16px;width:2px;background:#425978;margin:-4px 0 0 -1px}
+.cost .facts dd{white-space:nowrap}
+@media(max-width:700px){.comparisons{grid-template-columns:minmax(0,1fr)}.cost{padding:13px}}
+"""
+
+
+def _count(n, maximum=None):
+    if type(n) is not int or n < 0 or maximum is not None and n > maximum:
+        raise ValueError("Invalid dashboard count")
+    return n
+
+
+def _net(value):
+    if type(value) is not str or len(value) > 602 or not re.fullmatch(r"-?[0-9]+(?:\.[0-9]+)?", value):
+        raise ValueError("Invalid omission amount")
+    return Decimal(value)
+
+
+def _signed(value):
+    return f"{value:+,f}" if value else "0"
+
+
+def _comparison(case, name):
+    control = _net(case["control_net"])
+    bounds = [control, Decimal(0)]
+    ranges = []
+    for key, label in (("issuers", "One issuer omitted"), ("quarters", "One signal quarter omitted")):
+        item = case[key]
+        n = _count(item["cases"])
+        counts = [(title, _count(item[field], n)) for field, title in (
+            ("positive_to_nonpositive", "Profit lost"), ("deeper_drawdown", "Deeper drawdown"),
+            ("other_net_changed", "Other sales changed net P&L"))]
+        if not n:
+            if item["min_net"] is not None or item["max_net"] is not None:
+                raise ValueError("Unexpected range without omissions")
+            ranges.append((label, None, None, ""))
+            continue
+        low, high = _net(item["min_net"]), _net(item["max_net"])
+        if low > high:
+            raise ValueError("Reversed omission range")
+        effects = _facts([(title, f"{count:,} of {n:,}") for title, count in counts])
+        bounds.extend((low, high))
+        ranges.append((label, low, high, effects))
+
+    # Convert only bounded percentages to binary64. Cash and its sign remain exact.
+    start, end = Fraction(min(bounds)), Fraction(max(bounds))
+
+    def point(value):
+        return float(100 * (Fraction(value) - start) / (end - start)) if start != end else 50.0
+
+    blocks = []
+    for label, low, high, effects in ranges:
+        blocks.append(f"<h5>{label}</h5>")
+        if low is None:
+            blocks.append("<p>No omission cases</p>")
+            continue
+        blocks.append(f"""<p>Net range <b>{_signed(low)} to {_signed(high)}</b></p>
+<div class="axis" aria-hidden="true"><i style="left:{point(low):.5f}%;right:{100-point(high):.5f}%"></i>
+<span style="left:{point(0):.5f}%"></span><b style="left:{point(control):.5f}%"></b></div>{effects}""")
+    return (f'<div class="cost"><h4>{_name(name)}</h4><p>Control net <b>{_signed(control)}</b></p>'
+            + "".join(blocks) + "</div>")
+
+
+def _dependence_group(group, complete):
+    horizon, cohort = group["horizon"], group["cohort"]
+    if horizon not in ("swing", "positional") or cohort not in ("all", "earlier", "later"):
+        raise ValueError("Invalid dependence group")
+    overlap = group["overlap"]
+    scenarios = _count(overlap["scenarios"])
+    outcomes = overlap["completed"]
+    total = _count(outcomes["appearances"])
+    distinct = _count(outcomes["distinct_signal_issuer"], total)
+    if (type(overlap["complete"]) is not bool or complete and not overlap["complete"]
+            or not scenarios or total > scenarios * distinct):
+        raise ValueError("Invalid dependence coverage")
+    description = (f"{total:,}" if total else "No") + " completed appearance" + ("" if total == 1 else "s")
+    scope = " · Partial history" if not overlap["complete"] else ""
+    bar = ""
+    if total:
+        pairs = "pair" if distinct == 1 else "pairs"
+        repeats = "repeat" if total - distinct == 1 else "repeats"
+        bar = f"""<div class="overlap"><div class="track" aria-hidden="true">
+<i style="width:{100*distinct/total:.5f}%"></i></div>
+<div class="line"><b>{distinct:,} distinct issuer and signal date {pairs}</b>
+<span>{total-distinct:,} {repeats}</span></div>
+</div>"""
+    cards = ""
+    if complete:
+        cases = "".join(_comparison(group[key], key) for key in ("normal", "doubled"))
+        cards = f'<div class="comparisons">{cases}</div>'
+    return f"""<div class="group"><h3>{_name(horizon)} · {_name(cohort)}</h3>
+<p>{description} across {scenarios:,} scenarios{scope}</p>{bar}{cards}</div>"""
+
+
+def _dependence(data, currency):
+    if data["status"] not in ("complete", "incomplete") or not data["groups"]:
+        raise ValueError("Invalid dependence review")
+    complete = data["status"] == "complete"
+    controls = _count(data["controls_verified"])
+    replays = _count(data["omission_accounts"])
+    groups = "".join(_dependence_group(g, complete) for g in data["groups"])
+    note = f"""<p>Each replay omits one issuer or one quarter of new signals before sizing. It keeps earlier
+positions and uses standard stops and the first review when notices are supplied.
+Profit lost counts replays where a profitable control fell to zero or below.
+Other sales can change the net result when cash or portfolio limits change.</p>
+<p class="hint">Net profit or loss in {escape(currency)}. The bar shows the range, the dot marks the control
+and the vertical line marks zero. Each cost panel uses its own scale.</p>""" if complete else (
+        '<p class="warning">Incomplete review. All omission results are withheld.</p>')
+    return f"""<section class="dependence"><div class="line"><h2>Account dependence</h2>
+<small>{controls:,} control{'' if controls == 1 else 's'} checked ·
+{replays:,} omission replay{'' if replays == 1 else 's'}</small></div>
+<p>This comparison always uses the spaced account in rank order, regardless of the selections above.
+An issuer on one signal date can appear in several scenarios. Repeats add no independent observations.</p>
+{note}{groups}</section>"""
+
+
+_STOP_STYLE = """
+.stops{margin:22px 0}
+.stop-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin:15px 0}
+.stop-card{background:#f4f7fc;border-radius:12px;padding:16px}
+.stop-card .track{background:#d8e2ee;height:7px;margin:8px 0 14px}
+.stop-card .track i{display:block;height:100%;background:#375ee6}
+.stop-card table{border-collapse:collapse;width:100%;text-align:right;font-size:14px}
+.stop-card th,.stop-card td{padding:7px 4px;border-bottom:1px solid #d8e2ee}
+.stop-card th{font-size:13px;color:#354c69}
+.stop-card th:first-child{text-align:left}
+.stop-card th span{display:block;font-size:12px;font-weight:400}
+.stop-card td:last-child{font-weight:650;color:#183e94}
+@media(max-width:930px){.stop-grid{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:480px){.stop-card{padding:12px 8px}.stop-card th,.stop-card td{font-size:12px;padding:6px 2px}}
+"""
+
+
+def _stop_error(value, paired):
+    if value is None and not paired:
+        return "—"
+    if not paired or type(value) not in (int, float) or not isfinite(value) or value < 0:
+        raise ValueError("Invalid paired mean squared error")
+    # Fractional returns become percentage points before squaring.
+    return _number(value * 10_000)
+
+
+def _stop_card(horizon, sample):
+    total = _count(sample["all"]["completed"])
+    active = _count(sample["active"]["completed"], total)
+    if active != _count(sample["all"]["adjusted"], total) or _count(sample["active"]["adjusted"]) != active:
+        raise ValueError("Different counts of active forecasts")
+    title = _name(horizon)
+    n = f"{total:,} paired sale{'' if total == 1 else 's'}" if total else "No paired sales"
+    bar = (f'<div class="track" aria-hidden="true"><i style="width:{100*active/total:.5f}%"></i></div>'
+           if total else "")
+    rows = []
+    for key, label in (("all", "All forecasts"), ("annual_positive", "Annual positive"),
+                       ("joint_positive", "Joint positive"), ("active", "Active only")):
+        group = sample[key]
+        limit = sample["annual_positive"]["completed"] if key == "joint_positive" else total
+        size = _count(group["completed"], limit)
+        _count(group["adjusted"], min(size, active))
+        errors = "".join(f'<td>{_stop_error(group[name]["mse"], size)}</td>'
+                         for name in ("original", "percentage", "corrected"))
+        pairs = f"{size:,} pair{'' if size == 1 else 's'}"
+        rows.append(f'<tr><th scope="row">{label}<span>{pairs}</span></th>{errors}</tr>')
+    return f"""<div class="stop-card"><h3>{title}</h3>
+<p>{n} · <b>{active:,} active</b></p>{bar}
+<table><caption class="sr">{title} · Mean squared error in squared percentage points</caption>
+<thead><tr><th scope="col">Group</th><th scope="col">Original</th><th scope="col">Percentage</th>
+<th scope="col">Stop distance</th></tr></thead><tbody>{''.join(rows)}</tbody></table></div>"""
+
+
+def _swing_checks(review, count):
+    passed, failed, unknown = (_count(review[key], count) for key in ("passed", "failed", "unknown"))
+    status, label = (("failed", "Failed") if failed else ("insufficient_evidence", "Insufficient evidence")
+                     if unknown else ("met_in_sample", "Met in sample"))
+    checks = tuple(review["checks"].values())
+    if (review["status"] != status or review["horizon"] != "swing" or len(checks) != count
+            or (passed, failed, unknown) != tuple(sum(item is flag for item in checks)
+                                                 for flag in (True, False, None))):
+        raise ValueError("Inconsistent historical review checks")
+    return label, f"<b>{count} historical swing checks</b> · {passed} passed · {failed} failed · {unknown} unknown."
+
+
+def _stop_comparison(report):
+    label, summary = _swing_checks(report["stop_review"], 16)
+    samples = {k: report[k]["stop_correction"]["comparison"]["overall"]["normal"] for k in ("swing", "positional")}
+    cards = "".join(_stop_card(name, sample) for name, sample in samples.items())
+    note = ""
+    if any(not sample["active"]["completed"] for sample in samples.values()):
+        note = """<p class="warning">Without active pairs, the effect of the correction cannot be measured.
+The forecasts stay unchanged during the warmup year and until training covers at least 300 sales
+across 120 signal dates.</p>"""
+    return f"""<section class="stops"><div class="line"><h2>Stop distance correction</h2>
+<span class="pill">{label}</span></div>
+<p>{summary}
+These forecast and account checks do not measure accuracy or establish future performance.</p>
+<p><b>Normal costs · All dates.</b> Each row compares gross return forecasts on the same completed sales,
+independent of the account selected above. Percentage applies the correction directly. Stop distance
+scales it by the original distance to the stop.</p>
+<p>Lower mean squared error is better. Values use squared percentage points. A dash means no paired sales.</p>
+<div class="stop-grid">{cards}</div>{note}
+<p class="hint">The bar shows the share of paired sales with an active correction.
+The groups overlap. Annual positive uses the original annual decision. Joint positive also requires
+the spaced model to agree. Rounded errors do not decide the checks.</p></section>"""
+
+
+def _brier(value, total):
+    if value is None and not total:
+        return "—"
+    if not total or type(value) not in (int, float) or not 0 <= value <= 1:
+        raise ValueError("Invalid paired Brier score")
+    return f"{value:.3g}" if 0 < value < .0001 else f"{value:.4f}"
+
+
+def _probability_card(name, study, candidate):
+    sample = study["comparison"]["overall"]["normal"]["all"]
+    total = _count(sample["completed"])
+    adjusted = _count(sample["adjusted"], total)
+    training = study["training"]
+    sales = _count(training["released_sales"])
+    dates = _count(training["released_dates"], sales)
+    effective = training["effective_dates"] if candidate == "recent" else None
+    first = training["first_adjusted"]
+    if (bool(sales) != bool(dates)
+            or effective is not None and (type(effective) not in (float, int) or not 1 <= effective <= dates)
+            or first is not None and (sales < 300 or dates < 120)
+            or adjusted and not first or first is not None and str(date.fromisoformat(first)) != first):
+        raise ValueError("Inconsistent probability training summary")
+    title = _name(name)
+    size = f"{total:,} paired sale{'' if total == 1 else 's'}" if total else "No paired sales"
+    support = f"{sales:,} sales across {dates:,} dates" if dates else "No released training sales"
+    if dates and candidate == "recent":
+        support += f" · {_number(effective)} effective dates"
+    rows = []
+    for key, label in (("profit", "Net profit"), ("sale_rise", "Sale rise")):
+        errors = [sample["models"][model][key]["brier"] for model in ("spaced", candidate)]
+        if not adjusted and errors[0] != errors[1]:
+            raise ValueError("Unadjusted forecasts must have matching errors")
+        cells = "".join(f"<td>{_brier(value, total)}</td>" for value in errors)
+        rows.append(f'<tr><th scope="row">{label}</th>{cells}</tr>')
+    note = "" if adjusted else "<p>No adjusted sales. The unchanged forecasts give no evidence of an effect.</p>"
+    return f"""<div class="stop-card"><h3>{title}</h3><p>{size} · <b>{adjusted:,} adjusted</b></p>
+<table><caption class="sr">{title} · Brier scores for paired sales</caption>
+<thead><tr><th scope="col">Outcome</th><th scope="col">Spaced</th><th scope="col">{_name(candidate)}</th></tr></thead>
+<tbody>{''.join(rows)}</tbody></table>{note}
+<p>Latest training · {support}</p><p>First adjustment · {first or 'None yet'}</p></div>"""
+
+
+def _recency_comparison(report):
+    label, summary = _swing_checks(report["recency_review"], 12)
+    cards = "".join(_probability_card(name, report[name]["recency"], "recent") for name in ("swing", "positional"))
+    return f"""<section class="stops"><div class="line"><h2>Recency weighting</h2>
+<span class="pill">{label}</span></div>
+<p>{summary} These historical checks do not measure accuracy.</p>
+<p><b>Normal costs · All dates.</b> Both models use the same paired sales regardless of the account above.
+Spaced weights training dates equally. Recent halves their relative weight every 365 days.
+Lower Brier scores mean smaller probability errors. A dash means no paired sales.</p>
+<div class="stop-grid">{cards}</div>
+<p class="hint">Effective dates describe the concentration of training weights. They cannot establish
+how many independent observations the study contains.</p></section>"""
+
+
+_BREADTH_STYLE = """
+.gaps{margin:17px 0 20px;border-top:1px solid #d8e2ee;padding-top:16px}
+.gaps ol{margin:10px 0 0;list-style:none;padding:0;color:#354c69;font-size:14px}
+.gaps li{display:grid;grid-template-columns:102px 140px minmax(0,1fr) 96px 184px;
+align-items:center;gap:12px;padding:8px;border-top:1px solid #e5ebf3}
+.gaps li:first-child{background:#eef4fe;border-radius:8px;border:0}
+.gaps b,.gaps li span:last-child{text-align:right}
+.gaps b{color:#14253e}
+.gap-bar{position:relative;background:#dce6f4;display:block;height:11px;border-radius:4px}
+.gap-bar:after{content:"";position:absolute;left:50%;height:19px;top:-4px;border-left:1px solid #354c69}
+.gap-bar i{position:absolute;height:100%;min-width:1px}
+.gap-left{right:50%;background:#964b93;border-radius:4px 0 0 4px}
+.gap-right{left:50%;background:#007c70;border-radius:0 4px 4px 0}
+@media(max-width:800px){.gaps li{grid-template-columns:minmax(100px,1fr) minmax(0,1.3fr);gap:5px 10px;padding:10px 6px}
+.gaps li span:last-child{grid-area:2/2}.gaps li span:nth-child(2){grid-area:2/1}
+.gaps li span:nth-child(2),.gaps li span:last-child{font-size:12px}.gap-bar{grid-area:3/1/4/3;margin:6px 0}}
+@media print{.gap-bar{print-color-adjust:exact;-webkit-print-color-adjust:exact}}
+"""
+
+
+def _breadth_chart(history):
+    total = _count(history["signal_dates"])
+    rows = history["details"]
+    if type(rows) is not list or len(rows) + _count(history["omitted"], total) != total:
+        raise ValueError("Inconsistent breadth history length")
+    if not rows:
+        message = (f"{total:,} signal date{'' if total == 1 else 's'} omitted from this report"
+                   if total else "No signal dates")
+        return f'<p class="warning">{message}. No breadth observations to plot.</p>'
+    previous = None
+    for row in rows:
+        signal, prior = row["signal_date"], row["as_of"]
+        if (any(str(date.fromisoformat(day)) != day for day in (signal, prior))
+                or prior >= signal or previous is not None and prior < previous):
+            raise ValueError("Invalid breadth observation sequence")
+        previous = signal
+        measured = _count(row["measured"], _count(row["population"]))
+        delta = _count(row["above_sma50"], measured) - _count(row["above_sma200"], measured)
+        if (not measured or type(row["gap_pp"]) is not float or type(row["feature"]) is not float
+                or row["gap_pp"] != 100 * delta / measured or row["feature"] != min(4, max(-4, 10 * delta / measured))):
+            raise ValueError("Inconsistent breadth gap or sample")
+
+    recent = rows[-6:]
+    bound = 5 * max(1, ceil(max(abs(r["gap_pp"]) for r in recent) / 5))
+    bars = []
+    for row in reversed(recent):
+        gap = row["gap_pp"]
+        side = "right" if gap > 0 else "left"
+        bar = f'<i class="gap-{side}" style="width:{50 * abs(gap) / bound:.5f}%"></i>' if gap else ""
+        bars.append(f"""<li><strong><span class="sr">Signal </span>{row['signal_date']}</strong>
+<span>Close {row['as_of']}</span><span class="gap-bar" aria-hidden="true">{bar}</span>
+<b>{_number(gap, suffix=' pp', signed=True)}</b><span>{row['measured']:,} of {row['population']:,} measured</span></li>""")
+    return f"""<div class="gaps"><div class="line"><h3>Latest {len(recent)} of {total:,} signal date{'' if total == 1 else 's'}</h3>
+<p>Raw gap · −{bound} to +{bound} percentage points</p></div>
+<ol aria-label="Breadth at the previous close">{''.join(bars)}</ol>
+<p class="hint">Zero is at the center. A bar to the right means more stocks cleared the shorter average.
+The model divides the gap by ten and limits the result to ±4.</p></div>"""
+
+
+def _breadth_comparison(report):
+    label, summary = _swing_checks(report["breadth_review"], 12)
+    studies = {name: report[name]["breadth_gap"] for name in ("swing", "positional")}
+    cards = "".join(_probability_card(name, study, "breadth") for name, study in studies.items())
+    note = ""
+    if any(study["training"]["first_adjusted"] is None for study in studies.values()):
+        note = """<p class="warning">At least one horizon has no adjustment yet. Adjustments can start after
+the warmup year once training covers at least 300 sales across 120 dates.</p>"""
+    return f"""<section class="stops"><div class="line"><h2>Prior-session breadth gap</h2>
+<span class="pill">{label}</span></div>
+<p>{summary} These historical checks do not measure accuracy.</p>
+<p>At the previous close, subtract the share of stocks above their 200-session average from the share
+above their 50-session average. Both shares use the same stocks.</p>
+{_breadth_chart(report['breadth_history'])}
+<p><b>Normal costs · All dates.</b> Breadth adds this gap to the Spaced model. Each comparison uses the same
+paired sales regardless of the account selected above. Lower Brier scores mean smaller probability errors.
+A dash means no paired sales.</p><div class="stop-grid">{cards}</div>{note}</section>"""
+
+
+def _page(report):
+    funded, context = report["funded"], report["context"]
+    cases = funded["scenarios"]
+    if not cases or funded.get("order_review") is not True:
+        raise ValueError("Supply a funded order review")
+    names = sorted(cases[0]["order_review"], key=lambda key: key != "original")
+    if not names or any(set(case["order_review"]) != set(names) for case in cases):
+        raise ValueError("Expected matching accounts in each order review")
+    currency = funded["currency"]
+    benchmark = context["benchmark"] or "Not supplied"
+    kind = "Synthetic or mixed inputs" if context["data_kind"] == "synthetic_or_mixed" else "Unverified local inputs"
+    caption = escape(f"{context['exchange']} · As of {context['as_of']} · Starting cash "
+                     f"{_number(funded['initial_cash'])} {currency}")
+    panels = "".join(_panel(case, name, currency, benchmark, i == 0 and name == names[0])
+                     for i, case in enumerate(cases) for name in names)
+    study = funded.get("account_dependence")
+    if study is not None:
+        panels += _dependence(study, currency)
+    style = _STYLE + (_DEPENDENCE_STYLE if study is not None else "")
+    if any(case.get("action_audit") for case in cases):
+        style += _ACTION_STYLE
+    if report.get("stop_review") is not None:
+        panels += _stop_comparison(report)
+    if report.get("recency_review") is not None:
+        panels += _recency_comparison(report)
+    if report.get("breadth_review") is not None:
+        panels += _breadth_comparison(report)
+        style += _BREADTH_STYLE
+    if any(report.get(key) is not None for key in ("stop_review", "recency_review", "breadth_review")):
+        style += _STOP_STYLE
+    token = b64encode(sha256(_SCRIPT.encode()).digest()).decode()
+    return f"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline';
+script-src 'sha256-{token}'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>StockLab | Funded order review</title><style>{style}</style></head><body>
+<main><header><div><div class="brand">StockLab · Historical simulation</div>
+<h1>Funded order review</h1></div><span class="pill">{kind}</span></header>
+<p>{caption}</p>
+<nav aria-label="Review controls">{_select('scenario', map(_scenario, cases))}{_select('account', map(_name, names))}</nav>
+<noscript>Enable local JavaScript to switch from the first scenario and account.</noscript>
+<div class="sr" id="selected" role="status"></div>
+{panels}
+<footer>Research only. Simulations cannot establish future performance or authorize trades.
+Reservations are conditional. Splits can change share counts before an opening.
+Unavailable results stay separate from zero returns.</footer></main>
+<script>{_SCRIPT}</script></body></html>
+"""
+
+
+def write_order_dashboard(report, path: Path) -> None:
+    """Create an offline summary without embedding individual offers, trades or paths."""
+    path = Path(path)
+    if path.suffix.lower() != ".html":
+        raise ValueError("Choose a new .html file for the order dashboard")
+    if path.exists():
+        raise FileExistsError("Choose a new order dashboard file")
+    try:
+        content = _page(report)
+    except (KeyError, TypeError, AttributeError, IndexError, OverflowError):
+        raise ValueError("Supply the complete funded order review") from None
+    with path.open("x", encoding="utf-8", newline="\n") as stream:
+        stream.write(content)
