@@ -23,7 +23,7 @@ _PART = r"(?:0|[1-9][0-9]*)"
 _VERSION = rf"{_PART}\.{_PART}\.{_PART}(?:(?:a|b|rc){_PART})?(?:\.post{_PART})?(?:\.dev{_PART})?"
 _AUXILIARY = {
     "__main__", "collection", "exposure", "intraday", "levels", "model_check", "notices", "picks",
-    "release", "server", "setup", "tool_results", "updates",
+    "release", "server", "setup", "stop_demo", "tool_results", "updates",
 }
 _MAX_ARCHIVE = 12_000_000
 _MAX_ENTRY = 2_000_000
@@ -83,6 +83,10 @@ def _record(raw):
            and type(data.get("windows")) is int and data["windows"] > 0
            and _day(data["through"]) < _day(data["first_signal"]) < _day(data["last_exit"]), "Invalid plan")
     _encode(data)  # Reject non-finite numeric fields anywhere in the plan.
+    if data.get("experiment") == "annual-stop-distance-v1":
+        _check(data.get("primary") == "top_3" and data.get("year") == _day(data["first_signal"]).year
+               and _day(data["last_exit"]) < _day(data["holdout_start"]), "Invalid stop study plan")
+        return "stop_plan", pin
     if "experiment" in data:
         _check(data.get("primary") == "calls" and _hex(data.get("model_id")), "Invalid forecast plan")
         return "forecast_plan", pin

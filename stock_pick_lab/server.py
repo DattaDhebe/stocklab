@@ -73,6 +73,7 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
                     previous_direction: picks.Direction = "any",
                     prior_accuracy: picks.PriorAccuracy = "any", prior_result: picks.PriorResult = "any",
                     profit_filter: picks.ProfitFilter = "any", min_profit_probability: StrictFloat | None = None,
+                    max_stop_sigma: StrictFloat | None = None,
                     compare_sessions: StrictInt | None = None, report_days: StrictInt = 120, news_days: StrictInt = 7,
                     min_rise_probability: StrictFloat | None = None, reward_risk: StrictFloat = 2.0,
                     capital: StrictFloat = 100000.0, cost_bps: StrictFloat | None = None,
@@ -84,6 +85,7 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
         Correct direction and profitable fills are different outcomes.
         Profit filters need a separate model. Kept and removed refer to the original three before sizing.
         Use joint_kept or joint_removed for books registered to test both profit and sale price. Check joint_reason.
+        Use max_stop_sigma for a ceiling on the original stop distance in daily volatility units.
         Long setups include illustrative targets, stop-loss and alternative price and cost scenarios.
         Use gross_move_pct to test one assumed percentage move at fixed and resized quantities.
         """
@@ -92,6 +94,7 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
             updated=updated, previous_direction=previous_direction, compare_sessions=compare_sessions,
             prior_accuracy=prior_accuracy, prior_result=prior_result,
             min_profit_probability=min_profit_probability, profit_filter=profit_filter,
+            max_stop_sigma=max_stop_sigma,
             report_days=report_days, news_days=news_days,
             min_rise_probability=min_rise_probability, reward_risk=reward_risk, capital=capital, cost_bps=cost_bps,
             gross_move_pct=gross_move_pct,

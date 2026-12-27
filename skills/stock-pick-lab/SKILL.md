@@ -16,6 +16,8 @@ Use the connected Stock Pick Lab tools for research only. Never place trades, re
 
 ## Compare picks
 
+- For stop risk, compare both dates' `stop_distance.gap_pct`, `daily_log_volatility_pct` and `sigma`. Use `max_stop_sigma` only for a requested ceiling. A missing distance stays unknown. Explain whether the gap or recent volatility drove the change. Keep offline `review-stops` diagnostics separate from recorded forecasts and verified performance.
+
 Use `pick_stocks` for a change in direction, a new report or a comparison with a prior forecast. Check `current_gap`, `previous_gap`, the two dates, issuer identity and evidence counts. Use a small limit. Inspect a single ticker to explain disagreement.
 
 Read `forecast_window_at_load` before interpreting an absent score. An open window at startup may still receive a forecast. Keep it separate from a missed deadline and from a recorded abstention. Check the CLI's `forecast-status` with the configured evidence, date, selector, book and study ID for the current deadline and pending outcomes.

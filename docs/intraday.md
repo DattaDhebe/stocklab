@@ -48,10 +48,13 @@ later price chart.
 | `minutes` | Array of 105 to 10,000 records. Each contains `ticker`, `issuer`, `start`, `received_at`, `open`, `high`, `low`, `close` and `volume`. |
 | `record` | Object with Boolean `attempted`, the original `label`, `stop` and `target`. |
 
-Write timestamps with a calendar date, `T`, seconds, up to six fractional
-digits and an explicit UTC offset. Use `Z` or `+00:00` for UTC. Segment and
-minute boundaries and `signal_end` must fall on whole minutes in UTC or
-carry the valid exchange-local offset at that instant.
+Write timestamps with a calendar date, `T`, seconds and an explicit offset.
+Use `Z` or `+00:00` for UTC. Fractional seconds must be exact to the
+microsecond. A feed may pad the fraction with zeros. For example,
+`12:00:00.123456000Z` is equivalent to `12:00:00.123456Z`, while
+`12:00:00.123456001Z` fails validation even at a decision cutoff.
+Segment and minute boundaries and `signal_end` must fall on whole minutes.
+Use UTC or the valid exchange-local offset at each boundary.
 
 The five-minute grid starts at `segment_start`. The signal must end exactly
 on that grid. The decision must be at or after the signal and strictly before the attempt.

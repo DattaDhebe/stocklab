@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from copy import copy
-from datetime import date, datetime
+from datetime import date
 from hashlib import sha256
 from pathlib import Path
 
@@ -23,7 +23,7 @@ from .economics import (
     _terms,
     evaluate_choices,
 )
-from .evidence import EvidenceMarket
+from .evidence import EvidenceMarket, _record_clock
 from .provenance import implementation_pin
 from .replay import _matched, _pct, _wilson
 from .research import Market
@@ -147,7 +147,7 @@ def review_archive(market: Market, snapshots: list[Path], *, scheduled: bool = F
     gaps = []
     for day, record in sorted(records.items()):
         index = market.sessions.index(day)
-        clock = datetime.fromisoformat(record["captured_utc"])
+        clock = _record_clock(record["captured_utc"])
         if previous_clock and clock < previous_clock:
             raise ValueError("Capture clock reversed across decision dates")
         if hasattr(market, "evidence") and clock < market.at(index).cutoff:

@@ -3,12 +3,12 @@
 import hashlib
 import json
 import os
-import re
 from datetime import UTC, date, datetime
 from pathlib import Path
 
 from .arithmetic import checked_float
 from .economics import capture_choices, evaluate_choices
+from .evidence import _record_clock
 from .provenance import ReplayVersionError, implementation_pin, require_implementation
 from .replay import _Book, _fee, _matched, _pct, _trade
 from .research import Market
@@ -120,10 +120,7 @@ def _verified_snapshot(market: Market, snapshot: Path) -> dict:
         settings = saved["settings"]
         cutoff = date.fromisoformat(saved["cutoff"])
         stamp = saved["captured_utc"]
-        if (not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?\+00:00", stamp)
-                or datetime.fromisoformat(stamp).tzinfo != UTC):
-            raise ValueError("Expected a UTC timestamp")
-        captured = datetime.fromisoformat(stamp)
+        captured = _record_clock(stamp)
         if captured > datetime.now(UTC):
             raise ValueError("Evaluation clock precedes capture")
         if hasattr(market, "evidence") and captured < market.at(market.sessions.index(cutoff)).cutoff:

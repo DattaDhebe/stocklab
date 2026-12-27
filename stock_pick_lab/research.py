@@ -74,6 +74,21 @@ def trend_relation(close: float, features: dict) -> int:
     return fast if fast == slow else 0
 
 
+def stop_distance(row: dict) -> dict | None:
+    """Measure the original long stop against one day of trailing log volatility."""
+    if row.get("status") != "WATCH":
+        return None
+    close, stop = row.get("close"), row.get("stop")
+    vol_pct = row["features"].get("log_volatility_20_pct")
+    if (not all(type(v) in (int, float) and isfinite(v) for v in (close, stop, vol_pct))
+            or not 0 < stop < close or vol_pct <= 1e-10):
+        return None
+    gap_pct = (close - stop) / close * 100
+    sigma = gap_pct / vol_pct
+    return {"gap_pct": gap_pct, "daily_log_volatility_pct": vol_pct,
+            "sigma": sigma, "capped_input": min(4., sigma / 4)}
+
+
 def _below_lower_band(closes, mean, sd):
     last, band = closes[-1], mean - 2 * sd
     if abs(last - band) > 16 * ulp(max(last, mean)):

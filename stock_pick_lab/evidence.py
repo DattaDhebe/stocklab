@@ -39,10 +39,35 @@ def _day(value: str) -> date:
     return day
 
 
-def _clock(value: str) -> datetime:
-    _require(re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?(?:Z|[+-]\d\d:[0-5]\d)",
-                          value, re.ASCII), "Expected a timestamp with seconds and UTC offset")
-    return datetime.fromisoformat(value).astimezone(UTC)
+_TIMESTAMP = re.compile(
+    r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6}(?P<padding>0*))?"
+    r"(?P<offset>Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)", re.ASCII)
+
+
+def _clock(value: str, *, zone: ZoneInfo | None = None, record=False) -> datetime:
+    """Validate precision and offset before fromisoformat can truncate or normalize."""
+    match = _TIMESTAMP.fullmatch(value) if isinstance(value, str) else None
+    _require(match, "Expected a timestamp with seconds, exact microsecond precision and UTC offset")
+    if record:
+        _require(match["offset"] == "+00:00" and not match["padding"],
+                 "Expected UTC record with explicit +00:00 and at most six fractional digits")
+    if match["padding"]:
+        value = value[:match.start("padding")] + match["offset"]
+    try:
+        original = datetime.fromisoformat(value)
+        instant = original.astimezone(UTC)
+        if zone is not None:
+            offset = original.utcoffset()
+            _require(not offset or offset == instant.astimezone(zone).utcoffset(),
+                     "Use UTC or an exchange-local offset valid at this instant")
+        return instant
+    except OverflowError:
+        raise ValueError("Timestamp outside the supported date range") from None
+
+
+def _record_clock(value: str) -> datetime:
+    """Preserve the stricter spelling used in checksummed records and signed receipts."""
+    return _clock(value, record=True)
 
 
 def _number(value, low=-1e18, high=1e18):
@@ -137,12 +162,8 @@ def _calendar(sessions, zone):
     for row in sessions:
         day = _day(row["date"])
         fields = ("open", "close", "decision")
-        clocks = [_clock(row[key]) for key in fields]
+        clocks = [_clock(row[key], zone=zone) for key in fields]
         opening, close, decision = clocks
-        for key, instant in zip(fields, clocks, strict=True):
-            offset = datetime.fromisoformat(row[key]).utcoffset()
-            _require(not offset or offset == instant.astimezone(zone).utcoffset(),
-                     "Use UTC or an exchange-local offset valid on the session date")
         _require(all(t.astimezone(zone).date() == day for t in clocks)
                  and opening < close <= decision and (not previous or previous < opening),
                  "Invalid session order or exchange-local date")

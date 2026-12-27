@@ -95,6 +95,7 @@ Check `direction_counts` for the full population and `matched` before the result
 | `report_days`, `news_days` | Filing review age up to 120 exchange-local days (1–730), subject to the evidence age limit. News published within the trailing 7 days (1–90 days of 24 hours each). |
 | `min_rise_probability` | Optional inclusive floor from 0 to 1 on the current recorded probability. Missing forecasts never pass this filter. |
 | `min_profit_probability` | Inclusive floor from 0 to 1 on the separate recorded probability of a net win. Requires a [profit reference](profit.md). |
+| `max_stop_sigma` | Inclusive positive ceiling for the [stop gap divided by daily volatility](stops.md). Rows without a usable distance are excluded when this filter is set. |
 | `profit_filter` | `any` by default. Use `above_prior`, `at_or_below_prior` or `abstained` across eligible names. Use `kept` or `removed` for the original three before sizing. Books registered with `--joint` also support `joint_kept` and `joint_removed`. |
 | `capital`, `cost_bps` | Scenario budget of 100,000 in local currency. Defaults to the venue fee settings or 20 round-trip basis points for CSV. Leave the override unset for itemized fees. |
 | `reward_risk`, `gross_move_pct` | Illustrative target multiple of 2 (0.1–10). Optional assumed raw price move in percent, greater than −100 and at most 1,000. |
@@ -102,6 +103,14 @@ Check `direction_counts` for the full population and `matched` before the result
 Inspect `changed_signals`, `added_signals`, `lost_signals`, `filing_updated` and `news_updated` together. A negative story expiring can improve the balance with no new information. A revised filing can leave the sign unchanged. Check the review and comparison dates inside `reports`. A change of issuer invalidates the prior comparison.
 
 ## Read the price scenarios
+
+Compare `current.stop_distance` and `previous.stop_distance` for the same issuer.
+Each contains `gap_pct`, `daily_log_volatility_pct` and their ratio `sigma`.
+`stop_distance_change_sigma` subtracts the earlier ratio from the latest one.
+It stays null when either observation is missing. A rising ratio can reflect
+a wider stop, falling volatility or both. Use `--max-stop-sigma 4` to screen
+on the raw ratio. The filter leaves the direction vote, original ranks and
+stop levels unchanged.
 
 With a [funded forecast book](profit.md), read `profit_change_pp` and
 `sale_rise_change_pp` separately from `forecast_change_pp`. Each change

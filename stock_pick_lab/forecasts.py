@@ -9,7 +9,7 @@ from pathlib import Path
 
 from .coverage import decision_coverage, decision_gap
 from .economics import HORIZON
-from .evidence import EvidenceMarket, _clock, _day, _require
+from .evidence import EvidenceMarket, _day, _record_clock, _require
 from .profit_reference import check_profit_reference, load_profit_reference
 from .snapshot import _check_economic_record, _encode, _record
 from .study import _hex, _load, _load_plan, _plan, _verify
@@ -98,7 +98,7 @@ def _receipt_count(marker, study_id, market, days, index, now):
              "Invalid forecast receipt inventory")
     _hex(marker["forecast_sha256"], 64)
     count = marker["candidate_rows"]
-    completed = _clock(marker["completed_utc"])
+    completed = _record_clock(marker["completed_utc"])
     _require(type(count) is int and count >= 0 and marker["date"] == day.isoformat()
              and marker["study_id"] == study_id and market.evidence._source.calendar[day].decision <= completed <= now
              and completed < _cutoff(market, days, index), "Invalid forecast receipt inventory")
@@ -160,7 +160,7 @@ def _reservation(market, plan, study_id, index, snapshot, request, started):
     day = market.sessions[index]
     session = market.evidence._source.calendar[day]
     stamp = snapshot["captured_utc"]
-    _require(stamp.endswith("+00:00") and session.decision <= _clock(stamp) <= started
+    _require(session.decision <= _record_clock(stamp) <= started
              and session.valid_at(session.decision), "Invalid capture time or calendar review")
     original = _record(market, day, stamp, 3, HORIZON, None, economic=True,
                        capital=plan["settings"]["capital"])
@@ -236,8 +236,8 @@ def _deadline(market, days, index, captured, started, completed):
 
 
 def _marker(market, days, index, record, clock):
-    _deadline(market, days, index, _clock(record["snapshot"]["captured_utc"]),
-              _clock(record["started_utc"]), clock)
+    _deadline(market, days, index, _record_clock(record["snapshot"]["captured_utc"]),
+              _record_clock(record["started_utc"]), clock)
     body = {"format": 2, "study_id": record["study_id"], "date": record["date"],
             "candidate_rows": len(record["snapshot"]["candidates"]),
             "forecast_sha256": _digest(record), "completed_utc": clock.isoformat()}
@@ -247,7 +247,7 @@ def _marker(market, days, index, record, clock):
 def _checked(market, plan, study_id, days, index, paths, now):
     record, receipt = map(_read, paths)
     _check_economic_record(record["snapshot"])
-    completed = _clock(receipt["completed_utc"])
+    completed = _record_clock(receipt["completed_utc"])
     _require(completed <= now, "Forecast completion is in the future")
     expected = _marker(market, days, index, record, completed)
     _require(_encode(receipt) == _encode(expected), "Invalid forecast completion receipt")
@@ -263,7 +263,7 @@ def _checked(market, plan, study_id, days, index, paths, now):
             for name in _SALE_FIELDS:
                 item[name] = record["profit_scores"][key][name] if row["status"] == "WATCH" else None
         request["forecasts"].append(item)
-    saved = _reservation(market, plan, study_id, index, source, request, _clock(record["started_utc"]))
+    saved = _reservation(market, plan, study_id, index, source, request, _record_clock(record["started_utc"]))
     _require(_encode(saved) == _encode(record), "Changed forecast population, score or shortlist")
     return record, receipt
 
@@ -282,7 +282,7 @@ def forecast_status(market: EvidenceMarket, book: Path, study_id: str, *,
                      "Choose an unrecorded signal date")
             index = dates[market.as_of]
             record = _reservation(market, plan, study_id, index, _read(snapshot), _read(forecasts), now)
-            expires = _clock(record["snapshot"]["captured_utc"]) + _WINDOW
+            expires = _record_clock(record["snapshot"]["captured_utc"]) + _WINDOW
             size = len(_encode(record)) + 1
             count = len(record["snapshot"]["candidates"])
         _unchanged(book, present)
@@ -335,7 +335,7 @@ def reserve_forecast(market: EvidenceMarket, book: Path, study_id: str,
         index = dates[day]
         if reuse:
             previous, receipt = _checked(market, plan, study_id, days, index, paths, started)
-            started = _clock(previous["started_utc"])
+            started = _record_clock(previous["started_utc"])
         record = _reservation(market, plan, study_id, index, _read(snapshot), _read(forecasts), started)
         _unchanged(book, present)
         if reuse:
@@ -345,7 +345,7 @@ def reserve_forecast(market: EvidenceMarket, book: Path, study_id: str,
                      "Cannot insert a forecast before a later recording")
             capacity = _capacity(capacity["used_rows"] + len(record["snapshot"]["candidates"]),
                                  capacity["used_bytes"] + len(_encode(record)) + 1)
-            _deadline(market, days, index, _clock(record["snapshot"]["captured_utc"]), started, started)
+            _deadline(market, days, index, _record_clock(record["snapshot"]["captured_utc"]), started, started)
             _save(paths[0], record)
             # An interrupted write or a deadline crossed during the flush must never grade.
             receipt = _marker(market, days, index, record, _now())
@@ -355,8 +355,8 @@ def reserve_forecast(market: EvidenceMarket, book: Path, study_id: str,
             pending.touch(mode=0o600, exist_ok=False)
             _save(paths[1], receipt)
             finished = _now()
-            _require(finished >= _clock(receipt["completed_utc"]), "Reversed forecast completion clock")
-            _deadline(market, days, index, _clock(record["snapshot"]["captured_utc"]), started, finished)
+            _require(finished >= _record_clock(receipt["completed_utc"]), "Reversed forecast completion clock")
+            _deadline(market, days, index, _record_clock(record["snapshot"]["captured_utc"]), started, finished)
             pending.unlink()
         return {"date": day.isoformat(), "study_id": study_id, "reservation_id": _digest(receipt),
                 "recorded_utc": receipt["completed_utc"], "reused": reuse,
@@ -389,7 +389,7 @@ def _witness(receipts, key_hex, study_id, calendar, plan, markers, now):
         marker, opening = markers[day]
         _require(signed["record_sha256"] == _digest(marker), "Witnessed a different forecast")
         observed = _verify(key, study_id, signed)
-        _require(_clock(marker["completed_utc"]) <= observed < opening - _RESERVE and observed <= now,
+        _require(_record_clock(marker["completed_utc"]) <= observed < opening - _RESERVE and observed <= now,
                  "Witness outside forecast deadline")
         seen.add(day)
     _require(seen == markers.keys(), "Missing forecast witness receipt")

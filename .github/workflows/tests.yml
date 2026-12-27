@@ -43,6 +43,15 @@ jobs:
           joint_id=$(python -c 'import json; print(json.load(open("joint.json"))["study_id"])')
           stock-pick-lab pick-stocks --evidence joint/demo.evidence.json --selector full --as-of 2025-12-24 --book joint/demo.forecast-book --study-id "$joint_id" --profit-filter joint_removed > removed.json
           python -c 'import json; f = json.load(open("removed.json"))["matches"][0]["current"]["forecast"]; assert f["kept_for_funding"] and f["joint_reason"] == "below_half"'
+          stock-pick-lab demo --market us --format stops --output distance.evidence.json
+          stock-pick-lab prepare-stops --evidence distance.evidence.json --selector full --as-of 2024-12-31 --windows 6 --holdout-start 2026-01-01 --output distance.study.json > plan.json
+          distance_id=$(python -c 'import json; print(json.load(open("plan.json"))["study_id"])')
+          stock-pick-lab verify-release --record distance.study.json --wheel wheel/stock_pick_lab-*.whl > distance-release.json
+          python -c 'import json; r = json.load(open("distance-release.json")); assert r["record_kind"] == "stop_plan" and r["record_matches_wheel"] and r["installed_matches_record"]'
+          stock-pick-lab review-stops --evidence distance.evidence.json --selector full --as-of 2025-02-12 --study distance.study.json --study-id "$distance_id" > distance.json
+          python -c 'import json; a = json.load(open("distance.json")); assert a["comparison"]["top_3"]["sales"] and a["status"] == "diagnostic_only" and not a["verified_accuracy"]'
+          stock-pick-lab pick-stocks --evidence distance.evidence.json --selector full --as-of 2025-02-12 --max-stop-sigma 4 > limited.json
+          python -c 'import json; a = json.load(open("limited.json")); assert a["filters"]["max_stop_sigma"] == 4 and 0 < a["matched"] < 3 and all(m["current"]["stop_distance"]["sigma"] <= 4 for m in a["matches"])'
           stock-pick-lab demo --market india --format intraday --output demo.intraday.json
           stock-pick-lab audit-intraday --input demo.intraday.json > minute-audit.json
           python -c 'import json; a = json.load(open("minute-audit.json")); assert a["matched"] and a["minutes_used"] == 105 and not a["verified_execution"]'

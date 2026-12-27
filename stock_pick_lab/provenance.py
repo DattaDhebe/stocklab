@@ -12,7 +12,7 @@ _MODULES = (
     "__init__", "archive", "arithmetic", "charges", "coverage", "data", "demo", "direction",
     "economics", "evidence", "forecasts", "funding", "history", "profit_metrics", "profit_reference",
     "provenance", "ranking", "replay",
-    "research", "shortlist", "snapshot", "study", "validation",
+    "research", "shortlist", "snapshot", "stop_metrics", "stop_model", "stop_study", "study", "validation",
 )
 _SCHEME = "stock-pick-lab-source-lf-v1"
 _GUIDANCE = "Use the original release with matching installed sources. Keep the archived files unchanged."

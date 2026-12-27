@@ -7,6 +7,7 @@ from datetime import date
 from pathlib import Path
 
 from . import __version__
+from .arithmetic import checked_float
 from .data import collect, read_bars
 from .demo import DEMO_MARKETS, write_demo
 from .economics import compare_strategies, paper_plan
@@ -42,7 +43,7 @@ def parser():
     demo = commands.add_parser("demo", help="Generate fictional market data or a forecast study")
     demo.add_argument("--output", type=Path, required=True)
     demo.add_argument("--market", choices=DEMO_MARKETS, default="india")
-    demo.add_argument("--format", choices=("csv", "evidence", "forecasts", "funded", "joint", "intraday"),
+    demo.add_argument("--format", choices=("csv", "evidence", "forecasts", "funded", "joint", "intraday", "stops"),
                       default="csv")
     minutes = commands.add_parser("audit-intraday", help="Verify a recorded setup against local minute bars")
     minutes.add_argument("--input", type=Path, required=True)
@@ -93,6 +94,8 @@ def parser():
         ("review-archive", "Compare multiple saved five-session screens"),
         ("prepare-study", "Freeze a prospective calendar and top-three study settings"),
         ("review-study", "Check a complete schedule against external witness receipts"),
+        ("prepare-stops", "Freeze an annual stop-distance experiment before fitting"),
+        ("review-stops", "Compare price-only and stop-aware models on matched historical sales"),
         ("prepare-forecasts", "Freeze a schedule and an external model identity before collecting scores"),
         ("reserve-forecast", "Record the entire scored population and refusals before entry"),
         ("forecast-status", "Check deadlines, pending outcomes and space for a forecast"),
@@ -102,7 +105,8 @@ def parser():
         sub = commands.add_parser(name, help=help_text)
         source = sub.add_mutually_exclusive_group(required=True)
         forecast = name in {"prepare-forecasts", "reserve-forecast", "review-forecasts", "forecast-status"}
-        if not forecast and name not in {"prepare-study", "review-study", "review-notices"}:
+        if not forecast and name not in {"prepare-study", "review-study", "review-notices",
+                                         "prepare-stops", "review-stops"}:
             source.add_argument("--data", type=Path, help="Local daily OHLCV CSV")
         source.add_argument("--evidence", type=Path, help="Versioned local evidence JSON")
         sub.add_argument("--selector", choices=("legacy", "full"), default="legacy")
@@ -145,6 +149,8 @@ def parser():
             sub.add_argument("--profit-filter", choices=PROFIT_FILTERS, default="any",
                              help="Inspect separate net-profit forecasts and original funded offers")
             sub.add_argument("--min-profit-probability", type=float, help="Minimum recorded probability of a net win")
+            sub.add_argument("--max-stop-sigma", type=checked_float,
+                             help="Maximum planned stop distance in daily volatility units")
             sub.add_argument("--reward-risk", type=float, default=2.0)
         if forecast:
             sub.add_argument("--book", required=True, type=Path, help="Private forecast directory")
@@ -167,14 +173,18 @@ def parser():
             if name == "review-forecasts":
                 sub.add_argument("--receipts", type=Path)
                 sub.add_argument("--witness-key", help="Independently pinned public key as lowercase hex")
-        if name in {"prepare-study", "prepare-forecasts"}:
+        if name in {"prepare-study", "prepare-forecasts", "prepare-stops"}:
             sub.add_argument("--windows", required=True, type=int)
             sub.add_argument("--capital", type=float, default=100000.0)
-        if name == "prepare-study":
+        if name in {"prepare-study", "prepare-stops"}:
             sub.add_argument("--output", required=True, type=Path)
-        if name == "review-study":
+        if name == "prepare-stops":
+            sub.add_argument("--holdout-start", required=True, type=_session_date,
+                             help="First protected date, after all scheduled exits")
+        if name in {"review-study", "review-stops"}:
             sub.add_argument("--study", required=True, type=Path)
             sub.add_argument("--study-id", required=True)
+        if name == "review-study":
             sub.add_argument("--receipts", required=True, type=Path)
             sub.add_argument("--witness-key", required=True, help="Pinned public key as lowercase hex")
         if name in {"review-archive", "review-study"}:
@@ -195,6 +205,9 @@ def parser():
 
 def run(args):
     if args.command == "demo":
+        if args.format == "stops":
+            from .stop_demo import write_stop_demo
+            return write_stop_demo(args.output, args.market)
         if args.format in ("forecasts", "funded", "joint"):
             from .forecasts import write_forecast_demo
             return write_forecast_demo(args.output, args.market, funded=args.format == "funded",
@@ -272,6 +285,12 @@ def run(args):
     if args.command == "prepare-study":
         from .study import prepare_study
         return prepare_study(market, args.output, args.windows, args.capital)
+    if args.command == "prepare-stops":
+        from .stop_study import prepare_stops
+        return prepare_stops(market, args.output, args.windows, args.holdout_start, capital)
+    if args.command == "review-stops":
+        from .stop_study import review_stops
+        return review_stops(market, args.study, args.study_id)
     if args.command == "prepare-forecasts":
         from .forecasts import prepare_forecasts
         return prepare_forecasts(market, args.book, args.windows, args.model_id, args.trained_through,
@@ -303,6 +322,7 @@ def run(args):
                            previous_direction=args.previous_direction, compare_sessions=args.compare_sessions,
                            prior_accuracy=args.prior_accuracy, prior_result=args.prior_result,
                            profit_filter=args.profit_filter, min_profit_probability=args.min_profit_probability,
+                           max_stop_sigma=args.max_stop_sigma,
                            report_days=args.report_days,
                            news_days=args.news_days, min_rise_probability=args.min_rise_probability,
                            reward_risk=args.reward_risk, capital=capital, cost_bps=args.cost_bps,

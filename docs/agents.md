@@ -85,6 +85,7 @@ Start a fresh session and use `/mcp` in Codex or Claude Code to check the server
 | `market_overview()` | Snapshot date and market coverage |
 | `screen_stocks(limit=5)` | Ranked candidates and exclusions |
 | `pick_stocks(basis="technical", direction="rise", compare_sessions=5, limit=2)` | Changes from five sessions ago, conditional entry, stop, target and cost scenarios |
+| `pick_stocks(direction="rise", max_stop_sigma=4, compare_sessions=5)` | Stocks whose planned stop lies within four units of recent daily volatility, plus the change since the earlier screen |
 | `analyze_stock(ticker="XNAS:ALPHA")` | Reasons and any hypothetical risk levels |
 | `backtest_picks(limit=3, horizon=5, cost_bps=20.0)` | Historical sample, costs and comparisons |
 | `data_health()` | Input ID, venue, number of listings with complete history, coverage and limitations |
@@ -102,6 +103,12 @@ For a dated study, replace `--data /path/demo.csv` with `--evidence /path/demo.e
 The demo should report a 2025-12-31 cutoff. If the agent cannot call the tools, check its MCP status, executable path, CSV path and installed MCP extra. If the shortlist is empty, ask why the candidates failed the checks. A ranking score does not measure future success.
 
 ## Compare forecasts and recent reports
+
+To investigate changes in the risk of a pick, try this prompt with [dated inputs](picks.md).
+
+> For each rise signal, compare the stop gap and daily volatility with five sessions ago. Which gaps widened even as volatility fell? Show the underlying numbers, the latest report and the gap-down loss scenario. Explain any missing stops.
+
+Use the [offline study](stops.md) to check whether stop distance added predictive information on past sales. A narrower stop alone says nothing about the probability of a net gain.
 
 For [the forecast example](picks.md), start the server with the dated evidence file, `--selector full`, `--as-of 2025-12-24`, `--book` and `--study-id`. Only the person starting the server chooses the files. Restart the server to include new evidence or predictions. The CSV demo provides technical signals only.
 

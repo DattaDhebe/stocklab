@@ -46,11 +46,8 @@ def _zone(name):
 
 
 def _boundary(text, zone):
-    instant = _clock(text)
-    offset = datetime.fromisoformat(text).utcoffset()
-    _require(not instant.second and not instant.microsecond
-             and (not offset or offset == instant.astimezone(zone).utcoffset()),
-             "Minute boundaries must use UTC or a valid exchange-local offset")
+    instant = _clock(text, zone=zone)
+    _require(not instant.second and not instant.microsecond, "Expected a whole-minute boundary")
     return instant
 
 

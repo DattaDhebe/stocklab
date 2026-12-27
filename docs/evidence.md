@@ -117,9 +117,17 @@ market file. The CSV target replay does not handle these action records.
 Fields in the example are required except `sector`, `cost_bps`,
 `calendar_received_at`, `calendar_known_at`, `calendar_expires_at`,
 `actions_reviewed_at` and `actions`. Other optional fields appear below.
-Use UTF-8, JSON numbers, ISO dates and timestamps with seconds, up to six
-fraction digits and an explicit offset such as `+05:30` or `Z`. The loader
-rejects unknown and repeated object keys. Supply only finite prices and
+Use UTF-8, JSON numbers, ISO dates and timestamps with a calendar date,
+`T`, seconds and an explicit offset such as `+05:30` or `Z`. Fractions must
+represent an exact number of microseconds. For example,
+`2025-01-05T17:05:00.123456000Z` represents the same receipt as
+`2025-01-05T17:05:00.123456Z`. A nonzero digit beyond the sixth decimal
+place makes the file invalid. The loader never rounds a late receipt back
+to a decision deadline. Saved snapshots, forecast records and signed
+[study receipts](study.md) retain their stricter UTC format with an explicit
+`+00:00` and at most six fractional digits.
+
+The loader rejects unknown and repeated object keys. Supply only finite prices and
 whole-share volume. All records must be structurally valid, even those
 after the requested date.
 

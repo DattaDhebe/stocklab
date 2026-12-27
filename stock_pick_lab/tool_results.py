@@ -68,6 +68,7 @@ class Signal(_Fields):
     reports: dict
     forecast: dict | None
     levels: dict | None
+    stop_distance: dict | None
 
 
 class Pick(_Fields):
@@ -76,6 +77,7 @@ class Pick(_Fields):
     current: Signal
     previous: Signal | None
     change: str
+    stop_distance_change_sigma: float | None
     changed_signals: list[str]
     added_signals: list[str]
     lost_signals: list[str]

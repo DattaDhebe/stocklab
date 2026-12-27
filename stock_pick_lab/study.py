@@ -12,7 +12,7 @@ from pathlib import Path
 from .archive import review_archive
 from .arithmetic import checked_float
 from .economics import FUNDED_POLICY, HORIZON, POLICY, _terms
-from .evidence import EvidenceMarket, _require
+from .evidence import EvidenceMarket, _record_clock, _require
 from .provenance import implementation_pin, require_implementation
 from .snapshot import _encode, _unique
 
@@ -100,14 +100,13 @@ def _verify(key, study_id, receipt, *, registration=False):
         body = f"capture/{receipt['date']}/{receipt['record_sha256']}"
     _require(set(receipt) == fields, "Unexpected receipt fields")
     time = receipt["seen_utc"]
-    _require(re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?\+00:00", time),
-             "Expected UTC receipt with explicit +00:00")
+    observed = _record_clock(time)
     message = f"stock-pick-lab/study-v1/{study_id}/{body}/{time}".encode("ascii")
     try:
         key.verify(_hex(receipt["signature"], 128), message)
     except InvalidSignature:
         raise ValueError("Invalid witness signature") from None
-    return datetime.fromisoformat(time)
+    return observed
 
 
 def _check_receipts(key, study_id, receipts, report, market, indexes):
@@ -128,7 +127,7 @@ def _check_receipts(key, study_id, receipts, report, market, indexes):
         _require(day in expected and day not in seen and records[day] == receipt["record_sha256"],
                  "Duplicate, unexpected or mismatched capture receipt")
         clock = _verify(key, study_id, receipt)
-        captured = datetime.fromisoformat(report["record_clocks"][day])
+        captured = _record_clock(report["record_clocks"][day])
         _require(captured <= clock < expected[day], "Capture receipt outside its deadline")
         seen.add(day)
     _require(seen == expected.keys(), "Missing capture receipt")

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from sys import float_info
 from typing import Literal, get_args
 
 from .arithmetic import research_arithmetic
@@ -12,7 +13,7 @@ from .evidence import EvidenceMarket, _clock, _require
 from .history import ForecastHistory
 from .levels import _levels
 from .provenance import implementation_pin
-from .research import Market, trend_relation
+from .research import Market, stop_distance, trend_relation
 from .updates import disclosure_updates
 
 BASES = ("combined", "technical", "reports", "forecast")
@@ -82,6 +83,7 @@ def _view(market, index, basis, history, report_days, news_days):
             "date": market.sessions[index].isoformat(), "close": r["close"],
             "direction": direction, "signals": selected, "screen_status": r["status"],
             "screen_score": r["score"], "reasons": r["reasons"],
+            "stop_distance": stop_distance(r) if not blocked else None,
             "features": {**{k: features.get(k) for k in _FIELDS},
                          "sma_relations": features.get("sma_relations", {})},
             "reports": facts, "forecast": prediction,
@@ -162,6 +164,7 @@ def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticke
                 change: Change = "any", updated: Updated = "any", previous_direction: Direction = "any",
                 prior_accuracy: PriorAccuracy = "any", prior_result: PriorResult = "any",
                 profit_filter: ProfitFilter = "any", min_profit_probability: float | None = None,
+                max_stop_sigma: float | None = None,
                 compare_sessions: int | None = None, report_days: int = 120,
                 news_days: int = 7, min_rise_probability: float | None = None, reward_risk: float = 2.0,
                 capital: float = 100000.0, cost_bps: float | None = None,
@@ -173,6 +176,9 @@ def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticke
     _require(previous_direction in DIRECTIONS, "Unknown previous direction filter")
     _require(prior_accuracy in ACCURACIES and prior_result in RESULTS, "Unknown forecast outcome filter")
     _require(profit_filter in PROFIT_FILTERS, "Unknown profit filter")
+    _require(max_stop_sigma is None or type(max_stop_sigma) in (float, int)
+             and 0 < max_stop_sigma <= float_info.max,
+             "Use a finite positive maximum stop distance in daily volatility units")
     _require(min_profit_probability is None or type(min_profit_probability) in (float, int)
              and 0 <= min_profit_probability <= 1, "Use a profit probability from 0 to 1")
     if profit_filter != "any" or min_profit_probability is not None:
@@ -220,6 +226,10 @@ def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticke
             continue
         if not _profit_match(now, profit_filter, min_profit_probability):
             continue
+        distance = now["stop_distance"]
+        if max_stop_sigma is not None and (distance is None or distance["sigma"] > max_stop_sigma):
+            continue
+        prior_distance = before["stop_distance"] if before else None
         p = _probability(now)
         if min_rise_probability is not None and (p is None or p < min_rise_probability):
             continue
@@ -246,6 +256,8 @@ def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticke
             "ticker": symbol, "issuer": row.get("issuer"), "current": now, "previous": before,
             "last_mature": last,
             "change": movement, "changed_signals": changed, "forecast_change_pp": delta,
+            "stop_distance_change_sigma": (distance["sigma"] - prior_distance["sigma"]
+                                           if distance and prior_distance else None),
             "profit_change_pp": _probability_change(now, before, "profit_probability"),
             "sale_rise_change_pp": _probability_change(now, before, "sale_rise_probability"),
             "added_signals": [k for k in changed if before["signals"][k] is None],
@@ -272,6 +284,7 @@ def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticke
                     "prior_accuracy": prior_accuracy, "prior_result": prior_result,
                     "previous_direction": previous_direction, "min_rise_probability": min_rise_probability,
                     "profit_filter": profit_filter, "min_profit_probability": min_profit_probability,
+                    "max_stop_sigma": max_stop_sigma,
                     "compare_sessions": compare_sessions,
                     "report_days": report_days, "news_days": news_days},
         "previous_date": market.sessions[prior].isoformat() if prior is not None else None,
