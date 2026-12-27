@@ -151,3 +151,18 @@ class Forward(_Report):
     diagnostic_blockers: list[str]
     verified_forward: Literal[False]
     verified_accuracy: Literal[False]
+
+
+class HorizonReplay(_Report):
+    kind: Literal["historical_horizon_replay"]
+    study_id: str
+    reservation_set_id: str
+    evidence_id: str
+    decision_coverage: dict
+    swing: dict
+    positional: dict
+    verified_accuracy: Literal[False]
+    verified_forward: Literal[False]
+    trading_authority: Literal[False]
+    automatic_promotion: Literal[False]
+    grading_enabled: Literal[False]

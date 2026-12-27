@@ -49,7 +49,7 @@ def parser():
     demo.add_argument("--output", type=Path, required=True)
     demo.add_argument("--market", choices=DEMO_MARKETS, default="india")
     demo.add_argument("--format", choices=("csv", "evidence", "forecasts", "funded", "joint", "intraday",
-                                          "stops", "stop-controls", "horizons", "quotes"),
+                                          "stops", "stop-controls", "horizons", "horizon-replay", "quotes"),
                       default="csv")
     minutes = commands.add_parser("audit-intraday", help="Verify a recorded setup against local minute bars")
     minutes.add_argument("--input", type=Path, required=True)
@@ -107,11 +107,13 @@ def parser():
         ("reserve-forecast", "Record the entire scored population and refusals before entry"),
         ("forecast-status", "Check deadlines, pending outcomes and space for a forecast"),
         ("review-forecasts", "Compare reserved shortlists after maturity and audit missed dates"),
+        ("replay-horizons", "Replay independent 15- and 90-session sales on the original ranked stocks"),
         ("serve", "Expose the configured data to an MCP client over stdio"),
     ):
         sub = commands.add_parser(name, help=help_text)
         source = sub.add_mutually_exclusive_group(required=True)
-        forecast = name in {"prepare-forecasts", "reserve-forecast", "review-forecasts", "forecast-status"}
+        forecast = name in {"prepare-forecasts", "reserve-forecast", "review-forecasts", "forecast-status",
+                            "replay-horizons"}
         if not forecast and name not in {"prepare-study", "review-study", "review-notices",
                                          "prepare-stops", "review-stops", "review-quotes"}:
             source.add_argument("--data", type=Path, help="Local daily OHLCV CSV")
@@ -138,6 +140,12 @@ def parser():
                              help="Hypothetical percentage move from raw open to sale for a cost comparison")
         if name in {"evaluate", "serve", "reserve-forecast"}:
             sub.add_argument("--snapshot", required=name != "serve", type=Path)
+        if name == "serve":
+            sub.add_argument("--horizon-replay", action="store_true",
+                             help="Enable a read-only historical comparison on a configured horizon book")
+        if name in {"replay-horizons", "serve"}:
+            sub.add_argument("--reservation-set-id", help="Check the exact reservation set from review-forecasts")
+            sub.add_argument("--detail-limit", type=int, help="Last 0 to 100 mature rows per horizon (default 20)")
         if name in {"serve", "pick-stocks"}:
             sub.add_argument("--book", type=Path, help="Preload a private forecast directory with --study-id")
             sub.add_argument("--study-id", help="Pinned SHA-256 of the forecast plan")
@@ -240,11 +248,11 @@ def run(args):
         if args.format == "quotes":
             from .quotes import write_quote_demo
             return write_quote_demo(args.output, args.market)
-        if args.format in ("forecasts", "funded", "joint", "stop-controls", "horizons"):
+        if args.format in ("forecasts", "funded", "joint", "stop-controls", "horizons", "horizon-replay"):
             from .forecasts import write_forecast_demo
             return write_forecast_demo(args.output, args.market, funded=args.format == "funded",
                                        joint=args.format == "joint", stops=args.format == "stop-controls",
-                                       horizons=args.format == "horizons")
+                                       horizons=args.format == "horizons", replay=args.format == "horizon-replay")
         if args.format == "intraday":
             from .intraday import demo_intraday
             data = demo_intraday(args.market)
@@ -353,14 +361,23 @@ def run(args):
         from .study import review_study
         return review_study(market, args.study, args.receipts, args.snapshots,
                             args.study_id, args.witness_key)
-    if args.command in {"serve", "pick-stocks"}:
+    if args.command in {"serve", "pick-stocks", "replay-horizons"}:
         from .history import load_forecast_history
         if (args.book is None) != (args.study_id is None):
             raise ValueError("Supply --book and --study-id together")
         history = load_forecast_history(market, args.book, args.study_id) if args.book else None
+        comparison = None
+        if args.command == "replay-horizons" or args.command == "serve" and args.horizon_replay:
+            from .horizon_replay import replay_horizons
+            comparison = replay_horizons(market, history, reservation_set_id=args.reservation_set_id,
+                                         detail_limit=args.detail_limit if args.detail_limit is not None else 20)
+            if args.command == "replay-horizons":
+                return comparison
         if args.command == "serve":
+            if comparison is None and (args.detail_limit is not None or args.reservation_set_id is not None):
+                raise ValueError("Specify --horizon-replay with historical replay settings")
             return serve(market, evaluate(market, args.snapshot) if args.snapshot else None,
-                         history=history, quotes=quotes)
+                         history=history, quotes=quotes, horizon_replay=comparison)
         result = pick_stocks(market, history=history, ticker=args.ticker, limit=args.limit,
                              basis=args.basis, direction=args.direction, change=args.change, updated=args.updated,
                              previous_direction=args.previous_direction, compare_sessions=args.compare_sessions,

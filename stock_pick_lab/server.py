@@ -8,7 +8,7 @@ from .research import Market
 
 
 def serve(market: Market, forward: dict | None = None, *, history: ForecastHistory | None = None,
-          quotes: dict | None = None) -> None:
+          quotes: dict | None = None, horizon_replay: dict | None = None) -> None:
     try:
         from mcp.server.fastmcp import FastMCP
         from mcp.types import ToolAnnotations
@@ -66,6 +66,21 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
             "diagnostic_status": "unavailable", "diagnostic_blockers": ["no_snapshot"],
             "verified_accuracy": False,
         })
+
+    if horizon_replay is not None:
+        if (history is None or horizon_replay.get("study_id") != history.study_id
+                or horizon_replay.get("context") != market.context()):
+            raise ValueError("Horizon replay does not belong to the configured market and book")
+        saved_replay = schema.HorizonReplay.model_validate(horizon_replay)
+
+        @server.tool(annotations=readonly)
+        def replay_horizons() -> schema.HorizonReplay:
+            """Inspect historical 15- and 90-session simulations, never verified forward grades.
+
+            Compare original terminal evidence with later corrections. Report pending observations,
+            full-path exclusions, profitable fills and benchmark matches under both cost assumptions.
+            """
+            return saved_replay
 
     @server.tool(annotations=readonly)
     def market_overview() -> schema.Overview:

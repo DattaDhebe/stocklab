@@ -64,6 +64,12 @@ All local evaluations report `verified_forward=false` and
 
 ## Keep a replayable build
 
+Current screens calculate stop and target boundaries from exact decimal
+price ratios. A stock right on the 10% risk limit can differ from an older
+screen calculated with floating-point subtraction. Replay older economic
+records with their original build. Keep the original CSV screen and wheel
+together too, since recomputing a boundary can change a historical pick.
+
 Save a trusted wheel in a new private folder **before** the first capture.
 Keep the wheel, Python version, dependency versions, original evidence and
 study receipts together. Use a fresh environment if you need to install a

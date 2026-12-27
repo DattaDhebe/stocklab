@@ -10,9 +10,9 @@ estimates for each ranked stock.
 | `swing` | 15 | Higher sale price, net gain, signed gross return |
 | `positional` | 90 | Higher sale price, net gain, signed gross return |
 
-**Both longer horizons are ungraded.** The original five-session forecast
-still has its own evaluation. The comparison never allocates capital,
-changes the direction vote or supplies a verified probability.
+**Both longer horizons remain ungraded in forward research.**
+You can [simulate historical exits](#replay-the-original-ranked-stocks)
+without changing the five-session evaluation, original ranking or accounts.
 
 ## Try a disagreement
 
@@ -135,10 +135,90 @@ estimate, including empty rankings. `elapsed_windows` and `pending_windows`
 count listing forecasts by the number of subsequent supplied sessions.
 No elapsed date proves a fill.
 
-The intended simulation uses the study capital independently per listing,
-entry at the next eligible session's opening with entry day counted as
-session one, an initial stop, a capped target with blocked-sale retries
-and standard local charges. Reliable grading requires the original entry
-decision, execution and exit evidence, corporate actions, costs and the
-whole observation window. Until those checks are available, graded sales
-stay zero and net profit and accuracy stay null.
+## Replay the original ranked stocks
+
+This fictional book starts early enough for both windows to finish.
+Run the following example in an empty directory. The second command
+checks the recorded forecasts. The third simulates exits using exactly
+that set of reservations. Save the reservation ID separately to detect a
+changed set in later runs.
+
+```python
+import json
+import subprocess
+
+def lab(*args):
+    return json.loads(subprocess.check_output(["stock-pick-lab", *args]))
+
+demo = lab("demo", "--format", "horizon-replay", "--market", "us", "--output", "historical")
+inputs = ["--evidence", demo["evidence"], "--as-of", demo["as_of"],
+          "--selector", demo["selector"], "--book", demo["book"], "--study-id", demo["study_id"]]
+audit = lab("review-forecasts", *inputs)
+report = lab("replay-horizons", *inputs, "--reservation-set-id", audit["reservation_set_id"],
+             "--detail-limit", "2")
+print("Missed dates", report["missed_dates"], "Decision coverage", report["decision_coverage"])
+for name in ("swing", "positional"):
+    assert audit["horizons"][name]["accuracy"] is None
+    section = report[name]
+    print(name, "Pending", section["pending"], "Changed", section["changed_observations"])
+    for vintage in ("original", "latest"):
+        view = section[vintage]
+        print(vintage, "Excluded", view["excluded_paths"], view["gap_reasons"])
+        for cost in ("normal", "doubled"):
+            for group in ("all", "kept"):
+                result = view[cost][group]
+                print(cost, group, result["wins"], "net wins in", result["completed"],
+                      "sales", result["states"], "Matched", result["benchmark"]["matched"])
+```
+
+Try `2025-10-01` for both commands' `--as-of` value to see the shorter
+window finish first. For agent access add `--horizon-replay` to
+[`serve`](agents.md#compare-forecasts-and-recent-reports) with the same
+inputs. The CLI and MCP tool use the same calculations.
+
+### Check what changed
+
+- `original` uses the evidence available by each window's scheduled final
+  decision. `latest` includes corrections received through the requested
+  cutoff. A withdrawal can affect different windows at different times.
+  Neither view reranks stocks using later prices.
+- A window stays pending until all 15 or 90 sessions have elapsed, even
+  after an early exit. Missing prices, unresolved actions, calendar gaps
+  and changed identities can exclude an elapsed path. Check
+  `excluded_states` and `excluded_completed` for sales outside the sample.
+  A label timestamp alone cannot establish that the full path was available.
+- `all` covers the recorded ranked names with complete paths. `kept`
+  restricts that group to the original passing estimates. Compare the
+  counts before interpreting the rates. A filter can leave no sales.
+  A missing rate is unknown.
+- `details` contains the last rows ordered by signal date and then rank.
+  Use `--detail-limit` from 0 to 100 per horizon (default 20). A page can
+  start partway through a date. The limit never changes the totals or
+  `evidence_id`. Check `attempts` for opening gaps, blocked sales and
+  capped prices, and `adjustments` for changes to shares and levels.
+
+### Interpret the simulation
+
+Each listing has its own copy of the study budget. The next session is
+day one. Both the opening price and simulated purchase must stay within
+0.5% of the adjusted signal close. The study checks the stop, target,
+10% entry risk limit, lot size, price limits and a 1% volume cap.
+An opening through a target caps the sale price. Otherwise a bar touching
+both levels tests the stop first. A gap below the stop can worsen the
+exit. A blocked target can carry forward to a later opening. A blocked
+stop or an unavailable final sale leaves the outcome unresolved.
+
+Normal and doubled costs each apply their own slippage and local charges,
+so even the number of completed sales can change. A sale rise compares
+the split-adjusted sale value with the purchase value before fees and
+cash distributions. A win requires strictly positive net profit after
+charges and supported settled distributions. `profit_forecast` and
+`sale_rise_forecast` compare scored probabilities with their own recorded
+priors using Brier scores. A correct loss forecast is still a losing sale.
+
+The benchmark holds for the whole window. Fixed index fees use the full
+study budget as the reference notional. Compare only matched sales.
+Overlapping observations can make the descriptive Wilson interval too
+narrow. These independent positions have no shared portfolio return or
+drawdown. Daily prices cannot prove a fill or the intraday sequence.
+This report cannot establish forward accuracy or authorize a model change.

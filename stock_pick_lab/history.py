@@ -116,6 +116,8 @@ class ForecastHistory:
     profit_reference: Mapping | None
     joint_policy: str | None
     horizon_models_id: str | None
+    planned_dates: int
+    open_dates: tuple[str, ...]
 
     def _check(self, market, index):
         _require(_stamp(market) == self._market, "Forecast history belongs to a different market or cutoff")
@@ -350,10 +352,13 @@ def load_forecast_history(market: EvidenceMarket, book: Path, study_id: str) -> 
         _require(loaded >= now, "Reversed forecast startup clock")
         current = (MappingProxyType(forecasts._signal(source, days, index, loaded, index in records))
                    if index is not None else None)
+        opened = tuple(days[i].isoformat() for i in schedule
+                       if i not in records and loaded < forecasts._cutoff(source, days, i))
         return ForecastHistory(study_id, plan["model_id"], plan["rise_prior"], plan["settings"]["capital"],
                                stamp, schedule, MappingProxyType(records), current,
                                MappingProxyType(plan["profit_reference"]) if "profit_reference" in plan else None,
-                               plan.get("joint_policy"), plan.get("horizon_policy", {}).get("models_id"))
+                               plan.get("joint_policy"), plan.get("horizon_policy", {}).get("models_id"),
+                               plan["windows"], opened)
     except ReplayVersionError:
         raise
     except (*forecasts._BAD_INPUT, ValueError, OSError):

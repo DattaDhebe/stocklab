@@ -12,7 +12,7 @@ One worked example shows a stock that **rose as predicted and still lost money**
 
 Another [fictional example](docs/profit.md#try-a-disagreement) shows a profit forecast rising while a price forecast falls. Use `pick_stocks(profit_filter="kept")` to see which original picks survived a fixed rule. Compare both accounts through the last shared close to see whether the filter helped.
 
-Stock Pick Lab reads local files. Use one exchange at a time to keep dates, quote units and costs consistent. The Python CLI works offline after installation. The optional [Model Context Protocol server](docs/agents.md) gives agents the same calculations through ten read-only tools.
+Stock Pick Lab reads local files. Use one exchange at a time to keep dates, quote units and costs consistent. The Python CLI works offline after installation. The [Model Context Protocol server](docs/agents.md) offers ten read-only tools by default. Enable historical replay to let an agent inspect longer stock picks.
 
 | Research question | Start here |
 | --- | --- |
@@ -20,6 +20,7 @@ Stock Pick Lab reads local files. Use one exchange at a time to keep dates, quot
 | Can the portfolio add another stock in this sector? | Check the [dated sector classification](docs/evidence.md#update-a-sector-classification) and the [shared portfolio limits](docs/economics.md). |
 | Why did a pick change? | Compare [two decision dates](docs/picks.md), including rejected stocks, conflicting evidence and missing forecasts. |
 | Does the outlook change with the holding period? | Compare recorded [15- and 90-session forecasts](docs/horizons.md) for the same ranked stocks. Check what changed since the last forecast. |
+| Would the targets have held up? | [Replay the original ranked stocks](docs/horizons.md#replay-the-original-ranked-stocks) through gaps, blocked sales and price corrections. Compare net wins and benchmark returns under normal and doubled costs. |
 | Do two price sources agree? | [Cross-check local quotes](docs/quotes.md) for stale times, duplicate names, currency mismatches and price discrepancies. |
 | Is today's forecast still due? | Check the [recording deadline](docs/forecasts.md#check-the-next-deadline), capacity and dates when past calls can be evaluated. |
 | Could the position have been filled? | Check [lot sizes, limits and costs](docs/economics.md), [issuer notices](docs/notices.md) and unresolved exits. |

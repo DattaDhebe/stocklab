@@ -1,0 +1,198 @@
+"""Historical, independent sale paths for a verified set of recorded forecasts."""
+
+from collections import Counter, deque
+from dataclasses import replace
+
+from .arithmetic import research_arithmetic
+from .coverage import decision_coverage, decision_gap
+from .economics import _decimal, _mature_sessions, _terms
+from .evidence import EvidenceMarket, _require
+from .forecasts import _reservation_set_id
+from .history import ForecastHistory
+from .horizon_coverage import coverage, window_views
+from .horizon_metrics import summarize
+from .horizon_sale import replay_sale
+from .provenance import implementation_pin
+from .research import protection_levels
+from .validation import _digest
+
+_PERIODS = {"swing": 15, "positional": 90}
+_VIEWS = ("original", "latest")
+_COSTS = ("normal", "doubled")
+
+
+class _Vintage:
+    """Keep incomplete windows in the audit and outside the performance denominator."""
+
+    def __init__(self):
+        self.gaps = Counter()
+        self.excluded = {name: Counter() for name in _COSTS}
+        self.observations = {name: [] for name in _COSTS}
+
+    def include(self, forecast, result):
+        complete = result["coverage"]["complete"]
+        if not complete:
+            self.gaps[result["coverage"]["reason"]] += 1
+        for name in _COSTS:
+            sale = result[name]
+            if complete:
+                self.observations[name].append((forecast, sale, result["benchmark"][name]))
+            else:
+                self.excluded[name][sale["status"]] += 1
+
+    def report(self):
+        result = {"complete_paths": len(self.observations["normal"]), "excluded_paths": sum(self.gaps.values()),
+                  "gap_reasons": dict(self.gaps)}
+        for name, observations in self.observations.items():
+            result[name] = {
+                "all": summarize(observations),
+                "kept": summarize([obs for obs in observations if obs[0]["judgment"] == "kept"]),
+                "excluded_states": dict(self.excluded[name]),
+                "excluded_completed": self.excluded[name]["completed"],
+            }
+        return result
+
+
+class _Period:
+    def __init__(self, length, detail_limit):
+        self.length = length
+        self.views = {v: _Vintage() for v in _VIEWS}
+        self.details = deque(maxlen=detail_limit)
+        self.reservations = self.mature = self.changed = self.coverage_gained = self.coverage_lost = 0
+        self.elapsed_dates = 0
+        self.identifiers = []
+
+    def include(self, item):
+        self.mature += 1
+        for name, audit in self.views.items():
+            audit.include(item["forecast"], item[name])
+        original = item["original"]["coverage"]["complete"]
+        latest = item["latest"]["coverage"]["complete"]
+        self.coverage_gained += latest and not original
+        self.coverage_lost += original and not latest
+        self.changed += item["original"] != item["latest"]
+        self.identifiers.append(_digest(item))
+        self.details.append(item)
+
+    def report(self):
+        return {
+            "horizon_sessions": self.length, "reservations": self.reservations,
+            "elapsed_recorded_dates": self.elapsed_dates,
+            "mature": self.mature, "pending": self.reservations - self.mature,
+            "changed_observations": self.changed, "coverage_gained": self.coverage_gained,
+            "coverage_lost": self.coverage_lost,
+            **{name: view.report() for name, view in self.views.items()},
+            "detail_digest": _digest(self.identifiers),
+            "details_omitted": self.mature - len(self.details), "details": list(self.details),
+        }
+
+
+def _ranked(market, history, i, candidates):
+    rows = {row["ticker"]: row for row in candidates}
+    ranked = [(forecast.model_rank, ticker, forecast) for ticker, forecast in history._records[i][1].items()
+              if forecast.model_rank is not None]
+    _require(len(ranked) <= 3 and sorted(rank for rank, _, _ in ranked) == list(range(1, len(ranked) + 1)),
+             "Unexpected horizon ranks")
+    signals = market.signal_series(i) if ranked else {}
+    for rank, ticker, forecast in sorted(ranked):
+        row = rows[ticker]
+        _require(row["status"] == "WATCH" and row["issuer"] == forecast.issuer and forecast.horizons,
+                 "Ranked name or issuer differs from the recorded signal")
+        bars = [signals[ticker][day] for day in market.sessions[i - 14:i + 1]]
+        levels = protection_levels(bars, 3 if market.selector == "full" else 2)
+        _require(tuple(map(float, levels)) == (row["stop"], row["target"]), "Inconsistent protection levels")
+        yield rank, row, forecast, levels
+
+
+def _benchmark_terms(model, capital):
+    # The usual index comparison assumes ten portfolio slots. Here each
+    # listing is simulated independently with the entire study budget.
+    return replace(model, benchmark_gross=_decimal(capital)) if model.charges else model
+
+
+def _observe(market, i, name, audit, ranked, terms, capital):
+    audit.reservations += len(ranked)
+    if i + audit.length >= len(_mature_sessions(market)):
+        return
+    audit.elapsed_dates += 1
+    if not ranked:
+        return
+    day = market.sessions[i]
+    period, original, latest = window_views(market, i, audit.length)
+    views = {"original": original, "latest": latest}
+    benchmarks = {
+        key: {cost: _benchmark_terms(model, capital).benchmark_return(view, period) if view.benchmark else None
+              for cost, model in terms.items()}
+        for key, view in views.items()
+    }
+    for rank, row, prediction, levels in ranked:
+        entry = {"signal_date": day.isoformat(), "end_date": period[-1].isoformat(),
+                 "rank": rank, "ticker": row["ticker"], "issuer": row["issuer"],
+                 "initial_stop": row["stop"], "initial_target": row["target"],
+                 "forecast": dict(prediction.horizons[name])}
+        for key, view in views.items():
+            entry[key] = {"coverage": coverage(view, row, day, period), "benchmark": benchmarks[key],
+                          **{cost: replay_sale(view, row, day, period, model, capital, levels)
+                             for cost, model in terms.items()}}
+        audit.include(entry)
+
+
+@research_arithmetic()
+def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_limit: int = 20,
+                    reservation_set_id: str | None = None) -> dict:
+    """Check original ranked names on two historical evidence vintages. No change to forward grades."""
+    _require(isinstance(market, EvidenceMarket) and isinstance(history, ForecastHistory)
+             and history.horizon_models_id, "Supply a dated book with frozen horizon forecasts")
+    _require(type(detail_limit) is int and 0 <= detail_limit <= 100, "Choose 0 to 100 details per horizon")
+    market = market.reproject()
+    history._check(market, len(market.sessions) - 1)
+    dates = market.sessions
+    receipts = [(dates[i].isoformat(), receipt) for i, (receipt, _) in history._records.items()]
+    inventory = _reservation_set_id(history.study_id, receipts)
+    _require(reservation_set_id is None or reservation_set_id == inventory, "Changed reservation set")
+    capital = history.study_capital
+    terms = {name: _terms(market, None, capital, j) for j, name in enumerate(_COSTS, 1)}
+    periods = {name: _Period(length, detail_limit) for name, length in _PERIODS.items()}
+    gaps, missing, empty = [], [], []
+    for i in history._schedule:
+        day = dates[i].isoformat()
+        candidates = market.candidates(i)
+        ranked = list(_ranked(market, history, i, candidates)) if i in history._records else None
+        if gap := decision_gap(market, i, candidates, len(ranked) if ranked is not None else None):
+            gaps.append(gap)
+        if ranked is None:
+            if day not in history.open_dates:
+                missing.append(day)
+            continue
+        if not ranked:
+            empty.append(day)
+        for name, audit in periods.items():
+            _observe(market, i, name, audit, ranked, terms, capital)
+    for model in terms.values():
+        model.check(market, None, capital)
+    context = market.context()
+    reports = {name: audit.report() for name, audit in periods.items()}
+    coverage_report = decision_coverage(len(history._schedule), gaps, open_dates=set(history.open_dates))
+    pin = implementation_pin()
+    identifier = _digest([pin, inventory, context["input_id"], missing, history.open_dates, empty, coverage_report,
+                          {name: section["detail_digest"] for name, section in reports.items()}])
+    return {
+        "kind": "historical_horizon_replay", "context": context, "implementation": pin,
+        "study_id": history.study_id, "horizon_models_id": history.horizon_models_id,
+        "reservation_set_id": inventory, "reservation_set_pinned": reservation_set_id is not None,
+        "evidence_id": identifier, "capital_per_listing": capital, "currency": market.evidence.currency,
+        "costs": {name: _benchmark_terms(model, capital).report() for name, model in terms.items()},
+        "planned_dates": history.planned_dates, "elapsed_dates": len(history._schedule),
+        "recorded_dates": len(receipts), "missed_dates": missing, "open_dates": list(history.open_dates),
+        "empty_dates": empty, "decision_coverage": coverage_report, **reports,
+        "verified_accuracy": False, "verified_forward": False, "automatic_promotion": False,
+        "trading_authority": False, "grading_enabled": False,
+        "limitations": [
+            "Historical independent simulations only. Prior forward grades are unchanged.",
+            "Original uses claims by the terminal decision. Latest includes subsequent corrections.",
+            "Only complete price paths enter statistics, even for earlier sales. Review all excluded dispositions.",
+            "Daily bars cannot prove execution order or auction liquidity. Overlaps can narrow Wilson intervals.",
+            "Each listing has its own budget. No shared portfolio return or drawdown can be inferred.",
+            "The benchmark holds through the full window. Only completed matched results enter its comparison.",
+        ],
+    }

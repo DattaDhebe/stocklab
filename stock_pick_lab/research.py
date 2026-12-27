@@ -7,6 +7,7 @@ from bisect import bisect_left, bisect_right
 from collections import Counter
 from datetime import date
 from decimal import Decimal
+from fractions import Fraction
 from hashlib import sha256
 from itertools import pairwise
 from math import isfinite, lcm, log, sqrt, ulp
@@ -20,11 +21,35 @@ POLICY = "trend-momentum-relative-volume-v1"
 FULL_POLICY = "full-pool-risk-trend-v1"
 
 
-def _ticks(prices):
+def _scaled_ticks(prices):
     """Put the decimal quotes represented by the bars on an exact common scale."""
     ratios = [Decimal(str(price)).as_integer_ratio() for price in prices]
     scale = lcm(*(d for _, d in ratios))
-    return [n * (scale // d) for n, d in ratios]
+    return [n * (scale // d) for n, d in ratios], scale
+
+
+def _ticks(prices):
+    return _scaled_ticks(prices)[0]
+
+
+def _range_bounds(window):
+    for prior, bar in pairwise(window[-15:]):
+        yield max(bar.high, prior.close), min(bar.low, prior.close)
+
+
+def protection_levels(window: list[Bar], multiple: int) -> tuple[Fraction, Fraction]:
+    """Return the exact ATR14 stop and two-risk target for a long position."""
+    if len(window) < 15 or type(multiple) is not int or multiple <= 0:
+        raise ValueError("Expected 15 or more bars and a positive whole ATR multiple")
+    # Convert just the 14 range endpoints and the final close. Keep the
+    # numerator intact until both levels are formed, even for recurring means.
+    quotes = [window[-1].close]
+    for bounds in _range_bounds(window):
+        quotes.extend(bounds)
+    ticks, scale = _scaled_ticks(quotes)
+    risk = multiple * (sum(ticks[1::2]) - sum(ticks[2::2]))
+    price = 14 * ticks[0]
+    return Fraction(price - risk, 14 * scale), Fraction(price + 2 * risk, 14 * scale)
 
 
 def _compare(a, b):
@@ -137,10 +162,7 @@ def _features(bars: list[Bar], index: list[Bar] | None) -> dict:
     vol = pstdev(returns)
     momentum = last / prices[-64] - 1
     mean_volume = fmean(b.volume for b in bars[-21:-1])
-    atr = fmean(
-        max(b.high, a.close) - min(b.low, a.close)
-        for a, b in pairwise(bars[-15:])
-    )
+    atr = fmean(high - low for high, low in _range_bounds(bars))
     relative = None
     if index:
         relative = (1 + momentum) / (index[-1].close / index[0].close) - 1
@@ -330,11 +352,12 @@ class Market:
                 reasons.append("inactive_session")
             if f["mean_traded_value_20_proxy"] < self.min_turnover:
                 reasons.append("below_turnover_floor")
-            risk = (3 if full else 2) * f["atr_14"]
-            if not 0 < risk <= 0.10 * bar.close:
+            stop, target = protection_levels(window, 3 if full else 2)
+            price = Fraction(Decimal(str(bar.close)))
+            if not 0 < (price - stop) * 10 <= price:
                 reasons.append("invalid_or_wide_stop")
             if not reasons:
-                row.update(status="WATCH", stop=bar.close - risk, target=bar.close + 2 * risk)
+                row.update(status="WATCH", stop=float(stop), target=float(target))
                 reasons.extend(["close_above_sma50_above_sma200",
                                 "volume_at_least_mean" if full else "positive_63_session_momentum",
                                 "active_volume", "stop_within_10pct"])

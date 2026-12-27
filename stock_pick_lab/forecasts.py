@@ -526,11 +526,14 @@ def review_forecasts(market: EvidenceMarket, book: Path, study_id: str, *,
     }
 
 
-def write_forecast_demo(output: Path, venue: str, *, funded=False, joint=False, stops=False, horizons=False) -> dict:
+def write_forecast_demo(output: Path, venue: str, *, funded=False, joint=False, stops=False, horizons=False,
+                        replay=False) -> dict:
     """Create a complete fictional book. Accept only the built-in market generator."""
     from .demo import write_evidence_demo
     from .evidence import load_evidence
 
+    _require(not (replay and stops), "Choose one fictional study")
+    horizons = horizons or replay
     joint = joint or stops
     funded = funded or joint
     folder = Path(output)
@@ -547,7 +550,8 @@ def write_forecast_demo(output: Path, venue: str, *, funded=False, joint=False, 
     _require(market.evidence._source.profile["synthetic"] is True, "Expected built-in fictional evidence")
     days = market.sessions
     windows = demo["windows"] if stops else 6
-    base = len(days) - 2 - (windows - 1) * cadence - HORIZON
+    delay = 90 if replay else HORIZON
+    base = len(days) - 2 - (windows - 1) * cadence - delay
     training = market.at(base).market(selector="full")
     model = _digest(["fictional-alternating-scores-v1", 0.6, 0.4])
     reference = None
@@ -597,6 +601,8 @@ def write_forecast_demo(output: Path, venue: str, *, funded=False, joint=False, 
         _save(path, record)
         _save(receipt, _marker(market, days, i, record, decision))
     return {"synthetic": True, "study_id": result["study_id"], "as_of": last_date,
+            **({"first_signal": str(days[base + 1]), "last_signal": str(days[base + windows]),
+                "windows": windows} if replay else {}),
             **({"base": demo["base"], "windows": windows, "first_signal": demo["first_signal"],
                 "holdout_start": demo["holdout_start"]} if stops else {}),
             **({"profit_reference": str(reference)} if funded else {}),

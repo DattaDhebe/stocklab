@@ -252,6 +252,32 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(pick["previous"]["sector_review"], "pending")
             self.assertEqual(pick["quote_observation"]["status"], "discrepancy")
 
+    async def test_historical_horizon_tool_is_opt_in_and_only_uses_the_startup_book(self):
+        async def cli(*args):
+            return json.loads(await asyncio.to_thread(subprocess.check_output, [*CLI, *args], timeout=60))
+
+        folder = Path(self.snapshot[1]).parent / "history"
+        demo = await cli("demo", "--format", "horizon-replay", "--market", "india", "--output", str(folder))
+        args = ["--evidence", demo["evidence"], "--as-of", demo["as_of"], "--selector", "full",
+                "--book", demo["book"], "--study-id", demo["study_id"], "--detail-limit", "1"]
+        expected = await cli("replay-horizons", *args)
+        params = StdioServerParameters(command=CLI[0], args=[*CLI[1:], "serve", *args, "--horizon-replay"])
+        async with stdio_client(params) as streams, ClientSession(*streams) as client:
+            await client.initialize()
+            tools = (await client.list_tools()).tools
+            self.assertEqual(len(tools), 11)
+            tool = next(t for t in tools if t.name == "replay_horizons")
+            self.assertTrue(tool.annotations.readOnlyHint)
+            self.assertFalse(tool.annotations.openWorldHint)
+            self.assertEqual(tool.inputSchema["properties"], {})
+            Path(demo["evidence"]).write_text("{}")
+            (Path(demo["book"]) / "plan.study.json").write_text("{}")
+            response = await client.call_tool("replay_horizons", {})
+            self.assertEqual(response.structuredContent, expected)
+            self.assertFalse(expected["grading_enabled"])
+            self.assertEqual(len(expected["swing"]["details"]), 1)
+            self.assertGreater(expected["swing"]["details_omitted"], 0)
+
     async def test_forward_is_bound_before_clients_connect(self):
         path = Path(self.snapshot[1]).with_suffix(".snapshot.json")
         earlier = [*self.snapshot]

@@ -1,6 +1,6 @@
 # Connect an agent to Stock Pick Lab
 
-The local MCP server gives an agent ten read-only research tools. An optional project rule or skill tells it when to call them. You can use the tools without changing any project instructions.
+The local MCP server gives an agent ten read-only research tools by default. An optional project rule or skill tells it when to call them. You can use the tools without changing any project instructions.
 
 ## 1. Prepare a synthetic snapshot
 
@@ -153,6 +153,18 @@ For a book with [longer forecasts](horizons.md), try the following request.
 > Keep the original ranking and compare the previous estimates for the
 > same issuer. Show me the profit hurdle, expected gross move, current
 > filings and any missing observations. Which forecasts remain ungraded?
+
+For a [historical replay](horizons.md#replay-the-original-ranked-stocks),
+start `serve` with the same evidence, selector, date, book and study ID.
+Add `--horizon-replay --detail-limit 2` and, if available,
+`--reservation-set-id` with the value saved from `review-forecasts`.
+This adds an eleventh read-only tool, `replay_horizons()`. The server
+computes the report once at startup. Restart after updating the evidence.
+
+> Compare the original 15-session and 90-session picks with the stocks
+> that passed the filter. How many sales made money after costs? Which
+> attempted exits were blocked? Did any later corrections change the
+> sample? Show the doubled-cost result and explain what remains unknown.
 
 To add [a price check](quotes.md), supply `--quotes` at server startup.
 Ask the agent to use `data_health` for coverage and `analyze_stock` for the
