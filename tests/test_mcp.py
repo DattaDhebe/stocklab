@@ -436,7 +436,8 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 "--book", demo["book"], "--study-id", demo["study_id"], "--detail-limit", "1"]
         reports = await cli("review-reactions", *args[:6], "--reaction-limit", "1")
         args.extend(["--funded-horizons", "--peer-momentum", "--recover-sales", "--rsi-momentum",
-                     "--retry-after-receipt", "--positive-feedback", "--quantity-model", "--opening-cap"])
+                     "--retry-after-receipt", "--positive-feedback", "--quantity-model", "--opening-cap",
+                     "--forecast-deviation"])
         expected = await cli("replay-horizons", *args)
         params = StdioServerParameters(command=CLI[0], args=[*CLI[1:], "serve", *args, "--horizon-replay",
                                                            "--reactions", "--reaction-limit", "1"])
@@ -453,6 +454,9 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("rsi_momentum", expected["swing"])
             self.assertIn("positive_feedback", expected["swing"])
             self.assertIn("feedback_review", expected)
+            self.assertIn("forecast_deviation", expected["positional"])
+            self.assertEqual(expected["deviation_review"]["unknown"], 12)
+            self.assertIn("deviation_matches", expected["funded"]["scenarios"][0])
             self.assertIn("quantity_audit", expected["funded"]["scenarios"][0])
             self.assertIn("quantity_review", expected)
             self.assertEqual(expected["opening_review"]["unknown"], 8)

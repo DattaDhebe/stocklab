@@ -49,6 +49,7 @@ Try asking the agent to look for **contradictory signals** before summarizing a 
 | Did a higher sale price cover costs? | [Review simulated sales](docs/sales.md) after fees. Compare the result with settled income and reconcile previous receipts. |
 | Can I trust a reported sale? | [Match positions, executions and signed returns](docs/sale_chain.md). Keep disputed and missing receipts visible. |
 | Did earlier positive calls help? | [Compare the next forecast with and without feedback](docs/feedback_review.md). Trace the same purchases through [shared accounts](docs/funded_matches.md) and stress the costs. |
+| Did a higher accuracy hide missed rises? | [Read both sides of the forecast](docs/shortlist.md#check-both-classes). [Test a probability correction](docs/forecast_deviation.md) on the same sales, then check the effect of changing purchases. |
 | Would fees erase a gain on a smaller order? | [Test a proposed share count](docs/order_size.md) at two decisions. Separate the effect of higher costs from changes in order size or selection. |
 | Could a gap change which stock was selected? | [Follow the reservation timeline](docs/signal_budget.md). Check when cash becomes available and why an opening gap can prevent a fill. |
 | What if I refuse to pay more than the previous close? | [Compare opening prices](docs/opening_cap.md) after slippage. Trace each skipped purchase, later replacement and change in profit at normal and doubled costs. |
@@ -58,7 +59,7 @@ Try asking the agent to look for **contradictory signals** before summarizing a 
 | Did a later gap hide losing trades? | [Check sales before missing prices](docs/recovery.md). Separate the effect of counting previously excluded sales from learning from them. |
 | Can the agent learn from past misses? | [Compare forecasts on later sales](docs/horizons.md#learn-from-earlier-forecast-errors). Check whether two adjustments reduced errors, which stocks they added or removed and how those stocks performed after costs. |
 | Would a second opinion have helped the portfolio? | [Compare two accounts with shared cash](docs/confirmation.md). Follow skipped purchases, later opportunities and closing drawdown across 15 and 90 sessions. |
-| Do two price sources agree? | [Cross-check local quotes](docs/quotes.md) for stale times, duplicate names, currency mismatches and price discrepancies. |
+| Would a stop still trigger after a trend signal expired? | [Check two fresh quotes and the prior trading session](docs/quotes.md#audit-protection-on-an-existing-paper-holding). See which evidence still supports a simulated exit. |
 | Does the calendar cover this pick? | Check the [next local opening](docs/forecasts.md#check-calendar-coverage) and how many dates the 5-, 15- and 90-session forecasts still need. |
 | Is today's forecast still due? | Check the [recording deadline](docs/forecasts.md#check-the-next-deadline), next usable decision and dates when past calls can be evaluated. |
 | Could the position have been filled? | Check [lot sizes, limits and costs](docs/economics.md), [issuer notices](docs/notices.md) and unresolved exits. |

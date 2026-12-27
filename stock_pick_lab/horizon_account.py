@@ -61,7 +61,7 @@ class Account:
         self.terms, self.allocation = terms, allocation
         self.adverse, self.notices = adverse, notices
         self.confirmation = {"confirmed": "score", "refit": "refit", "rsi": "rsi", "feedback": "feedback",
-                             "quantity": "refit", "capped": "refit"}.get(method)
+                             "deviation": "deviation", "quantity": "refit", "capped": "refit"}.get(method)
         self.openings = openings
         self.capped = method == "capped"
         _require(not self.capped or openings is not None, "Missing opening audit")

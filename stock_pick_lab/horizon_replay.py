@@ -86,7 +86,7 @@ class _Vintage:
 
 class _Period:
     def __init__(self, length, detail_limit, peer_momentum=False, recover_sales=False, rsi_momentum=False,
-                 retry_after_receipt=False, feedback_year=None):
+                 retry_after_receipt=False, feedback_year=None, deviation_year=None):
         self.length = length
         self.retry_after_receipt = retry_after_receipt
         self.retry_timing = {}
@@ -102,7 +102,8 @@ class _Period:
         self.outside_calendar = 0
         self.walk = WalkForward()
         self.recovery = (Recovery(detail_limit, rsi_momentum=rsi_momentum, positive_feedback=feedback_year is not None,
-                                  first_signal_year=feedback_year) if recover_sales else None)
+                                  first_signal_year=feedback_year or deviation_year,
+                                  forecast_deviation=deviation_year is not None) if recover_sales else None)
         self.preview = []
         self.peer_walk = PeerWalk() if peer_momentum else None
         self.peer_comparison = PeerComparison() if peer_momentum else None
@@ -163,6 +164,8 @@ class _Period:
                 result["rsi_momentum"] = self.recovery.rsi.report()
             if self.recovery.feedback:
                 result["positive_feedback"] = self.recovery.feedback.report()
+            if self.recovery.deviation:
+                result["forecast_deviation"] = self.recovery.deviation.report()
         if self.peer_walk:
             result["peer_momentum"] = {
                 **self.peer_walk.report(), "comparison": self.peer_comparison.report(),
@@ -271,6 +274,8 @@ def _observe(market, i, name, audit, ranked, terms, history, batches, context, i
                 judgments["rsi"] = audit.recovery.rsi.judgment(rank)
             if audit.recovery.feedback and batches is not None:
                 judgments.update(audit.recovery.feedback.funding(rank))
+            if audit.recovery.deviation and batches is not None:
+                judgments.update(audit.recovery.deviation.funding(rank))
             if orders is not None:
                 judgments["quantity_inputs"] = orders.record(name, rank, row, dict(prediction.horizons[name]),
                                                             refit, pools, terms["normal"])
@@ -339,7 +344,8 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
                     reservation_set_id: str | None = None, funding: FundingOptions | None = None,
                     peer_momentum: bool = False, recover_sales: bool = False, rsi_momentum: bool = False,
                     retry_after_receipt: bool = False, positive_feedback: bool = False, _feedback_index=None,
-                    quantity_model: bool = False, _quantity_index=None, opening_cap: bool = False) -> dict:
+                    quantity_model: bool = False, _quantity_index=None, opening_cap: bool = False,
+                    forecast_deviation: bool = False) -> dict:
     """Check original ranked names on two historical evidence vintages. No change to forward grades."""
     _require(isinstance(market, EvidenceMarket) and isinstance(history, ForecastHistory)
              and history.horizon_models_id, "Supply a dated book with frozen horizon forecasts")
@@ -349,11 +355,13 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
     _require(type(rsi_momentum) is bool, "Expected an explicit RSI momentum flag")
     _require(type(retry_after_receipt) is bool, "Expected an explicit target retry timing flag")
     _require(type(positive_feedback) is bool, "Expected an explicit positive feedback flag")
+    _require(type(forecast_deviation) is bool, "Expected an explicit forecast deviation flag")
     _require(type(quantity_model) is bool and (quantity_model or _quantity_index is None),
              "Expected an explicit quantity model flag")
     _require(type(opening_cap) is bool and (not opening_cap or isinstance(funding, FundingOptions)),
              "Opening price comparison requires funded accounts and an explicit boolean")
-    recover_sales = recover_sales or rsi_momentum or positive_feedback or quantity_model or opening_cap
+    recover_sales = (recover_sales or rsi_momentum or positive_feedback or forecast_deviation
+                     or quantity_model or opening_cap)
     market = market.reproject()
     history.check_horizon_calendar(market)
     dates = market.sessions
@@ -370,12 +378,13 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
         orders = _quantity_index if _quantity_index is not None else QuantityIndex()
         pools = build_pools(market, history, retry_after_receipt=retry_after_receipt)
     plan = ()
-    if positive_feedback or quantity_model or opening_cap:
+    if positive_feedback or forecast_deviation or quantity_model or opening_cap:
         calendar = tuple(market.evidence._source.calendar)
         plan = tuple(calendar[i] for i in history.planned_indexes)
     feedback_year = plan[0].year if positive_feedback else None
+    deviation_year = plan[0].year if forecast_deviation else None
     periods = {name: _Period(length, detail_limit, peer_momentum, recover_sales, rsi_momentum, retry_after_receipt,
-                             feedback_year)
+                             feedback_year, deviation_year)
                for name, length in _PERIODS.items()}
     batches = {name: {} for name in periods} if funding is not None else {}
     gaps, missing, empty = [], [], []
@@ -435,6 +444,9 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
     if positive_feedback:
         identifier = _digest([identifier, "positive_feedback",
                               {name: r["positive_feedback"]["projection_digest"] for name, r in reports.items()}])
+    if forecast_deviation:
+        identifier = _digest([identifier, "forecast_deviation",
+                              {name: r["forecast_deviation"]["projection_digest"] for name, r in reports.items()}])
     if orders is not None:
         pool_report = {**pools.report(), "projection_id": orders.digest(), "warmup_year": plan[0].year}
         overlap = orders.overlap(detail_limit)
@@ -491,7 +503,7 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
                                              replay_id=identifier, peer_momentum=peer_momentum,
                                              recover_sales=recover_sales, rsi_momentum=rsi_momentum,
                                              positive_feedback=positive_feedback, quantity_pools=pools,
-                                             opening_cap=opening_cap)
+                                             opening_cap=opening_cap, forecast_deviation=forecast_deviation)
     if opening_cap:
         from .opening_review import review_opening
 
@@ -508,4 +520,10 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
     if positive_feedback:
         from .feedback_review import decision_review
         report["feedback_review"] = decision_review(report, schedule=plan)
+    if forecast_deviation:
+        from .feedback_review import deviation_review
+        report["deviation_review"] = deviation_review(report, schedule=plan)
+        report["limitations"].append(
+            "Forecast deviation tests an extra correction on historical sales only. Compare the same purchases "
+            "and both funded accounts separately. The fitted estimates cannot change recorded or current picks.")
     return report

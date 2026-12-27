@@ -16,6 +16,7 @@ from .arithmetic import research_arithmetic
 from .data import _identity
 from .demo import _PROFILES, _TERMS
 from .evidence import (
+    Evidence,
     EvidenceMarket,
     _clock,
     _day,
@@ -29,6 +30,7 @@ _HEADER = {"format", "synthetic", "session", "compared_at", "listings", "primary
 _REPORT = {"source_id", "exchange", "currency", "unit_scale", "calendar_id", "reported_at", "quotes"}
 _LISTING = {"ticker", "issuer"}
 _QUOTE = _LISTING | {"price", "received_at"}
+_PROTECTION = {"signal_date", "input_id", "observed_at", "stop", "target", "pending"}
 _AGE = timedelta(seconds=90)
 _REPORT_AGE = timedelta(minutes=15)
 _LIMIT = 4 * 1024 * 1024
@@ -122,6 +124,121 @@ def _match(side, report, ticker, issuer, session, compared, reasons):
             "event_age_seconds": (compared - event).total_seconds() if event else None}
 
 
+class _Protection:
+    """Audit carried levels and a previous daily exit at the comparison clock."""
+
+    def __init__(self, market, compared):
+        self.compared = compared
+        source = market.evidence._source
+        self.calendar, self.day = source.calendar, market.as_of
+        self.session = self.calendar[self.day]
+        self.prior = None
+        if len(market.sessions) < 2:
+            return
+        prior = self.prior = Evidence(source, market.sessions[-2], None)
+        full = prior.market(selector="full")
+        self.rows = {r["ticker"]: r for r in full.candidates(len(prior.sessions) - 1)}
+
+        # A correction received between decisions can invalidate the saved
+        # rule. Never recompute that rule using the later observation.
+        first = prior.sessions[-full.lookback:][0]
+        late = {(version, terms) for when, version, terms in source.observations
+                if prior.cutoff < when <= compared and first <= terms[0].date <= prior.as_of}
+        if late:
+            late.difference_update((version, terms) for when, version, terms in source.observations
+                                   if when <= prior.cutoff)
+        self.changed = {terms[0].key for _, terms in late}
+        self.actions = {}
+        for ticker, issuer, event in source.actions:
+            if event["known_at"] > compared:
+                continue
+            if event["ex_date"] == self.day:
+                self.actions[ticker] = issuer, event
+                self.changed.add(ticker)
+            elif first <= event["ex_date"] <= prior.as_of and event["known_at"] > prior.cutoff:
+                self.changed.add(ticker)
+
+    def _trend(self, ticker, identity, problem):
+        if problem:
+            return None, problem
+        reference = self.calendar[self.prior.as_of]
+        if identity != self.prior.input_id or ticker in self.changed:
+            return None, "reference_changed"
+        if reference.calendar_start is None:
+            return None, "reference_calendar_unknown"
+        if not reference.valid_at(self.compared):
+            return None, "reference_calendar_expired"
+        row = self.rows.get(ticker, {})
+        rules = row.get("features", {}).get("daily_rules")
+        if not rules or "inactive_session" in row["reasons"]:
+            return None, "trend_unavailable"
+        return rules["trend"]["exit"], None
+
+    def _levels(self, ticker, issuer, day, stop, target):
+        if not self.prior or day != self.prior.as_of:
+            return None, "reference_session_unavailable"
+        if (self.prior.issuers.get(ticker) != issuer
+                or {"ambiguous_listing", "listing_ineligible"}.intersection(self.prior.blocked.get(ticker, ()))):
+            return None, "reference_listing_unavailable"
+        if self.session.reviewed is None or self.session.reviewed > self.compared:
+            return None, "actions_unknown"
+        if ticker in self.actions:
+            owner, event = self.actions[ticker]
+            if owner != issuer or not event["known_before_open"]:
+                return None, "action_unavailable"
+            if event["kind"] == "split":
+                shares = Fraction(event["numerator"], event["denominator"])
+                return (stop / shares, target / shares), None
+            settled = event.get("settlement_reviewed_at", event.get("settled_at"))
+            amount = Fraction(str(event["amount"]))
+            if not settled or settled > self.compared or amount >= stop:
+                return None, "dividend_unavailable"
+            return (stop - amount, target - amount), None
+        return (stop, target), None
+
+    def audit(self, row, terms):
+        _require(isinstance(terms, dict) and terms.keys() == _PROTECTION
+                 and re.fullmatch("[0-9a-f]{64}", terms["input_id"])
+                 and terms["pending"] in (None, "stop", "target")
+                 and all(type(terms[k]) in (int, Decimal) for k in ("stop", "target"))
+                 and Decimal("1e-8") <= terms["stop"] < terms["target"] <= 10**12,
+                 "Invalid paper protection terms")
+        day, observed = _day(terms["signal_date"]), _clock(terms["observed_at"])
+        _require(day < self.day and observed < self.session.opening
+                 and (day not in self.calendar or self.calendar[day].decision <= observed),
+                 "Protection must be recorded after the daily decision and before the quote session")
+        ticker = row["ticker"]
+        levels, problem = self._levels(ticker, row["issuer"], day, Fraction(terms["stop"]), Fraction(terms["target"]))
+        trigger = quote_reason = None
+        if row["status"] != "within_tolerance":
+            quote_reason = "quote_" + row["status"]
+        elif not row["secondary"]["event_at"]:
+            quote_reason = "event_unknown"
+        elif levels:
+            stop, target = levels
+            prices = (Fraction(row[k]["price"]) for k in ("primary", "secondary"))
+            triggers = {"stop" if p <= stop else "target" if p >= target else None for p in prices}
+            if len(triggers) > 1:
+                quote_reason = "trigger_disagreement"
+            else:
+                trigger = triggers.pop()
+        trend, reason = self._trend(ticker, terms["input_id"], problem or quote_reason)
+        if terms["pending"]:
+            status, trigger = "pending", terms["pending"]
+        elif trigger or trend:
+            status, trigger = "observed", trigger or "trend"
+        else:
+            status = "withheld" if reason else "clear"
+        return {
+            "status": status, "trigger": trigger, "signal_date": day.isoformat(),
+            "input_id": terms["input_id"], "observed_at": observed.isoformat(),
+            "pending": terms["pending"], "quote_reason": quote_reason, "level_reason": problem,
+            "effective_stop": str(levels[0]) if levels else None,
+            "effective_target": str(levels[1]) if levels else None,
+            "trend_exit": trend, "trend_reason": reason,
+        }
+
+
 def _compare(data, market, threshold):
     _require(isinstance(data, dict) and data.keys() == _HEADER and type(data["format"]) is int
              and data["format"] == 1 and type(data["synthetic"]) is bool, "Expected a version 1 quote comparison")
@@ -144,8 +261,10 @@ def _compare(data, market, threshold):
             mappings[ticker].append((issuer, eligible and day <= end))
     rows, seen, counts = [], set(), Counter()
     limit = Fraction(threshold)
+    protection = None
     for item in requested:
-        _require(isinstance(item, dict) and item.keys() == _LISTING, "Invalid requested listing")
+        _require(isinstance(item, dict) and _LISTING <= item.keys() <= _LISTING | {"protection"},
+                 "Invalid requested listing")
         ticker, issuer = _listing(item, source.exchange)
         _require(ticker not in seen, "Duplicate requested ticker")
         seen.add(ticker)
@@ -163,13 +282,18 @@ def _compare(data, market, threshold):
             reasons.append("calendar_unavailable")
         a = _match("primary", primary, ticker, issuer, session, compared, reasons)
         b = _match("secondary", secondary, ticker, issuer, session, compared, reasons)
-        row = dict(item, status="withheld", reasons=reasons, primary=None, secondary=None, gap_pct=None)
+        row = {"ticker": ticker, "issuer": issuer, "status": "withheld", "reasons": reasons,
+               "primary": None, "secondary": None, "gap_pct": None}
         if not reasons:
             first, second = Fraction(a["price"]), Fraction(b["price"])
             gap = abs(second - first) * 100 / first
             status = "within_tolerance" if gap <= limit else "discrepancy"
             row.update(status=status, primary=a, secondary=b, gap_pct=float(gap))
             counts["receipt_only"] += b["event_at"] is None
+        if "protection" in item:
+            if protection is None:
+                protection = _Protection(market, compared)
+            row["protection"] = protection.audit(row, item["protection"])
         counts[row["status"]] += 1
         rows.append(row)
     result = next(k for k in ("withheld", "discrepancy", "within_tolerance") if counts[k])
@@ -188,6 +312,8 @@ def _compare(data, market, threshold):
             "The comparison uses supplied clocks and raw quote units. Displayed percentages can round.",
             "A receipt time cannot establish the age of the underlying price.",
             "Distinct labels cannot establish source independence. No prices are replaced or orders authorized.",
+            *(["Protection uses supplied paper levels. A pending or observed trigger cannot prove a fill."]
+              if protection else []),
         ],
     }
 

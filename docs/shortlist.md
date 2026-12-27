@@ -68,10 +68,9 @@ An exact tie between fifth close and slipped opening counts as a non-rise.
 
 - `positive_predictions` and `negative_predictions` include every score
   in the subset. `known`, `unfilled` and `unknown` partition those scores.
-- Accuracy, precision, recall, confusion counts and Brier score use
-  known outcomes. Precision measures how many predicted rises came true.
-  Recall measures how many observed rises the model called. A zero
-  denominator gives null.
+- Accuracy, precision, recall, specificity, balanced accuracy, confusion
+  counts and Brier score use known outcomes. All rates are fractions from
+  zero to one. A zero denominator gives null.
 - `coverage` divides known outcomes by known plus unknown. Accuracy
   bounds count every unknown as wrong or right. Verified unfilled
   openings are outside the calculation. The bounds describe missing
@@ -80,6 +79,40 @@ An exact tie between fifth close and slipped opening counts as a non-rise.
   predeclared constant probability when supplied. Both use the same
   known observations. A lower Brier score indicates a smaller mean
   squared probability error.
+
+#### Check both classes
+
+Read the four counts together. They sum to `known` for each forecast
+or control. A probability of exactly 0.50 counts as a predicted rise.
+
+| Forecast | Fifth close above slipped opening | Fifth close flat or lower |
+| --- | --- | --- |
+| Rise | `true_positive` | `false_positive` |
+| Non-rise | `false_negative` | `true_negative` |
+
+`missed_rises` equals `false_negative`. Use the `scored` population
+for this check. The `calls` list excludes negative forecasts, so its
+recall cannot tell you how many rises the wider model missed.
+Abstentions, missing recordings, pending windows, unfilled openings
+and unknown paths add no missed rises.
+
+Precision measures the share of predicted rises that came true. Recall
+measures the share of observed rises correctly predicted. Specificity
+measures the share of observed non-rises correctly predicted.
+`balanced_accuracy` averages recall and specificity, giving each class
+equal weight. It is null unless both classes occur.
+
+For example, take ten fictional observations with two rises. A model
+that always predicts a non-rise has accuracy 0.80 and misses both rises.
+Its recall is 0, specificity is 1 and balanced accuracy is 0.50.
+Precision is null because the model predicted no rises.
+
+The [archived direction review](direction.md) uses the same counts for
+its model and controls on its own integer-tick price paths. Compare
+`non_rise` with `half`, which always predicts a rise at 0.50. An
+unavailable annual prior has zero scored observations and null rates.
+The optional recent-error comparison keeps the original labels for
+each slippage case.
 
 ### Simulated money
 

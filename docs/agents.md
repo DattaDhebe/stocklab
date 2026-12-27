@@ -255,6 +255,10 @@ Add `--peer-momentum` to compare [market and peer adjustments](horizons.md#test-
 Add `--recover-sales` for [exits before a price interruption](recovery.md).
 Add `--positive-feedback` to enable [earlier positive call comparisons](feedback_review.md)
 in both the replay and stock picker. This includes sale recovery.
+Add `--forecast-deviation` with `--horizon-replay` to [test an additional
+probability correction](forecast_deviation.md) on historical sales. Ask
+the agent to compare missed rises and Brier scores on the same sales,
+then show what changed in each funded account. It cannot change a pick.
 Add `--quantity-model` to test a [hypothetical order size](order_size.md).
 Use `pick_stocks(horizon="swing", order_size=100)` to compare both dates.
 [Check the result in four languages](order_size.md#check-the-agents-answer)
@@ -303,6 +307,9 @@ settings and any issuer notice file are fixed at startup.
 To add [a price check](quotes.md), supply `--quotes` at server startup.
 Ask the agent to use `data_health` for coverage and `analyze_stock` for the
 comparison time and any discrepancy on a particular listing.
+If you supplied [paper holding levels](quotes.md#audit-protection-on-an-existing-paper-holding),
+check `quote_observation.protection` for pending triggers, effective levels
+and stale daily signals. A price observation cannot prove execution.
 
 When connected to a [profit forecast book](profit.md), an agent can now
 inspect the most recent fully elapsed [sale simulation](picks.md#check-the-last-sale).

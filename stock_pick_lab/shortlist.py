@@ -115,6 +115,24 @@ def _ratio(n, d):
     return n / d if d else None
 
 
+def _direction_counts(rises, others, tp, fp, unknown):
+    """Score both classes on known prices. Unknowns affect only accuracy bounds."""
+    fn, tn = rises - tp, others - fp
+    _require(all(type(value) is int and value >= 0 for value in (tp, fp, fn, tn, unknown)),
+             "Inconsistent direction counts")
+    known, correct = rises + others, tp + tn
+    total = known + unknown
+    recall, specificity = _ratio(tp, rises), _ratio(tn, others)
+    return {
+        "known": known, "correct": correct,
+        "true_positive": tp, "false_positive": fp, "true_negative": tn, "false_negative": fn,
+        "missed_rises": fn, "precision": _ratio(tp, tp + fp), "recall": recall, "specificity": specificity,
+        "balanced_accuracy": (recall + specificity) / 2 if rises and others else None,
+        "accuracy": _ratio(correct, known),
+        "accuracy_bounds": [correct / total, (correct + unknown) / total] if total else None,
+    }
+
+
 # Each finite squared error is an integer multiple of the smallest positive
 # float. Keep the rounded terms exactly, with no retained observations.
 _UNITS_PER_ONE = ulp(0.0).as_integer_ratio()[1]
@@ -146,28 +164,22 @@ class _Directions:
     def report(self, prior):
         rises, others = self.states["rise"], self.states["fall"] + self.states["flat"]
         n, unknown = rises + others, self.states["unknown"]
-        total = n + unknown
-        tp, fp = self.true_positive, self.false_positive
-        fn, tn = rises - tp, others - fp
 
-        def metrics(correct, loss):
+        def metrics(tp, fp, loss):
             # Match fmean's order of rounding the sum first, then dividing.
-            return {"accuracy": _ratio(correct, n),
-                    "brier": (loss / _UNITS_PER_ONE) / n if n else None,
-                    "accuracy_bounds": [correct / total, (correct + unknown) / total] if total else None}
+            return {**_direction_counts(rises, others, tp, fp, unknown),
+                    "brier": (loss / _UNITS_PER_ONE) / n if n else None}
 
         def constant(p):
             loss = rises * _loss_units(p, True) + others * _loss_units(p, False)
-            return {"probability": p, **metrics(rises if p >= .5 else others, loss)}
+            return {"probability": p, **metrics(rises if p >= .5 else 0, others if p >= .5 else 0, loss)}
 
         return {
             "scored": self.states.total(), "positive_predictions": self.positive,
-            "negative_predictions": self.states.total() - self.positive, "known": n,
+            "negative_predictions": self.states.total() - self.positive,
             "unfilled": self.states["unfilled"], "unknown": unknown, "coverage": _ratio(n, n + unknown),
             "rises": self.states["rise"], "flat": self.states["flat"], "falls": self.states["fall"],
-            "true_positive": tp, "false_positive": fp, "true_negative": tn, "false_negative": fn,
-            "correct": tp + tn, "precision": _ratio(tp, tp + fp), "recall": _ratio(tp, tp + fn),
-            **metrics(tp + tn, self.loss_units), "non_rise": constant(0),
+            **metrics(self.true_positive, self.false_positive, self.loss_units), "non_rise": constant(0),
             "prior": constant(prior) if prior is not None else None,
         }
 

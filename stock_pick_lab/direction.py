@@ -9,6 +9,7 @@ from statistics import fmean
 
 from .data import _identity
 from .ranking import _id, _integer
+from .shortlist import _direction_counts
 from .validation import _date, _digest, _number, _read
 
 _HEADER = {"format", "exchange", "model", "kind", "as_of", "sessions", "test_year", "rows"}
@@ -137,12 +138,14 @@ def _priors(cohorts, years):
 
 
 def _metrics(pairs, unknown):
-    n = len(pairs)
-    correct = sum((p >= 0.5) == y for p, y in pairs)
-    total = n + unknown
-    return {"accuracy": correct / n if n else None,
-            "brier": fmean((p - y)**2 for p, y in pairs) if n else None,
-            "accuracy_bounds": [correct / total, (correct + unknown) / total] if total else None}
+    rises = tp = fp = 0
+    for p, rose in pairs:
+        rises += rose
+        if p >= .5:
+            tp += rose
+            fp += not rose
+    return {**_direction_counts(rises, len(pairs) - rises, tp, fp, unknown),
+            "brier": fmean((p - y)**2 for p, y in pairs) if pairs else None}
 
 
 def _evaluate(cohorts, priors, bps):
@@ -195,6 +198,7 @@ def _evaluate(cohorts, priors, bps):
         "unfilled": states["unfilled"], "rises": states["rise"], "flat": states["flat"],
         "rise_rate": states["rise"] / len(scores) if scores else None,
         "model": _metrics(scores, unknown),
+        "non_rise": {"probability": 0, **_metrics([(0, y) for _, y in scores], unknown)},
         "half": _metrics([(0.5, y) for _, y in scores], unknown),
         "prior": _metrics([], 0) if missing_prior else _metrics(baseline, unknown),
         "reserved_slots": slots, "top_known": {k: top[k] for k in _RANKS},
@@ -275,7 +279,7 @@ def _rescore(group, priors, shifts, bps):
         raise ValueError("Direction review changed its original denominator")
     missing = original["unknown"]
     return {
-        **{k: original[k] for k in ("model", "prior", "half", "known", "unknown", "unfilled", "pending")},
+        **{k: original[k] for k in ("model", "prior", "half", "non_rise", "known", "unknown", "unfilled", "pending")},
         "forecast_dates": available_dates, "adjusted_dates": adjusted_dates,
         "adjusted_known": adjusted, "prior_adjusted_known": adjusted_prior,
         "adjusted_model": _metrics(scores, missing),

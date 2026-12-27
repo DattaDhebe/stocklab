@@ -19,7 +19,18 @@ def _batch(rows, prior):
 
     def grade(scores):
         correct = sum((p >= .5) == target for p, target in scores)
+        cells = Counter((p >= .5, target) for p, target in scores)
+        tp, tn = cells[True, 1], cells[False, 0]
+        fp, fn = cells[True, 0], cells[False, 1]
+        recall = tp / (tp + fn) if tp + fn else None
+        specificity = tn / (tn + fp) if tn + fp else None
         return {
+            "known": n, "correct": correct,
+            "true_positive": tp, "false_positive": fp, "true_negative": tn, "false_negative": fn,
+            "missed_rises": sum(p < .5 and target for p, target in scores),
+            "precision": tp / (tp + fp) if tp + fp else None,
+            "recall": recall, "specificity": specificity,
+            "balanced_accuracy": fmean([recall, specificity]) if None not in (recall, specificity) else None,
             "accuracy": correct / n if n else None,
             "accuracy_bounds": ([correct / attempts, (correct + states["unknown"]) / attempts]
                                 if attempts else None),
@@ -29,18 +40,12 @@ def _batch(rows, prior):
     def reference(rate):
         return {"probability": rate, **grade([(rate, y) for _, y in known])}
 
-    cells = Counter((p >= .5, target) for p, target in known)
-    tp, tn = cells[True, 1], cells[False, 0]
-    fp, fn = cells[True, 0], cells[False, 1]
     return {
         "scored": len(rows), "positive_predictions": sum(p >= .5 for p, _ in rows),
         "negative_predictions": sum(p < .5 for p, _ in rows),
-        "known": n, "unfilled": states["unfilled"], "unknown": states["unknown"],
+        "unfilled": states["unfilled"], "unknown": states["unknown"],
         "coverage": n / attempts if attempts else None,
         "rises": states["rise"], "flat": states["flat"], "falls": states["fall"],
-        "true_positive": tp, "false_positive": fp, "true_negative": tn, "false_negative": fn,
-        "correct": tp + tn, "precision": tp / (tp + fp) if tp + fp else None,
-        "recall": tp / (tp + fn) if tp + fn else None,
         **grade(known), "non_rise": reference(0),
         "prior": reference(prior) if prior is not None else None,
     }

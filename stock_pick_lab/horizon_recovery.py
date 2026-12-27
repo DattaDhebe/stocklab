@@ -2,6 +2,7 @@
 
 from collections import Counter, deque
 
+from .forecast_deviation import ForecastDeviation
 from .horizon_interruptions import interrupt
 from .horizon_metrics import summarize
 from .horizon_recovery_metrics import RecoveryMetrics
@@ -14,9 +15,11 @@ from .validation import _digest
 class Recovery:
     """The full-window comparison and the price history supplied to it stay untouched."""
 
-    def __init__(self, limit, *, rsi_momentum=False, positive_feedback=False, first_signal_year=None):
+    def __init__(self, limit, *, rsi_momentum=False, positive_feedback=False, first_signal_year=None,
+                 forecast_deviation=False):
         self.rsi = Momentum(limit) if rsi_momentum else None
         self.feedback = Feedback(limit, first_signal_year) if positive_feedback else None
+        self.deviation = ForecastDeviation(limit, first_signal_year) if forecast_deviation else None
         self.walk = WalkForward(fit=self.rsi.fit if self.rsi else None)
         self.metrics = RecoveryMetrics()
         self.preview = []
@@ -32,6 +35,8 @@ class Recovery:
             self.rsi.begin(day)
         if self.feedback:
             self.feedback.begin(day)
+        if self.deviation:
+            self.deviation.begin(day)
         self.preview.clear()
 
     def project(self, rank, row, direction, prior, forecast, earlier, *, indicator=None):
@@ -41,6 +46,8 @@ class Recovery:
             self.rsi.project(rank, row, forecast, refit, indicator)
         if self.feedback:
             self.feedback.project(rank, row, forecast, refit)
+        if self.deviation:
+            self.deviation.project(rank, row, forecast, refit)
         old = earlier.models["score"]["judgment"] if earlier.models else "abstained"
         new = refit.models["score"]["judgment"] if refit.models else "abstained"
         if forecast["judgment"] != "kept":
@@ -80,6 +87,8 @@ class Recovery:
         self.metrics.add(earlier.day, forecast, earlier, refit, original, prefix)
         if self.feedback:
             self.feedback.observe(entry["rank"], period[-1], outcomes, prefix is not None)
+        if self.deviation:
+            self.deviation.observe(entry["rank"], period[-1], outcomes, prefix is not None)
         return outcomes
 
     def report(self):
