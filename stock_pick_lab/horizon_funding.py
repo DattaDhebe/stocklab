@@ -7,6 +7,7 @@ from itertools import pairwise, product
 from pathlib import Path
 
 from . import spacing_metrics
+from .action_audit import bonus_halt, price_halt, summarize_actions
 from .arithmetic import research_arithmetic
 from .deviation_metrics import check_vote, funded_sales
 from .economics import _bar_at, _cash_arithmetic, _decimal, _mature_sessions
@@ -195,6 +196,7 @@ class _Pair:
         self.order_review = order_review
         self.filters = {k: MarketDecisions(k) for k in TIMINGS if k in methods}
         self.slots = {key: {} for key in LISTS} if "affordable" in methods else {}
+        self.halts = {}
         self.books = {
             name: Account(capital, terms, allocation, stop == "adverse", notices,
                           "original" if name in self.filters or name in self.slots else name, detail,
@@ -228,10 +230,12 @@ class _Pair:
                 if i == self.first + 1:
                     self.index_open = bar.open
                 self.index_close = bar.close
-        for book in self.books.values():
+        for name, book in self.books.items():
             if book.terms.bps is None:
                 book.stop(day, "costs_unknown")
             book.close(view)
+            if name in self.slots and book.halt and (record := bonus_halt(book, view, self.slots[name])):
+                self.halts[name] = record
         # A halt in a third account must not shorten either pair's known history.
         self.common = self._common_close(day, _BASELINE, self.common)
         for pair, previous in self.common_by_pair.items():
@@ -316,6 +320,10 @@ class _Pair:
         extra = {}
         if self.slots:
             from .slot_metrics import slot_sales
+            if self.halts:
+                control = self.books["original"].cash if accounts["original"]["complete"] else None
+                extra["action_audit"] = {k: price_halt(v, self.books[k].terms, control)
+                                         for k, v in self.halts.items()}
             extra["slot_sales"] = {k: slot_sales(self.books[k], v, settled=accounts[k]["complete"])
                                    for k, v in self.slots.items()}
             purchases = {k: {key for key, event in self.books[k].trail.items() if event[0] in ("entry", "completed")}
@@ -564,6 +572,9 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
     if slots is not None:
         screen = slots.report()
         identity = _digest([identity, screen["policy"], screen["digest"]])
+        actions = summarize_actions(scenarios)
+        if actions["halts"]:
+            identity = _digest([identity, actions["policy"], actions["digest"]])
     if account_dependence:
         dependence = audit.review([p for p in runs if p.settings["allocation"] == "rank"])
         identity = _digest([identity, dependence["policy"], dependence["digest"]])
@@ -596,6 +607,11 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
         from .slot_review import slot_review
         report["slot_screen"] = screen
         report["slot_review"] = slot_review(pairs, scenarios, split, options.notices is not None)
+        report["slot_review"]["action_audit"] = actions
+        if actions["halts"]:
+            report["slot_review"]["limitations"].append(
+                "A bonus scenario assumes immediate delivery and sale at the slipped high, then idle cash. "
+                "It verifies neither delivery nor execution. Repeated scenarios can reflect one event.")
         report["limitations"][0] = (
             "Historical simulations. Qualified and affordable can use reconstructed lower ranks. "
             "Only the original top three carry archived horizon forecasts.")

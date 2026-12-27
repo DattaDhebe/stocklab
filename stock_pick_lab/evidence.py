@@ -232,6 +232,18 @@ def _calendar(sessions, zone):
     return calendar
 
 
+def share_factor(action):
+    """Return the exact signal-history unit ratio, without asserting delivery or sale eligibility."""
+    _require(isinstance(action, dict) and action.get("kind") in ("split", "bonus"),
+             "Expected a split or bonus action")
+    n, d = action.get("numerator"), action.get("denominator")
+    _require(all(type(x) is int and 1 <= x <= 10**9 for x in (n, d)), "Invalid share ratio")
+    if action["kind"] == "bonus":
+        return Fraction(d + n, d)
+    _require(n != d, "Ambiguous split")
+    return Fraction(n, d)
+
+
 def _action(row, calendar, zone):
     day = _day(row["ex_date"])
     known = _clock(row["known_at"])
@@ -239,11 +251,13 @@ def _action(row, calendar, zone):
              "Action ex-date missing from the session calendar")
     result = {"kind": row["kind"], "ex_date": day, "known_at": known,
               "known_before_open": day in calendar and known < calendar[day].opening}
-    if row["kind"] == "split":
-        n, d = _lot(row["numerator"]), _lot(row["denominator"])
-        _require(n != d and not {"amount", "pay_date", "settled_at", "settlement_reviewed_at"}.intersection(row),
-                 "Ambiguous split")
-        result.update(numerator=n, denominator=d, factor=n / d)
+    if row["kind"] in ("split", "bonus"):
+        _require(not {"amount", "pay_date", "settled_at", "settlement_reviewed_at"}.intersection(row),
+                 "Unexpected cash terms for a share action")
+        factor = share_factor(row)
+        result.update(numerator=row["numerator"], denominator=row["denominator"])
+        if row["kind"] == "split":
+            result["factor"] = float(factor)
     else:
         _require(row["kind"] == "dividend" and not {"numerator", "denominator"}.intersection(row),
                  "Unsupported corporate action")
@@ -682,7 +696,8 @@ class Evidence:
                     action.pop("settlement_reviewed_at", None)
                     action["settled_at"] = None
                     action["pay_date"] = None
-            if issuer != self.issuers.get(key) or not self.first[key] <= day <= self._end[key]:
+            if (issuer != self.issuers.get(key) or not self.first[key] <= day <= self._end[key]
+                    or action["kind"] == "bonus" and "ambiguous_listing" in self.blocked.get(key, ())):
                 self.blocked[key].append("action_identity_unknown")
                 self._unresolved_actions.add((key, day))
                 # A rejected action inside an exit window can prevent valuation.
@@ -709,8 +724,8 @@ class Evidence:
                 day = action["ex_date"]
                 if day not in prior:
                     continue
-                if action["kind"] == "split":
-                    shares = Fraction(action["numerator"], action["denominator"])
+                if action["kind"] in ("split", "bonus"):
+                    shares = share_factor(action)
                     changes[key, day] = (1 / shares, shares)
                 else:
                     bar = history.get(key, {}).get(prior[day])
@@ -920,16 +935,23 @@ class EvidenceMarket(Market):
                                                         for b in window[-20:]))
         # Price indices exclude cash income. Compare like with like on the exact same sessions.
         first = history[window[-64].date]
-        growth = last.close / first.close
+        adjusted_growth = None
         for action in self.evidence.actions.get(ticker, ()):
-            if action["kind"] == "split" and first.date < action["ex_date"] <= last.date:
-                growth *= action["factor"]
+            if action["kind"] in ("split", "bonus") and first.date < action["ex_date"] <= last.date:
+                if adjusted_growth is None:
+                    adjusted_growth = Fraction(str(last.close)) / Fraction(str(first.close))
+                adjusted_growth *= share_factor(action)
         for name, index in (("relative_strength_63_pct", self.benchmark),
                             ("sector_relative_strength_63_pct", self.evidence.sector_indices[ticker])):
             series = self._raw.get(index, {})
             features[name] = None
             if all(bar.date in series for bar in window[-64:]):
-                features[name] = 100 * (growth * series[first.date].close / series[last.date].close - 1)
+                base, end = series[first.date].close, series[last.date].close
+                if adjusted_growth is not None:
+                    # Compare the two growth ratios before rounding fractional units.
+                    features[name] = float(100 * (adjusted_growth * Fraction(str(base)) / Fraction(str(end)) - 1))
+                else:
+                    features[name] = 100 * (last.close / first.close * base / end - 1)
         return features
 
     def candidates(self, index):

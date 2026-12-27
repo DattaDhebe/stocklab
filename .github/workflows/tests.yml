@@ -135,6 +135,10 @@ jobs:
           slot_id=$(python -c 'import json; print(json.load(open("slots.json"))["study_id"])')
           stocklab replay-horizons --evidence slots/demo.evidence.json --selector full --as-of 2025-12-31 --book slots/demo.forecast-book --study-id "$slot_id" --funded-horizons --slot-study --order-dashboard slots.html > slot-report.json
           python -c 'import json, pathlib; r = json.load(open("slot-report.json")); f = r["funded"]; assert r["slot_review"]["swing"]["unknown"] == 10 and f["slot_screen"]["swing"]["feasible"] == 24 and [c["slot_sales"]["affordable"]["below_top_three"]["completed"] for c in f["scenarios"]] == [0, 1, 0, 0] and "Before the first three" in pathlib.Path("slots.html").read_text(encoding="utf-8")'
+          stocklab demo --format bonus-replay --market us --output bonus > bonus.json
+          bonus_id=$(python -c 'import json; print(json.load(open("bonus.json"))["study_id"])')
+          stocklab replay-horizons --evidence bonus/demo.evidence.json --selector full --as-of 2025-12-31 --book bonus/demo.forecast-book --study-id "$bonus_id" --funded-horizons --slot-study --order-dashboard bonus.html > bonus-report.json
+          python -c 'import json, pathlib; r = json.load(open("bonus-report.json")); a = r["slot_review"]["action_audit"]; assert (a["distinct_events"], a["compared"], a["below_control"]) == (1, 2, 1) and not a["credited"] and all(not c["affordable"]["complete"] and c["affordable"]["sales"]["completed"] == 0 for c in r["funded"]["scenarios"] if c["horizon"] == "swing") and "Delivery unverified" in pathlib.Path("bonus.html").read_text(encoding="utf-8")'
           stocklab demo --format market-replay --market us --output market > market.json
           market_id=$(python -c 'import json; print(json.load(open("market.json"))["study_id"])')
           stocklab pick-stocks --evidence market/demo.evidence.json --selector full --as-of 2025-08-26 --breadth-context > breadth-picks.json

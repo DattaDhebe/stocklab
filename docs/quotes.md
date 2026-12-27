@@ -236,3 +236,10 @@ input identifier, which includes the dated calendar.
 Report the comparison timestamp, age limits and any missing event time.
 These observations are historical. Source labels alone cannot establish
 that the feeds are independent.
+
+If later prices agree after a conflict, retain the original observations
+and their receipt times. Run the check again with the new evidence and
+compare input IDs and the first changed session. A later agreement can
+restore a current comparison. It cannot establish what caused the earlier
+discrepancy, reopen a halted account or prove delivery of bonus shares.
+See [the bonus replay](slot_study.md#when-the-share-count-changes).

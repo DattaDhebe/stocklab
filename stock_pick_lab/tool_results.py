@@ -83,7 +83,22 @@ class SlotChecks(_Fields):
     status: Literal["failed", "insufficient_evidence", "met_in_sample"]
 
 
+class ActionAudit(_Fields):
+    policy: Literal["bonus-high-v1"]
+    digest: str
+    halts: int
+    distinct_events: int
+    conditional: int
+    compared: int
+    below_control: int
+    at_least_control: int
+    execution_verified: Literal[False]
+    credited: Literal[False]
+    training_allowed: Literal[False]
+
+
 class SlotReview(_Fields):
+    action_audit: ActionAudit
     primary: Literal["swing"]
     review: Literal["first_close", "none"]
     split_on: str | None

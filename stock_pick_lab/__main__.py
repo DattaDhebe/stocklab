@@ -82,7 +82,7 @@ def parser():
     demo.add_argument("--format", choices=("csv", "evidence", "forecasts", "funded", "joint", "intraday",
                                           "stops", "stop-controls", "horizons", "horizon-replay", "interrupted",
                                           "quotes", "risk", "risk-sizing", "sales", "forecast-sales", "sale-chain",
-                                          "minute-panel", "renames", "market-replay", "slot-replay"),
+                                          "minute-panel", "renames", "market-replay", "slot-replay", "bonus-replay"),
                       default="csv")
     minutes = commands.add_parser("audit-intraday", help="Verify a recorded setup against local minute bars")
     minutes.add_argument("--input", type=Path, required=True)
@@ -404,7 +404,7 @@ def parser():
 def run(args):
     if args.command == "demo":
         forecast_demo = args.format in ("forecasts", "funded", "joint", "stop-controls", "horizons",
-                                        "horizon-replay", "interrupted", "market-replay", "slot-replay")
+                                        "horizon-replay", "interrupted", "market-replay", "slot-replay", "bonus-replay")
         if args.compress and not forecast_demo:
             raise ValueError("Use --compress with a forecast book demo")
         if args.format == "renames":
@@ -435,6 +435,7 @@ def run(args):
                                        horizons=args.format == "horizons", replay=args.format == "horizon-replay",
                                        market_filter=args.format == "market-replay",
                                        slot_study=args.format == "slot-replay",
+                                       bonus_replay=args.format == "bonus-replay",
                                        interrupted=args.format == "interrupted", compress=args.compress)
         if args.format == "minute-panel":
             from .minute_panel import demo_panel

@@ -163,6 +163,11 @@ Try asking the agent the following question.
 > how many closed after costs? Show both cost assumptions and explain how
 > much cash remained exposed. Which results still lack an exit price?
 
+For the [bonus issue example](slot_study.md#when-the-share-count-changes), ask
+the agent to count distinct events in `slot_review.action_audit`, show both
+price changes and explain what the account actually booked. Require a
+separate explanation of any hypothetical proceeds and missing delivery evidence.
+
 For a view based on stocks alone, add `--breadth-context`. Report the previous
 session, how many listings had complete histories and the difference between
 the two percentages. Test that input with the [breadth comparison](breadth_gap.md).

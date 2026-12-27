@@ -105,6 +105,11 @@ def _income(market, ticker, first, last, shares, scale):
         events = market.actions_between(ticker, first, last)
     except ValueError:
         return None, None, "actions_unknown"
+    # The interval excludes the purchase session. A bonus on that date
+    # still leaves the opening share basis unverified.
+    if any(a["ex_date"] == first and a["kind"] not in ("split", "dividend")
+           for a in market.evidence.actions.get(ticker, ())):
+        return None, None, "unsupported_action"
     paid = _ZERO
     pending = False
     for event in events:
@@ -112,11 +117,13 @@ def _income(market, ticker, first, last, shares, scale):
             shares, odd = divmod(shares * event["numerator"], event["denominator"])
             if odd or not 0 < shares <= 2**31-1:
                 return None, None, "unsupported_split"
-        else:
+        elif event["kind"] == "dividend":
             if not event["settled"] or not event.get("pay_date") or event["pay_date"] > market.as_of:
                 pending = True
             else:
                 paid += shares * Decimal(str(event["amount"])) * scale
+        else:
+            return None, None, "unsupported_action"
     return shares, None if pending else paid, None
 
 

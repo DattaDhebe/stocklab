@@ -77,6 +77,8 @@ def coverage(view: EvidenceMarket, row: dict, signal: date, period: tuple[date, 
                 prior = _bar_at(bars, ticker, previous)
                 if prior is None or action["amount"] >= prior.close:
                     return _gap(day, "actions_unknown")
+            elif action["kind"] != "split":
+                return _gap(day, "unsupported_action")
         if _bar_at(bars, ticker, day) is None:
             return _gap(day, "missing_session")
         previous = day

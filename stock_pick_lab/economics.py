@@ -785,8 +785,13 @@ def _simulate_fill(market, plan, signal, period, terms, *, vintage=None, notice_
                 receipts.append(identity._inventory[day])
             if actions:
                 action = actions[0]
-                if (len(actions) != 1 or (not i and not independent) or action["ex_date"] != day
-                        or not action.get("known_before_open")):
+                if len(actions) != 1 or action["ex_date"] != day or not action.get("known_before_open"):
+                    result.reason = "action_timing"
+                    return result
+                if action["kind"] not in ("split", "dividend"):
+                    result.reason = "unsupported_action"
+                    return result
+                if not i and not independent:
                     result.reason = "action_timing"
                     return result
                 if action["kind"] == "split":
@@ -801,7 +806,7 @@ def _simulate_fill(market, plan, signal, period, terms, *, vintage=None, notice_
                     if not i:
                         price = price * d / n
                         prior_capacity = int(plan["volume"] * n // (100 * d))
-                elif action["kind"] == "dividend":
+                else:
                     payment = action.get("pay_date")
                     amount = _decimal(action["amount"])
                     # A reserved position must settle by its own fifth decision
@@ -819,9 +824,6 @@ def _simulate_fill(market, plan, signal, period, terms, *, vintage=None, notice_
                     price -= amount
                     paid += qty * amount * terms.scale
                     stop -= amount
-                else:
-                    result.reason = "unsupported_action"
-                    return result
         previous = day
         if i == 0:
             if abs(opening - price) > price * _GAP:

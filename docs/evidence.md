@@ -224,7 +224,8 @@ after the requested date.
   market-wide `benchmark` or a listing's `sector_index` as `INDEX:SYMBOL`
   and supply its bars with a stable identifier in `issuer`. Use price indices
   with the same session schedule. Relative strength uses 64 aligned closes,
-  comparing split-only stock growth with index growth over 63 sessions.
+  comparing stock growth adjusted for splits and bonus issues with index
+  growth over 63 sessions. Both price comparisons exclude cash income.
   Missing sector history leaves that comparison empty.
 * **Second market index.** For a two-index market check, set the optional
   top-level `market_index` to a distinct uppercase code such as
@@ -311,6 +312,7 @@ publication, receipt and any required review for `known_at`.
 | Array | Additional fields | Effect |
 | --- | --- | --- |
 | `actions` for a split | `kind` of `split`, `ex_date`, `known_at`, positive integer `numerator` and `denominator` | A 2 for 1 split divides earlier signal prices by two and doubles historical shares. |
+| `actions` for a bonus issue | `kind` of `bonus`, `ex_date`, `known_at`, positive integer `numerator` and `denominator` | The numerator counts additional shares for each denominator of existing shares. A 1 for 1 issue doubles the share basis of the signal history. |
 | `actions` for cash | `kind` of `dividend`, `ex_date`, `known_at`, positive `amount` per share in quote units | Earlier signal prices scale by (previous close − amount) / previous close. To recognize payment supply `pay_date` and an actual `settled_at` receipt on or after that local date. Include `settlement_reviewed_at` if a separate review is required. Cash stays unresolved through the instant before that review. |
 | `filings` | `period_end`, `period` of `annual`, `half_year` or `quarter`, `scope`, `currency`, `basis`, `published_at`, `received_at`, `reviewed_at` | The latest reviewed period supplies financial ratios. Conflicting or stale results remain unknown. |
 | `sentiment` | Event `id`, `published_at`, `received_at`, numeric `score` from −1 to 1 | Mean and count of distinct supplied scores published in the trailing 168 hours. Missing evidence yields null. |
@@ -327,6 +329,41 @@ and accounting basis. Profit change uses the absolute prior profit as
 denominator. Maximum period ages are 550, 380 and 200 days respectively
 for annual, half-year and quarterly filings. The same contiguous `revision`
 rule applies by filing period end and by sentiment event ID.
+
+### Record a bonus issue
+
+For one additional share per three existing shares, include this fictional
+record in the top-level `actions` array.
+
+```json
+{
+  "ticker": "XLON:007.A",
+  "issuer": "COMPANY7",
+  "kind": "bonus",
+  "ex_date": "2025-12-24",
+  "known_at": "2025-12-23T12:00:00Z",
+  "numerator": 1,
+  "denominator": 3
+}
+```
+
+Preserve both supplied integers, each from 1 to 1,000,000,000. The factor
+for a bonus is `(denominator + numerator) / denominator`. For a split it
+is `numerator / denominator`. On the ex-date the example converts a prior
+signal price of 120 to 90 and a volume of 300 to 400. The ex-date bar
+already uses the new units. Earlier decisions keep their original history.
+An announcement response omits relative volume when its comparison spans
+a share-unit change.
+
+Use the actual evidence receipt and review times. A notice arriving at
+the open does not count as known before the open. A notice arriving after
+the session's inventory review makes that review stale. A mismatched issuer
+or conflicting listing leaves the action unresolved. A later import cannot
+replace the original terms for the same ticker and ex-date.
+
+The adjustment supplies no evidence of share delivery or sale eligibility.
+Do not attach cash, settlement or credit fields to a bonus. A holding
+that crosses the ex-date still requires independent delivery evidence.
 
 ### Reports with two sources
 

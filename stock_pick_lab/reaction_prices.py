@@ -75,13 +75,13 @@ def _baseline(market, ticker, issuer, published, cache):
 
 
 def _relative_volume(view, ticker, first, volumes):
-    # Even a split during the reporting lag can change share-count units
+    # Even a share action during the reporting lag can change volume units
     # without interrupting the response-day price return.
     try:
         actions = view.actions_between(ticker, volumes[0][0], first.date)
     except ValueError:
         return None
-    if any(action["kind"] == "split" for action in actions):
+    if any(action["kind"] in ("split", "bonus") for action in actions):
         return None
     usual = median(Fraction(volume) for _, volume in volumes)
     return float(first.volume / usual) if usual else None

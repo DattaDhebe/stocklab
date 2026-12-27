@@ -42,6 +42,7 @@ class OpeningLedger:
                 expected /= ratio
                 qty *= ratio
             else:
+                _require(action["kind"] == "dividend", "Unsupported opening action")
                 expected -= Fraction(str(action["amount"]))
         raw = Fraction(str(bar.open))
         slipped = raw * (1 + Fraction(state.terms.slip))

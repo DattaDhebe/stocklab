@@ -124,3 +124,53 @@ For an agent, pass the same inputs and flags to `stocklab serve` with
 `replay_horizons()` tool reports the configured comparison. Repeated
 settings share observations. No scenario can verify forward accuracy,
 activate a model or authorize trading.
+
+## When the share count changes
+
+In this fictional example, the first three stocks cost too much for a
+single position. The affordable list buys the fourth. A previously
+announced bonus of one additional share per existing share takes
+effect at the next open.
+
+```python
+import json
+import subprocess
+
+def lab(*args):
+    return json.loads(subprocess.check_output(["stocklab", *args]))
+
+demo = lab("demo", "--market", "us", "--format", "bonus-replay", "--output", "bonus")
+args = ["--evidence", demo["evidence"], "--selector", demo["selector"],
+        "--book", demo["book"], "--study-id", demo["study_id"], "--as-of", demo["as_of"],
+        "--funded-horizons", "--slot-study"]
+report = lab("replay-horizons", *args, "--order-dashboard", "bonus.stocklab.html")
+print(report["slot_review"]["action_audit"])
+for case in report["funded"]["scenarios"]:
+    if case["horizon"] == "swing":
+        row = case["action_audit"]["affordable"]
+        print(case["costs"], row["raw_change_pct"], row["adjusted_change_pct"], row["shortfall"])
+```
+
+Open **bonus.stocklab.html** and select **Swing**. Look for *Bonus issue*.
+The quoted close falls from 100 to 50.10. Counting two shares for each
+previous share gives 100.20, a **0.20% increase** before costs. Delivery
+and sale eligibility remain unverified.
+
+| Fictional US swing account | Ordinary costs | Doubled costs |
+| --- | ---: | ---: |
+| Raw close change | −49.90% | −49.90% |
+| Change assuming delivery | +0.20% | +0.20% |
+| Hypothetical cash vs original at the high | +17.82 USD | −4.01 USD |
+| Completed sales | 0 | 0 |
+
+The comparison assumes the entire holding could be sold at the session
+high less slippage and sale charges, with cash held idle thereafter.
+The original account finishes in cash. A positive `shortfall` means
+the hypothetical balance would fall below that control. Both scenarios
+reuse one event. Neither contributes to win rate or model training.
+
+StockLab uses the purchased lot and previous booked balance. It withholds
+the comparison for uncertain timing, conflicting prices, fractional units,
+other open holdings or orders, or an unfinished control. A missing bonus
+record cannot be inferred from the price move. See the
+[evidence format](evidence.md) for the required terms.

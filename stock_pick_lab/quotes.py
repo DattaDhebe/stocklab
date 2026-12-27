@@ -191,6 +191,8 @@ class _Protection:
             if event["kind"] == "split":
                 shares = Fraction(event["numerator"], event["denominator"])
                 return (stop / shares, target / shares), None
+            if event["kind"] != "dividend":
+                return None, "action_unavailable"
             settled = event.get("settlement_reviewed_at", event.get("settled_at"))
             amount = Fraction(str(event["amount"]))
             if not settled or settled > self.compared or amount >= stop:

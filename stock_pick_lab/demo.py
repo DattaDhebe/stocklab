@@ -56,6 +56,8 @@ _SLOT_SERIES = (
 )
 _END = date(2025, 12, 31)
 _DAYS = [d for d in (_END - timedelta(days=i) for i in reversed(range(630))) if d.weekday() < 5]
+_BONUS_SIGNAL = _DAYS.index(date(2025, 8, 20))
+_BONUS_NAMES = ("SPL_CREST", "SPL_MESA", "SPL_SUMMIT", "SPL_BONUS")
 
 
 def _generate(market: str, series=_SERIES) -> Iterator[Bar]:
@@ -79,7 +81,24 @@ def _generate(market: str, series=_SERIES) -> Iterator[Bar]:
             previous[symbol] = close
 
 
-_MARKERS = {s for s, *_ in _SERIES + _SLOT_SERIES if s and s.startswith("SPL_")}
+def _bonus_bars(market):
+    """Three unaffordable lots and a fourth listing quoted in new units on the ex-date."""
+    venue = _PROFILES[market][0]
+    scale, lot = _TERMS[market][4:6]
+    for i, benchmark in enumerate(_generate(market, _SERIES[:1])):
+        yield benchmark
+        # Small alternating moves give each listing a measurable trend.
+        offset = i - _BONUS_SIGNAL
+        for name, price in zip(_BONUS_NAMES, (50000, 60000, 70000, 30 if lot == 100 else 100), strict=True):
+            factor = 2 if name == "SPL_BONUS" and offset >= 2 else 1
+            unit = price / (scale * factor)
+            opening = unit * (1 + .002 * ((offset - 1) // 2))
+            closing = unit * (1 + .002 * (offset // 2))
+            prices = [round(x, 5) for x in (opening, closing * 1.002, opening * .998, closing)]
+            yield Bar(benchmark.date, venue, name, *prices, 1_000_000)
+
+
+_MARKERS = {s for s, *_ in _SERIES + _SLOT_SERIES if s and s.startswith("SPL_")} | set(_BONUS_NAMES)
 # ALPHA and NIFTY50 alone are ambiguous. Compare actual early rows for these slices.
 _SIGNATURES = {bar for name in DEMO_MARKETS for bar in islice(_generate(name), len(_SERIES) * 5)}
 
@@ -118,7 +137,8 @@ def _summary(output, market):
     }
 
 
-def write_evidence_demo(output: Path, market: str, *, interrupted=False, market_filter=False, slot_study=False) -> dict:
+def write_evidence_demo(output: Path, market: str, *, interrupted=False, market_filter=False, slot_study=False,
+                        bonus_replay=False) -> dict:
     """Wrap the same raw demo panel in a fictional receipt and disclosure history."""
     if market not in DEMO_MARKETS:
         raise ValueError(f"unknown demo market, choose from {', '.join(DEMO_MARKETS)}")
@@ -141,7 +161,8 @@ def write_evidence_demo(output: Path, market: str, *, interrupted=False, market_
             "actions_reviewed_at": (end + timedelta(minutes=2)).isoformat(),
             "decision": (end + timedelta(minutes=5)).isoformat(),
         })
-    for bar in _generate(market, _SERIES + _SLOT_SERIES if slot_study else _SERIES):
+    panel = _bonus_bars(market) if bonus_replay else _generate(market, _SERIES + _SLOT_SERIES if slot_study else _SERIES)
+    for bar in panel:
         if interrupted and bar.symbol == "ALPHA" and bar.date == _DAYS[-11]:
             continue
         identity = {"ticker": bar.key, "issuer": f"demo-{market}-{bar.symbol}"}
@@ -184,6 +205,15 @@ def write_evidence_demo(output: Path, market: str, *, interrupted=False, market_
         "sessions": sessions, "listings": listings, "bars": bars, "actions": [],
         "filings": filings, "sentiment": sentiment,
     }
+    bonus = {}
+    if bonus_replay:
+        entry, ex = sessions[_BONUS_SIGNAL + 1:_BONUS_SIGNAL + 3]
+        listing = next(item for item in listings if item["ticker"] == venue + ":SPL_BONUS")
+        evidence["actions"].append({
+            "ticker": listing["ticker"], "issuer": listing["issuer"], "kind": "bonus",
+            "numerator": 1, "denominator": 1, "ex_date": ex["date"], "known_at": entry["decision"],
+        })
+        bonus = {"bonus_ticker": listing["ticker"], "entry_date": entry["date"], "ex_date": ex["date"]}
     if market_filter:
         # A temporary decline and one late publication on separate dates
         # exercise both vetoes without changing the original price panel.
@@ -198,6 +228,6 @@ def write_evidence_demo(output: Path, market: str, *, interrupted=False, market_
         json.dump(evidence, file, indent=2, allow_nan=False)
         file.write("\n")
     return {**_summary(output, market), "format": "evidence", "currency": currency,
-            "listings": len(listings), "rows": len(bars),
+            "listings": len(listings), "rows": len(bars), **bonus,
             **({"gap_date": _DAYS[-11].isoformat()} if interrupted else {}),
             "unit_scale": scale, "lot_size": lot, "cost_bps": costs}

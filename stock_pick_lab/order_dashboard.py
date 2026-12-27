@@ -304,6 +304,125 @@ Profit error compares the forecast and its training prior on the same closed sal
 An idle or incomplete account has no settled comparison.</p><div class="cards">{"".join(cards)}</div>"""
 
 
+_ACTION_STYLE = """
+.bonus{margin:16px 0}
+.bonus-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,288px),1fr));gap:12px;margin:16px 0}
+.bonus-card{min-width:0;padding:16px;background:#f4f7fc;border-radius:13px}
+.bonus-card h4{font-size:17px;margin:0 0 12px}
+.bonus-card .line{font-size:14px}
+.bonus-card .line b{color:#183e94}
+.bonus-track{position:relative;margin:7px 0 14px;height:12px;border-radius:4px;background:#dfe7f2}
+.bonus-track:after{content:"";position:absolute;left:50%;top:-4px;width:2px;height:20px;
+background:#334965;transform:translateX(-1px)}
+.bonus-track i{position:absolute;height:100%;border-radius:3px;background:#c75234}
+.bonus-track.adjusted i{background:#007c70}
+.bonus-zero{text-align:center;color:#465b75;font-size:12px;margin-top:-9px}
+.bonus-card .facts{border-top:1px solid #c9d6e6;padding-top:5px}
+.bonus-card .facts div:last-child{font-weight:700}
+@media print{.bonus{print-color-adjust:exact;-webkit-print-color-adjust:exact}}
+"""
+
+_ACTION_FIELDS = {
+    "previous_close", "close", "high", "quantity", "conditional_quantity", "numerator", "denominator",
+    "screen_rank", "rank", "raw_change_pct", "raw_change_pct_exact", "adjusted_change_pct",
+    "adjusted_change_pct_exact", "gross_proceeds", "slippage", "charges", "net_proceeds",
+    "conditional_cash", "control_cash", "required_proceeds", "shortfall", "at_least_control", "reason",
+}
+
+
+def _action_values(row):
+    """Reconcile hypothetical price changes and cash before drawing any part of the comparison."""
+    if (not isinstance(row, dict) or row.get("credited") is not False
+            or row.get("execution_verified") is not False):
+        raise ValueError("Expected an uncredited hypothetical bonus review")
+    if row.get("status") == "unavailable":
+        if type(row.get("reason")) is not str or not row["reason"].strip():
+            raise ValueError("Missing reason for unavailable bonus scenario")
+        return None
+    if row.get("status") != "conditional" or not _ACTION_FIELDS <= row.keys() or row["reason"] is not None:
+        raise ValueError("Incomplete conditional bonus scenario")
+    if (not 1 <= _count(row["rank"], 3) <= _count(row["screen_rank"])
+            or not _count(row["quantity"], 10**64)
+            or not all(_count(row[k], 10**9) for k in ("numerator", "denominator"))
+            or not all(type(row[k]) in (int, float) and 1e-8 <= row[k] <= 1e12
+                       for k in ("previous_close", "close", "high")) or row["high"] < row["close"]):
+        raise ValueError("Invalid bonus scenario units or prices")
+    factor = 1 + Fraction(row["numerator"], row["denominator"])
+    if _count(row["conditional_quantity"]) != row["quantity"] * factor:
+        raise ValueError("Inconsistent hypothetical bonus share count")
+    growth = Fraction(str(row["close"])) / Fraction(str(row["previous_close"]))
+    raw, adjusted = 100 * (growth - 1), 100 * (growth * factor - 1)
+    for field, value in (("raw_change_pct", raw), ("adjusted_change_pct", adjusted)):
+        if (type(row[field]) not in (int, float) or row[field] != float(value)
+                or row[field + "_exact"] != str(value)):
+            raise ValueError("Inconsistent bonus price move")
+    gross, slip, charges, net, cash = (Fraction(_net(row[k])) for k in
+                                       ("gross_proceeds", "slippage", "charges", "net_proceeds", "conditional_cash"))
+    if (gross <= 0 or slip not in (gross / 2000, gross / 1000) or min(charges, net) < 0
+            or gross - slip - charges != net or cash < net):
+        raise ValueError("Inconsistent hypothetical bonus proceeds")
+    if row["control_cash"] is None:
+        if any(row[k] is not None for k in ("required_proceeds", "shortfall", "at_least_control")):
+            raise ValueError("Unexpected comparison with an unsettled control")
+    else:
+        control = Fraction(_net(row["control_cash"]))
+        if (control < 0 or control - cash != Fraction(_net(row["shortfall"]))
+                or control - cash + net != Fraction(_net(row["required_proceeds"]))
+                or row["at_least_control"] is not (cash >= control)):
+            raise ValueError("Unreconciled bonus cash comparison")
+    return raw, adjusted
+
+
+def _bonus_amount(text):
+    amount = _net(text).copy_abs()
+    return f"{amount:.3g}" if 0 < amount < Decimal(".005") else f"{amount:,.2f}"
+
+
+def _action_card(name, row, values, scale, currency):
+    heading = f'<div class="bonus-card"><h4>{_name(name)}</h4>'
+    if values is None:
+        reason = {"fractional_shares": "The ratio would produce fractional shares.",
+                  "lot_mismatch": "The share count does not match the trading lot.",
+                  "negative_proceeds": "Sale costs exceed the assumed proceeds."}.get(
+                      row["reason"], "The evidence cannot support a hypothetical sale.")
+        return heading + f'<span class="pill">Unavailable</span><p>{reason}</p></div>'
+    parts = [heading]
+    for label, style, move in (("Raw price", "raw", values[0]), ("Share-adjusted", "adjusted", values[1])):
+        offset = float(50 * move / scale)
+        parts.append(f"""<div class="line"><span>{label}</span><b>{_number(float(move), suffix="%", signed=True)}</b></div>
+<div class="bonus-track {style}" aria-hidden="true">
+<i style="left:{50 + min(0, offset):.5f}%;width:{abs(offset):.5f}%"></i></div>""")
+    parts.append('<div class="bonus-zero">0%</div>')
+    facts = [(f"Hypothetical cash ({currency})", _bonus_amount(row["conditional_cash"]))]
+    if row["control_cash"] is None:
+        facts.append(("Comparison", "Control unavailable"))
+    else:
+        gap = _net(row["shortfall"])
+        facts.append(("Control cash", _bonus_amount(row["control_cash"])))
+        facts.append(("Shortfall" if gap > 0 else "Above control" if gap < 0 else "Matches control",
+                      _bonus_amount(row["shortfall"])))
+    return "".join(parts) + _facts(facts) + "</div>"
+
+
+def _action_panel(case, currency):
+    audits = case.get("action_audit", {})
+    names = ("original", "qualified", "affordable")
+    if not isinstance(audits, dict) or not audits.keys() <= set(names):
+        raise ValueError("Invalid bonus scenario accounts")
+    if not audits:
+        return ""
+    values = {k: _action_values(audits[k]) for k in names if k in audits}
+    scale = max((abs(v) for pair in values.values() if pair for v in pair), default=1)
+    cards = "".join(_action_card(k, audits[k], pair, scale, currency) for k, pair in values.items())
+    return f"""<section class="bonus"><div class="line"><h3>Bonus issue · price and share count</h3>
+<span class="pill">Hypothetical sale at the high</span></div>
+<p>Both bars compare consecutive closes. The second counts the additional shares.
+All bars use the same scale, with zero in the center.</p>
+<div class="bonus-grid">{cards}</div>
+<p class="warning"><b>Delivery unverified. No equity credit.</b> This illustration assumes immediate delivery
+and one sale at the session high after slippage and charges. The account stays halted.</p></section>"""
+
+
 def _panel(case, name, currency, benchmark, first):
     order, book = case["order_review"][name], case[name]
     if (order["reconciled"] is not True or order["completed"] != book["sales"]["completed"]
@@ -326,6 +445,7 @@ def _panel(case, name, currency, benchmark, first):
 <div class="grid">{_flow(order)}{_performance(case, book, benchmark)}</div>
 {_market_panel(case, name, currency)}
 {_slot_panel(case, currency)}
+{_action_panel(case, currency)}
 <div class="cards">{_orders(order, book)}{_costs(order)}{_sales(book['sales'], currency)}</div>
 </article>"""
 
@@ -707,6 +827,8 @@ def _page(report):
     if study is not None:
         panels += _dependence(study, currency)
     style = _STYLE + (_DEPENDENCE_STYLE if study is not None else "")
+    if any(case.get("action_audit") for case in cases):
+        style += _ACTION_STYLE
     if report.get("stop_review") is not None:
         panels += _stop_comparison(report)
     if report.get("recency_review") is not None:

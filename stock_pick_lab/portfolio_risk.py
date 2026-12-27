@@ -146,7 +146,7 @@ def _inventory(evidence, requested):
         if (evidence.issuers.get(ticker) != issuer
                 or {"listing_ineligible", "ambiguous_listing"} & set(evidence.blocked.get(ticker, ()))
                 or (ticker, day) in evidence._unresolved_actions
-                or any(a["ex_date"] == day and not a["known_before_open"]
+                or any(a["ex_date"] == day and (not a["known_before_open"] or a["kind"] not in ("split", "dividend"))
                        for a in evidence.actions.get(ticker, ()))):
             return ["unresolved_opening_units"]
     return []
