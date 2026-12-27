@@ -74,6 +74,28 @@ class OutcomeReview(_Fields):
     limitations: list[str]
 
 
+class SlotChecks(_Fields):
+    checks: dict[str, bool | None]
+    accounts: dict
+    passed: int
+    failed: int
+    unknown: int
+    status: Literal["failed", "insufficient_evidence", "met_in_sample"]
+
+
+class SlotReview(_Fields):
+    primary: Literal["swing"]
+    review: Literal["first_close", "none"]
+    split_on: str | None
+    exploratory: Literal[True]
+    swing: SlotChecks
+    positional: SlotChecks
+    verified_accuracy: Literal[False]
+    trading_authority: Literal[False]
+    automatic_promotion: Literal[False]
+    limitations: list[str]
+
+
 class MarketReview(_Fields):
     exploratory: Literal[True]
     primary: Literal["prior_market"]

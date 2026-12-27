@@ -54,6 +54,7 @@ Try asking the agent to look for **contradictory signals** before summarizing a 
 | Should recent sales matter more? | [Test equal and declining date weights](docs/recency.md) on the same forecasts. Compare probability errors, after-cost returns and drawdowns. |
 | Would yesterday's market have changed the picks? | [Replay two indexes and market breadth](docs/market_filter.md). See which proposals were blocked and how that changed cash after costs. |
 | Are more stocks clearing short-term averages than long-term averages? | [Chart participation at the previous close](docs/breadth_gap.md) and test whether it helped forecasts of price rises and profits. |
+| Should an expensive stock take a shortlist slot? | [Compare three shortlists](docs/slot_study.md) against the same cash and risk limits. See which lower ranks actually reached a simulated sale. |
 | Did two strategies count the same holding twice? | [Check historical outcomes across strategies](docs/outcome_links.md). See overlap, unresolved identities and when each outcome entered training. |
 | Why did the account stay in cash? | [Open the order dashboard](docs/order_review.md). Follow signals through sizing, fees and fills. Compare original returns with a correction learned from earlier sales. |
 | Did one stock or quarter drive the result? | [Replay the account without it](docs/account_dependence.md). See how many picks repeat across settings and how the remaining positions change. |

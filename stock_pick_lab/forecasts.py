@@ -671,12 +671,12 @@ def review_forecasts(market: EvidenceMarket, book: Path, study_id: str, *,
 
 
 def write_forecast_demo(output: Path, venue: str, *, funded=False, joint=False, stops=False, horizons=False,
-                        replay=False, interrupted=False, compress=False, market_filter=False) -> dict:
+                        replay=False, interrupted=False, compress=False, market_filter=False, slot_study=False) -> dict:
     """Create a complete fictional book. Accept only the built-in market generator."""
     from .demo import write_evidence_demo
     from .evidence import load_evidence
 
-    replay = replay or interrupted or market_filter
+    replay = replay or interrupted or market_filter or slot_study
     _require(not (replay and stops), "Choose one fictional study")
     horizons = horizons or replay
     joint = joint or stops
@@ -689,7 +689,8 @@ def write_forecast_demo(output: Path, venue: str, *, funded=False, joint=False, 
         demo = write_stop_demo(evidence, venue)
         cadence, last_date = HORIZON, demo["as_of"]
     else:
-        demo = write_evidence_demo(evidence, venue, interrupted=interrupted, market_filter=market_filter)
+        demo = write_evidence_demo(evidence, venue, interrupted=interrupted, market_filter=market_filter,
+                                   slot_study=slot_study)
         cadence, last_date = 1, demo["last_date"]
     market = load_evidence(evidence, _day(last_date)).market(selector="full")
     _require(market.evidence._source.profile["synthetic"] is True, "Expected built-in fictional evidence")
@@ -698,7 +699,7 @@ def write_forecast_demo(output: Path, venue: str, *, funded=False, joint=False, 
     delay = 90 if replay else HORIZON
     base = len(days) - 2 - (windows - 1) * cadence - delay
     training = market.at(base).market(selector="full")
-    model = _digest(["fictional-alternating-scores-v1", 0.6, 0.4])
+    model = _digest(["fictional-slot-scores-v1"] if slot_study else ["fictional-alternating-scores-v1", 0.6, 0.4])
     reference = None
     if funded:
         reference = folder / "demo.training.json"
@@ -729,6 +730,8 @@ def write_forecast_demo(output: Path, venue: str, *, funded=False, joint=False, 
             supplied.update(format=2, profit_model_id=plan["profit_reference"]["model_id"])
         for j, row in enumerate(snapshot["candidates"]):
             probability = (.6, .4)[(offset + j) % 2] if row["status"] == "WATCH" else None
+            if slot_study and probability is not None and row["ticker"].endswith((":SPL_PEAK", ":SPL_RIDGE")):
+                probability = .7
             item = {"ticker": row["ticker"], "issuer": row["issuer"], "probability": probability}
             if funded:
                 profit = sale = None

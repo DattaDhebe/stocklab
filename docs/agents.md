@@ -154,6 +154,15 @@ Neither observation changes the shortlist. To measure the hypothetical effect
 on new purchases, follow the [funded market replay](market_filter.md).
 Use the previous session as the primary test even when the same close looks better.
 
+For a [funded shortlist study](slot_study.md), start the server with
+`--horizon-replay --funded-horizons --slot-study` and a dated horizon book.
+Try asking the agent the following question.
+
+> Compare the first three stocks with the first three that passed the probability
+> and budget tests. How many came from lower ranks, how many were bought and
+> how many closed after costs? Show both cost assumptions and explain how
+> much cash remained exposed. Which results still lack an exit price?
+
 For a view based on stocks alone, add `--breadth-context`. Report the previous
 session, how many listings had complete histories and the difference between
 the two percentages. Test that input with the [breadth comparison](breadth_gap.md).

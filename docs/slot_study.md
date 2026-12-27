@@ -1,0 +1,126 @@
+# Should the shortlist skip stocks that exceed the budget?
+
+A high-ranked stock can require more cash than the account has for a
+single position. Even one affordable lot can cost more in fees than the
+model expects to earn. StockLab can replay three ways of choosing up to
+three names at each close.
+
+| List | When a stock takes a slot |
+| --- | --- |
+| Original | Take the first three scored names, then check their sale forecasts. A refusal leaves the slot unused. |
+| Qualified | Check sale forecasts across the screen first, then take up to three passing names in the original order. |
+| Affordable | Also require a whole lot and a positive estimated gain after ordinary costs before assigning a slot. |
+
+## Try the offline example
+
+After [installation](../README.md), run this Python example in a fresh
+directory. It creates fictional prices and a book of dated forecasts.
+The HTML file works offline.
+
+```python
+import json
+import subprocess
+
+def lab(*args):
+    return json.loads(subprocess.check_output(["stocklab", *args]))
+
+demo = lab("demo", "--market", "us", "--format", "slot-replay", "--output", "slots")
+args = ["--evidence", demo["evidence"], "--selector", demo["selector"],
+        "--book", demo["book"], "--study-id", demo["study_id"], "--as-of", demo["as_of"],
+        "--funded-horizons", "--slot-study"]
+report = lab("replay-horizons", *args, "--order-dashboard", "slots.stocklab.html")
+screen = report["funded"]["slot_screen"]["swing"]
+print(screen["reviewed"], screen["feasible"], screen["slots"])
+for case in report["funded"]["scenarios"]:
+    if case["horizon"] == "swing":
+        lower = case["slot_sales"]["affordable"]["below_top_three"]
+        print(case["costs"], lower["offers"], lower["purchases"], lower["completed"])
+```
+
+Open **slots.stocklab.html** and choose **Affordable**. Under **Before the
+first three**, the teal bars show how many offers came from rank four or
+lower. The same stock can appear on several dates.
+
+```mermaid
+flowchart LR
+    A[33 positive calls across six closes] --> B[9 too small for one lot]
+    A --> C[24 fit alone]
+    C --> D[7 beyond the daily limit]
+    C --> E[17 offers]
+    E --> F[9 from the first three]
+    E --> G[8 from deeper ranks]
+    G --> H[Normal costs · 0 closed]
+    G --> I[Doubled costs · 1 closed]
+```
+
+The two cost assumptions use the same shortlist. Higher charges can
+reduce sizes and change which later purchases fit. That is why the
+example has one completed purchase from a lower rank under doubled
+costs and zero under normal costs. Neither count measures a cost advantage.
+Switch the demo to `uk` for an example where some purchases lack a known
+exit and the complete account comparison is withheld.
+
+## What the replay knows
+
+Each signal uses its own decision time, eligible listings, identity,
+price history, model and calendar. The book supplies five-session scores
+for the screen. StockLab sorts them from highest to lowest and breaks ties
+by ticker. A missing score excludes a name from all three lists. A low
+score can still have a rank.
+
+The book stores 15- and 90-session sale forecasts for the first three.
+StockLab checks those against the frozen model and reconstructs estimates
+for the remaining ranks. Only the recorded forecasts have an original
+receipt. The replay uses the registered model without refitting it or
+changing current picks. A positive call requires a sale-rise estimate
+of at least 50% and an after-cost profit estimate above its training
+prior and no higher than the sale-rise estimate.
+
+Each initial size uses a fresh copy of the starting budget, a 10% position
+cap, a 0.5% stop-risk cap and at most 1% of signal volume. It respects local
+quote units and whole lots. Sizing uses the top of the opening band. The
+gain test uses its lower edge, 99.5% of the signal close, with slippage
+and both sides of the venue charge schedule. A hypothetical target price
+plays no role in this test. For a target-based illustration see
+[budget-aware picks](picks.md).
+
+Each list then enters a separate shared account. Issuer notices, existing
+holdings, cash, correlation, sector, risk limits and the opening price can
+still prevent a purchase. A refusal at that stage never reopens a slot.
+The account resizes each proposal, including under doubled charges, and
+tests the new quantity against ordinary charges. The preliminary size
+reserves no cash.
+
+## Read the evidence
+
+- `funded.slot_screen` counts every WATCH row on recorded signals inside
+  the horizon calendar. Check `reasons`, `sizing_limits` and `from_below_third`.
+  Each detail shows its original rank and the slots it took. The digest
+  covers all rows even if `--detail-limit` hides the examples.
+- `slot_purchases` counts added, omitted and shared purchases, including
+  positions still open at the last booked close. `slot_sales` separates open
+  entry costs, closed profit, price rises and outcomes by original rank.
+  Check the sample size and uncertainty before comparing the model with
+  its training prior. Lower Brier scores mean smaller probability errors.
+- Compare `affordable_vs_original` and `affordable_vs_qualified`. The
+  account summaries include turnover, exposure, drawdown and benchmark
+  results. A missing comparison means at least one account is unsettled.
+  Only completed purchases enter after-cost win rates.
+- To examine a prespecified split, add `--split-on 2025-08-25` to this demo.
+  Each group starts with fresh cash. Their holding periods can overlap.
+  Without a split, all ten `slot_review` checks remain unknown.
+
+The primary review uses swing signals, standard stops, rank allocation and
+the first issuer-review schedule when notices are supplied. It checks
+positive net profit, improvement over each control, drawdown against each
+control, positive average profit, profit factor above 1.5, profit after
+removing the best profitable listing at fixed quantities, and positive
+results under doubled costs and in the later group. Closed sales can
+describe average profit and profit factor during a halt. Full-account
+checks require settlement. Positional results stay separate.
+
+For an agent, pass the same inputs and flags to `stocklab serve` with
+`--horizon-replay`. Omit the dashboard output path. The read-only
+`replay_horizons()` tool reports the configured comparison. Repeated
+settings share observations. No scenario can verify forward accuracy,
+activate a model or authorize trading.

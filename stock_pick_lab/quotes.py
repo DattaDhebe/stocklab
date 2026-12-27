@@ -26,6 +26,7 @@ from .evidence import (
     _unique,
 )
 from .exit_history import audit_exit_history
+from .quote_disputes import SelectionReview
 
 _HEADER = {"format", "synthetic", "session", "compared_at", "listings", "primary", "secondary"}
 _REPORT = {"source_id", "exchange", "currency", "unit_scale", "calendar_id", "reported_at", "quotes"}
@@ -270,9 +271,9 @@ def _compare(data, market, threshold):
             mappings[ticker].append((issuer, eligible and day <= end))
     rows, seen, counts = [], set(), Counter()
     limit = Fraction(threshold)
-    protection = None
+    protection = selection = None
     for item in requested:
-        _require(isinstance(item, dict) and _LISTING <= item.keys() <= _LISTING | {"protection"},
+        _require(isinstance(item, dict) and _LISTING <= item.keys() <= _LISTING | {"protection", "selection"},
                  "Invalid requested listing")
         ticker, issuer = _listing(item, source.exchange)
         _require(ticker not in seen, "Duplicate requested ticker")
@@ -303,6 +304,10 @@ def _compare(data, market, threshold):
             if protection is None:
                 protection = _Protection(market, compared)
             row["protection"] = protection.audit(row, item["protection"])
+        if "selection" in item:
+            if selection is None:
+                selection = SelectionReview(market, compared)
+            row["selection"] = selection.audit(row, item["selection"])
         counts[row["status"]] += 1
         rows.append(row)
     result = next(k for k in ("withheld", "discrepancy", "within_tolerance") if counts[k])
@@ -323,6 +328,8 @@ def _compare(data, market, threshold):
             "Distinct labels cannot establish source independence. No prices are replaced or orders authorized.",
             *(["Protection uses supplied paper levels. A pending or observed trigger cannot prove a fill."]
               if protection else []),
+            *(["Selection checks compare supplied price records only. An unchanged window cannot establish a fill."]
+              if selection else []),
         ],
     }
 

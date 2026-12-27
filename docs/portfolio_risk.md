@@ -168,6 +168,14 @@ proposed quantity requires a separate analysis. The review cannot
 reconstruct those movements or roll positions into a new session. For
 multi-currency holdings use the [exposure report](exposure.md).
 
+To check for a disputed earlier price, include the optional
+[`selection` record](quotes.md) on the proposed listing in every
+snapshot. Keep the record unchanged. A changed price history adds
+`selection_changed` to `proposal_reasons`. Other missing or disputed
+evidence adds `selection_unavailable`. Both withhold proposal sizing.
+Check `reviews[].selection` for details. The existing holdings still
+receive their ordinary loss and protection checks.
+
 Each snapshot must request exactly the held listings plus any separate
 proposal. Include the same simulation flag in the book and the snapshots.
 Both reports need a recent exchange event for each valued listing.
@@ -259,6 +267,62 @@ entire account through its stops. Gaps, slippage, fees and losses on
 other holdings can increase the loss. Use the [funded replay](economics.md)
 for simulated fills and actual reservation limits. Neither command places
 orders.
+
+## Review retained entry decisions
+
+After restoring a partial account history, add the following field inside
+`proposal` in the UK `risk-sizing` example. Run the same review again. This
+optional check works with both book formats.
+
+```json
+{
+  "entry_history": {
+    "proposal_id": "P7",
+    "recovered_at": "2025-12-31T16:28:00Z",
+    "last_consumed_at": null,
+    "steps": [
+      {
+        "id": "Q1", "proposal_id": "P7", "ticker": "XLON:SPL_WAVE",
+        "issuer": "demo-uk-SPL_WAVE", "kind": "quote_refusal",
+        "observed_at": "2025-12-31T16:27:55Z",
+        "event_at": "2025-12-31T16:27:53Z",
+        "received_at": "2025-12-31T16:27:54Z", "replaced_at": null
+      }
+    ],
+    "decisions": []
+  }
+}
+```
+
+The first pair of trades occurred exactly at recovery. This leaves
+`joint_quantity` null and adds `entry_quote_consumed` to the proposal
+reasons. Both later pairs advance beyond that time. The normal checks
+allow 99 shares and then 36. The value of the holding remains visible
+throughout.
+
+Supply up to 2,000 records across `steps` and `decisions`. Use one stable
+`id` per event and proposal, at most once in each list. Each record needs
+the proposal ID, ticker, issuer, kind and observation time shown above.
+Use offset timestamps no later than the first comparison. Fractional
+seconds beyond microseconds are preserved.
+
+- For `quote_refusal`, supply all three quote clocks with `null` for
+  missing values. A refusal in either list or a saved `last_consumed_at`
+  requires both trades to be strictly later than recovery, the saved
+  time and all retained clocks for this proposal. A later report of the
+  same trade cannot clear the restriction.
+- For other kinds, replace the three quote clocks with the boolean
+  `accepted`. An accepted `rejection`, `release`, `cancellation`, `expiry`,
+  `supersession` or `fill` closes this proposal. A failed attempt leaves it
+  unchanged. An `approval` cannot reopen a closed proposal or waive the
+  account checks.
+
+Read `reviews[].entry_history` for matching, missing or conflicting
+copies, terminal decisions and the quote cutoff. Conflicting copies
+and closed proposals withhold sizing for the entire review. Records
+for other proposal IDs cannot close this proposal. The risk ID covers
+the supplied history, including records omitted from the report.
+An event missing from both lists and all saved clocks cannot be recovered.
 
 ## Verify a restart
 

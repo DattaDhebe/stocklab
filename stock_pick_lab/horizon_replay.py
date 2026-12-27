@@ -368,7 +368,7 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
                     forecast_deviation: bool = False, training_spacing: bool = False,
                     gross_correction: bool = False, order_review: bool = False, account_dependence: bool = False,
                     stop_correction: bool = False, recency: bool = False, market_filter: bool = False,
-                    breadth_gap: bool = False) -> dict:
+                    breadth_gap: bool = False, slot_study: bool = False) -> dict:
     """Check original ranked names on two historical evidence vintages. No change to forward grades."""
     _require(isinstance(market, EvidenceMarket) and isinstance(history, ForecastHistory)
              and history.horizon_models_id, "Supply a dated book with frozen horizon forecasts")
@@ -384,6 +384,8 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
     _require(type(stop_correction) is bool, "Expected an explicit stop correction flag")
     _require(type(recency) is bool, "Expected an explicit recency flag")
     _require(type(breadth_gap) is bool, "Expected an explicit breadth gap flag")
+    _require(type(slot_study) is bool and (not slot_study or isinstance(funding, FundingOptions)),
+             "Slot study requires funded accounts and an explicit boolean")
     _require(type(market_filter) is bool and (not market_filter or isinstance(funding, FundingOptions)),
              "Market filter requires funded accounts and an explicit boolean")
     gross_correction = gross_correction or stop_correction
@@ -474,6 +476,9 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
                           {name: section["detail_digest"] for name, section in reports.items()}])
     if market_filter:
         identifier = _digest([identifier, "two-index-market-replay-v1"])
+    if slot_study:
+        from .slot_screen import POLICY
+        identifier = _digest([identifier, POLICY, history.horizon_models_id])
     if peer_momentum:
         identifier = _digest([identifier, "peer_momentum",
                               {name: r["peer_momentum"]["projection_digest"] for name, r in reports.items()}])
@@ -567,7 +572,13 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
                                              training_spacing=training_spacing, gross_correction=gross_correction,
                                              stop_correction=stop_correction, recency=recency,
                                              order_review=order_review, account_dependence=account_dependence,
-                                             market_filter=market_filter, breadth_gap=breadth_gap)
+                                             market_filter=market_filter, breadth_gap=breadth_gap,
+                                             slot_history=history if slot_study else None)
+    if slot_study:
+        report["slot_review"] = report["funded"].pop("slot_review")
+        report["limitations"].append(
+            "The slot study estimates sales for deeper ranks with the original frozen profile. "
+            "These historical projections cannot replace recorded forecasts or prove forward performance.")
     if breadth_gap:
         from .feedback_review import breadth_review
         if funding is not None:

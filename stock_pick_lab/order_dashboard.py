@@ -201,10 +201,15 @@ when removing them alone restores a gain. Mixed charges may resist separation.</
 
 
 def _sales(sales, currency):
-    n = sales["completed"]
+    n = _count(sales["completed"])
+    wins = _count(sales["wins"], n)
+    rate = 100 * wins / n if n else None
+    if (wins + _count(sales["losses"], n) + _count(sales["breakeven"], n) != n
+            or sales["net_win_rate_pct"] != rate or type(sales["net_win_rate_pct"]) is bool):
+        raise ValueError("Inconsistent completed sales or win rate")
     summary = _facts([
         ("Wins", sales["wins"]), ("Losses", sales["losses"]), ("Break-even", sales["breakeven"]),
-        ("Net win rate", _number(sales["net_win_rate_pct"] if n else None, suffix="%")),
+        ("Net win rate", _number(rate, suffix="%")),
         ("Gross profit or loss", _number(sales["gross_pnl"] if n else None, signed=True)),
         ("Charges", _number(sales["charges"] if n else None)),
         ("Net profit or loss", _number(sales["net_pnl"] if n else None, signed=True)),
@@ -254,6 +259,51 @@ def _market_panel(case, name, currency):
 The check only affects new purchases.</p></section></div>"""
 
 
+def _slot_counts(row, maximum=None):
+    n = _count(row["offers"], maximum)
+    reserved = _count(row["reserved"], n)
+    purchases = _count(row["purchases"], reserved)
+    completed = _count(row["completed"], purchases)
+    if (n != reserved + _count(row["skipped"])
+            or reserved != purchases + _count(row["unfilled"]) + _count(row["pending_orders"])
+            or purchases != completed + _count(row["open_positions"])):
+        raise ValueError("Inconsistent shortlist purchases")
+    return n, completed, _count(row["wins"], completed)
+
+
+def _slot_panel(case, currency):
+    if "slot_sales" not in case:
+        return ""
+    cards = []
+    for name, title, summary in (
+        ("original", "Original", "Take three, then check probabilities."),
+        ("qualified", "Qualified", "Check probabilities, then take three."),
+        ("affordable", "Affordable", "Also check lot size and net gain first."),
+    ):
+        account = case[name]
+        row = case["slot_sales"][name]
+        tail = row["below_top_three"]
+        total, sales, wins = _slot_counts(row)
+        lower, extra, tail_wins = _slot_counts(tail, total)
+        if (account["considered"] != total or account["sales"]["completed"] != sales
+                or wins != account["sales"]["wins"] or not 0 <= wins - tail_wins <= sales - extra <= total - lower
+                or row["settled"] is not account["complete"]):
+            raise ValueError("Inconsistent shortlist totals")
+        width = 100 * lower / total if total else 0
+        profit = _number(account["sales"]["net_pnl"], signed=True) if sales and account["complete"] else "Unavailable"
+        brier = " / ".join(_brier(row["profit"][k]["brier"], sales) for k in ("forecast", "prior"))
+        facts = _facts([("Offers from rank 4+", f"{lower} of {total}"), ("Purchases", _count(row["purchases"], total)),
+                        ("Closed from rank 4+", f"{extra} of {sales}"), ("Profit error", brier),
+                        (f"Settled net ({currency})", profit)])
+        cards.append(f"""<section><h3>{title}</h3><p>{summary}</p>
+<div class="distribution" aria-hidden="true"><i class="allowed" style="width:{width:.4f}%"></i></div>
+{facts}</section>""")
+    return f"""<h3>Before the first three</h3>
+<p>Teal shows offers from rank four or lower. Each list has its own account under the selected scenario.
+Profit error compares the forecast and its training prior on the same closed sales. Lower Brier scores are better.
+An idle or incomplete account has no settled comparison.</p><div class="cards">{"".join(cards)}</div>"""
+
+
 def _panel(case, name, currency, benchmark, first):
     order, book = case["order_review"][name], case[name]
     if (order["reconciled"] is not True or order["completed"] != book["sales"]["completed"]
@@ -275,6 +325,7 @@ def _panel(case, name, currency, benchmark, first):
 <div class="line"><h2>{heading}</h2>{badge}</div><p>{escape(span)}</p>{warning}
 <div class="grid">{_flow(order)}{_performance(case, book, benchmark)}</div>
 {_market_panel(case, name, currency)}
+{_slot_panel(case, currency)}
 <div class="cards">{_orders(order, book)}{_costs(order)}{_sales(book['sales'], currency)}</div>
 </article>"""
 

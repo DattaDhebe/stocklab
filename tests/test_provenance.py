@@ -46,6 +46,7 @@ class ImplementationTests(unittest.TestCase):
                     "disclosure_sources", "updates",
                     "breadth_input", "breadth_fit", "breadth_study", "spaced_alternative",
                     "market_coverage", "outcome_links", "exit_history",
+                    "screen_forecasts", "slot_screen", "slot_metrics", "slot_review", "entry_history", "quote_disputes",
                     "calendar_worksheet", "renames", "rename_history", "rename_metrics"}
         self.assertTrue(expected <= names)
         for changed in names.copy():

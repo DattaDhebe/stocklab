@@ -30,6 +30,30 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
             subprocess.check_output([*CLI, "screen", *self.snapshot, "--limit", "3"], timeout=30)
         )
 
+    async def test_slot_study_compares_ranked_purchases_read_only(self):
+        from tests.test_slot_replay import arguments
+
+        args = await asyncio.to_thread(arguments, Path(self.snapshot[1]).parent, "japan")
+        flags = [*args, "--slot-study", "--funded-horizons", "--detail-limit", "1"]
+        before = Path(args[1])
+        def saved():
+            return {p: p.read_bytes() for p in before.rglob("*") if p.is_file()}
+        original = saved()
+        expected = json.loads(await asyncio.to_thread(
+            subprocess.check_output, [*CLI, "replay-horizons", *flags], timeout=120))
+        params = StdioServerParameters(command=CLI[0], args=[*CLI[1:], "serve", *flags, "--horizon-replay"])
+        async with stdio_client(params) as streams, ClientSession(*streams) as client:
+            await client.initialize()
+            tool = next(t for t in (await client.list_tools()).tools if t.name == "replay_horizons")
+            self.assertTrue(tool.annotations.readOnlyHint)
+            self.assertIn("slot_review", tool.outputSchema["required"])
+            self.assertEqual(tool.inputSchema["properties"], {})
+            result = await client.call_tool(tool.name, {})
+            self.assertFalse(result.isError)
+            self.assertEqual(result.structuredContent, expected)
+            self.assertNotIn("horizon_models", result.structuredContent)
+        self.assertEqual(original, saved())
+
     async def test_breadth_and_separate_historical_outcomes_match_cli(self):
         from tests.test_outcome_links import book, sale
 

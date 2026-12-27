@@ -12,6 +12,7 @@ from pathlib import Path
 from .arithmetic import research_arithmetic
 from .calendar_receipts import PreciseReceipt, parse_receipt
 from .economics import _SALE_PRECISION, _venue_terms
+from .entry_history import EntryHistory
 from .evidence import EvidenceMarket, _clock, _require, _unique
 from .provenance import implementation_pin
 from .quotes import _LIMIT, _compare, _decimal, _demo_pair, _listing, _threshold
@@ -59,7 +60,9 @@ def _validate(data, market):
         fields = _POSITION | {"stop", "entry_cost", "exit_cost"} if proposal else _POSITION
         if sizing:
             fields = _POSITION | ({"stop"} if proposal else {"entry", "entry_cost", "stop"})
-        _require(isinstance(row, dict) and row.keys() == fields, "Invalid position or proposal fields")
+        optional = {"entry_history"} if proposal else set()
+        _require(isinstance(row, dict) and fields <= row.keys() <= fields | optional,
+                 "Invalid position or proposal fields")
         ticker, issuer = _listing(row, evidence.exchange)
         if sizing:
             _require(issuer not in requested.values(), "Use distinct issuers for holdings and the new proposal")
@@ -254,7 +257,12 @@ def _review(market, data, prior_risk_id):
     terms = {k: v for k, v in data.items() if k != "snapshots"}
     implementation = implementation_pin()
     chain = _digest([implementation, evidence.input_id, terms])
-    previous = sources = original_levels = None
+    history = None
+    if "entry_history" in data.get("proposal", {}):
+        history = EntryHistory(data["proposal"], _clock(data["snapshots"][0]["compared_at"]))
+        # Pin the complete input but do not publish raw retained decisions or IDs.
+        terms["proposal"] = {k: v for k, v in data["proposal"].items() if k != "entry_history"}
+    previous = sources = original_levels = original_selection = None
     incomplete_at = session.opening.isoformat() if issue else None
 
     for snapshot in data["snapshots"]:
@@ -269,9 +277,31 @@ def _review(market, data, prior_risk_id):
         levels = {item["ticker"]: item["protection"] for item in snapshot["listings"] if "protection" in item}
         _require(original_levels is None or levels == original_levels, "Keep carried protection terms unchanged")
         original_levels = levels
+        selections = {item["ticker"]: item["selection"] for item in snapshot["listings"] if "selection" in item}
+        proposal_ticker = data.get("proposal", {}).get("ticker")
+        _require(selections.keys() <= {proposal_ticker} and
+                 (original_selection is None or original_selection == selections),
+                 "Keep the same selection evidence on the proposal only")
+        original_selection = selections
         reasons = eligibility.copy()
         proposal_reasons = proposal_issues.copy()
         prices, protection = _observations(pair, requested, clocks, holdings, reasons, proposal_reasons)
+        diagnostics = {}
+        if history is not None or selections:
+            row = next(row for row in pair["rows"] if row["ticker"] == proposal_ticker)
+            if selections:
+                selection = diagnostics["selection"] = row["selection"]
+                if selection["status"] != "unchanged":
+                    reason = "selection_changed" if selection["first_changed"] else "selection_unavailable"
+                    proposal_reasons.append(f"{proposal_ticker}/{reason}")
+            if history is not None:
+                audit = diagnostics["entry_history"] = history.check(row)
+                if audit["conflicts"]:
+                    proposal_reasons.append(f"{proposal_ticker}/entry_history_conflict")
+                if audit["terminal"]:
+                    proposal_reasons.append(f"{proposal_ticker}/entry_closed")
+                if audit["replayed_quote"]:
+                    proposal_reasons.append(f"{proposal_ticker}/entry_quote_consumed")
         protected.update(k for k, v in protection.items() if v["status"] != "clear")
         if fees:
             for holding in data["positions"]:
@@ -308,7 +338,7 @@ def _review(market, data, prior_risk_id):
         else:
             check = _entry(data, status, balances, protected, protection)
         reviews.append({"risk_id": chain, "compared_at": pair["compared_at"], "status": status,
-                        "entry_check": check, **sizing,
+                        "entry_check": check, **sizing, **diagnostics,
                         "first_incomplete_at": incomplete_at, "reasons": reasons,
                         "proposal_reasons": proposal_reasons, "protection": protection, **balances})
 

@@ -56,6 +56,64 @@ issuer or an expired timestamp prevents comparison. Check the calendar,
 venue, quote scale and identity that were known at the comparison time.
 A malformed report or incompatible venue metadata stops the review.
 
+## Recheck the daily prices behind a shortlist
+
+Two fresh quotes can agree even when a correction has changed the daily
+history behind a pick. To check the earlier prices, add a `selection`
+object to a requested listing. In the UK demo above, retrieve the original
+decision using the previous session.
+
+This example reads the input ID from that decision and writes a separate
+copy of the UK quote file. Keep the original input ID with a real decision.
+
+```python
+import json
+import subprocess
+
+def check(command, day, *args):
+    return json.loads(subprocess.check_output(
+        ["stocklab", command, "--evidence", "example.evidence.json", "--as-of", day, *args]))
+
+original = check("analyze", "2025-12-30", "--selector", "full", "--ticker", "XLON:ALPHA")
+with open("example.quotes.json", encoding="utf-8") as source:
+    pair = json.load(source)
+pair["listings"][0]["selection"] = {
+    "signal_date": "2025-12-30", "input_id": original["context"]["input_id"],
+    "admitted_at": "2025-12-31T16:00:00Z", "published_at": "2025-12-31T16:15:00Z",
+}
+with open("checked.quotes.json", "x", encoding="utf-8") as out:
+    json.dump(pair, out)
+report = check("review-quotes", "2025-12-31", "--quotes", "checked.quotes.json")
+print(report["rows"][0]["selection"])
+```
+
+In `rows[0].selection`, expect `direct` and
+`unchanged`. The four checks each show 253 distinct receipts and the same
+digest. An older signal gives `carried` and keeps its own original window.
+
+- `signal_date` is an earlier scheduled close. Preserve the ID from that
+  session's standard decision. A changed snapshot gives `snapshot_mismatch`,
+  even if a rewritten receipt leaves the price count unchanged.
+- `admitted_at` records when the name joined the list. `published_at`
+  records when the list became available. Use the actual times in order,
+  starting at or after the decision. Both quote events must be at or after
+  publication. A missing second event time withholds the check.
+- `checks` covers the decision, admission, publication and comparison
+  clocks. Each uses only receipts visible by that instant, over the 253
+  sessions ending on the signal date. Exact repeat deliveries keep the
+  first receipt. A valid sequence of revisions available at the decision
+  uses the last revision and retains all versions in the digest.
+- `first_changed` identifies the first later check with a different
+  price history. A new revision, withdrawal, missing day, conflicting
+  price or disputed issuer gives `withheld`. Later daily bars outside the
+  frozen window cannot repair it. Preserve the archived decision and
+  review a new one separately.
+
+The original snapshot covers the whole dated input. Subsequent price
+checks cover only the requested listing in that window. The check cannot
+prove that the stock was selected or authorize a purchase. The quote
+comparison and protection on any existing holding remain independent.
+
 ## Audit protection on an existing paper holding
 
 Use `review-quotes` to compare a prior daily trend exit with the two

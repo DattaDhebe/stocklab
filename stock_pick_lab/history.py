@@ -39,6 +39,20 @@ class _Forecast(NamedTuple):
 _Reservation = tuple[str, Mapping[str, _Forecast]]
 
 
+class _ScreenReceipt(NamedTuple):
+    """Small commitments for optional full-screen reconstruction."""
+
+    study_id: str
+    model_id: str
+    models_id: str
+    calendar_id: str
+    reservation_id: str
+    captured: str
+    snapshot_id: str
+    window_id: str
+    probabilities_id: str
+
+
 class _Inventory(NamedTuple):
     """Archive totals fixed after the last verified record at startup."""
 
@@ -144,6 +158,8 @@ class ForecastHistory:
     _calendar: str
     _receipts: Mapping[int, tuple[str, tuple[str, ...]]]
     _inventory: _Inventory
+    _horizon_models: str | None = None
+    _screen_receipts: Mapping[int, _ScreenReceipt] | None = None
 
     @property
     def forecast_calendar(self):
@@ -383,14 +399,15 @@ def _rows(record, labels):
 
 
 def load_forecast_history(market: EvidenceMarket, book: Path, study_id: str) -> ForecastHistory:
-    """Verify elapsed reservations and retain only identity and forecast fields."""
+    """Verify elapsed reservations and keep immutable forecasts and model inputs."""
     try:
         now, book = forecasts._now(), Path(book)
         source, plan, days, dates, present, capacity = forecasts._open_study(market, book, study_id, now)
         stamp = _stamp(source)
         _require(stamp == _stamp(market), "Inconsistent forecast market")
         schedule = tuple(i for day, i in dates.items() if day <= source.as_of)
-        records, labels, receipts = {}, {}, {}
+        records, labels, receipts, screens = {}, {}, {}, {}
+        models = forecasts._encode(plan["horizon_models"]).decode() if "horizon_models" in plan else None
         rows = largest_rows = size = largest_bytes = 0
         stored = largest_stored = 0
         for index in schedule:
@@ -407,6 +424,13 @@ def load_forecast_history(market: EvidenceMarket, book: Path, study_id: str) -> 
             largest_rows, largest_bytes = max(largest_rows, count), max(largest_bytes, length)
             records[index] = _digest(receipt), MappingProxyType(dict(_rows(record, labels)))
             receipts[index] = receipt["completed_utc"], tuple(record["shortlists"]["calls"])
+            if models is not None:
+                snapshot = record["snapshot"]
+                probabilities = {k: float(v) if v is not None else None for k, v in record["probabilities"].items()}
+                screens[index] = _ScreenReceipt(
+                    study_id, plan["model_id"], plan["horizon_policy"]["models_id"], plan["horizon_calendar"]["sha256"],
+                    records[index][0], snapshot["captured_utc"], snapshot["record_sha256"],
+                    record["window_sha256"], _digest(probabilities))
         calendar = json.dumps(forecasts.forecast_calendar(source, plan=plan), allow_nan=False)
         forecasts._unchanged(book, present)
         _require(rows == capacity["used_rows"] and size == capacity["used_bytes"],
@@ -428,7 +452,8 @@ def load_forecast_history(market: EvidenceMarket, book: Path, study_id: str) -> 
                                MappingProxyType(receipts),
                                _Inventory(loaded, plan["cadence"], len(present) != 1 + 2 * len(records),
                                           sum(v[2] for v in present.values()), rows, size, largest_rows, largest_bytes,
-                                          stored, largest_stored, plan.get("reservation_encoding")))
+                                          stored, largest_stored, plan.get("reservation_encoding")),
+                               models, MappingProxyType(screens) if models is not None else None)
     except ReplayVersionError:
         raise
     except (*forecasts._BAD_INPUT, ValueError, OSError):

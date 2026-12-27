@@ -270,6 +270,9 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
             replay_schema = create_model("Breadth" + replay_schema.__name__, __base__=replay_schema,
                                          breadth_review=(schema.HistoricalReview, ...),
                                          breadth_history=(schema.BreadthHistory, ...))
+        if "slot_review" in horizon_replay:
+            replay_schema = create_model("Slots" + replay_schema.__name__, __base__=replay_schema,
+                                         slot_review=(schema.SlotReview, ...))
         saved_replay = replay_schema.model_validate(horizon_replay)
 
         @server.tool(annotations=readonly)
@@ -291,6 +294,8 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
             Keep refused proposals separate from missing market evidence in market_checks.
             For breadth_review, inspect breadth_history for missing listings, then compare breadth with spaced
             on the same sales in breadth_matches. This estimate never changes the live shortlist.
+            For slot_review compare original, qualified and affordable. Use funded.slot_screen for refusals
+            and slot_sales for lower-ranked purchases. Later ranks use reconstructed historical estimates.
             For gross_correction, check gross_review and compare gross_fit against spaced. Inspect
             order_review for proposed shares, costs and refusals before explaining an idle account.
             For stop_review compare stop_fit with both spaced and gross_fit. Report adjusted sales,

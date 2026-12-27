@@ -45,11 +45,20 @@ _SERIES = (
     ("SPL_FLAT", 410, 0.0, 0.018, 2.0, 0.007, 430000),
     ("SPL_TURN", 95, 0.0009, 0.090, 5.8, 0.012, 580000),
 )
+# Two expensive lots and four smaller alternatives for the preselection example.
+_SLOT_SERIES = (
+    ("SPL_PEAK", 900000, .0014, .018, .2, .005, 250000),
+    ("SPL_RIDGE", 850000, .0016, .030, .1, .006, 360000),
+    ("SPL_GLASS", 18, .0015, .025, .4, .007, 280000),
+    ("SPL_PINE", 22, .0012, .018, .1, .006, 620000),
+    ("SPL_CLAY", 25, .0014, .021, .3, .004, 490000),
+    ("SPL_IRON", 29, .0016, .016, .6, .007, 750000),
+)
 _END = date(2025, 12, 31)
 _DAYS = [d for d in (_END - timedelta(days=i) for i in reversed(range(630))) if d.weekday() < 5]
 
 
-def _generate(market: str) -> Iterator[Bar]:
+def _generate(market: str, series=_SERIES) -> Iterator[Bar]:
     venue, seed = _PROFILES[market]
     index = DEMO_MARKETS[market].split(":")[1]
     rng = Random(seed)
@@ -57,7 +66,7 @@ def _generate(market: str) -> Iterator[Bar]:
     shocks = {}
     for i, day in enumerate(_DAYS):
         common_move = rng.uniform(-0.006, 0.006)
-        for symbol, base, drift, amplitude, phase, noise, volume in _SERIES:
+        for symbol, base, drift, amplitude, phase, noise, volume in series:
             cycle = amplitude * sin(tau * i / 150 + phase)
             shocks[symbol] = 0.7 * shocks.get(symbol, 0) + rng.uniform(-noise, noise)
             close = base * exp(drift * i + cycle + common_move + shocks[symbol])
@@ -70,7 +79,7 @@ def _generate(market: str) -> Iterator[Bar]:
             previous[symbol] = close
 
 
-_MARKERS = {s for s, *_ in _SERIES if s and s.startswith("SPL_")}
+_MARKERS = {s for s, *_ in _SERIES + _SLOT_SERIES if s and s.startswith("SPL_")}
 # ALPHA and NIFTY50 alone are ambiguous. Compare actual early rows for these slices.
 _SIGNATURES = {bar for name in DEMO_MARKETS for bar in islice(_generate(name), len(_SERIES) * 5)}
 
@@ -109,7 +118,7 @@ def _summary(output, market):
     }
 
 
-def write_evidence_demo(output: Path, market: str, *, interrupted=False, market_filter=False) -> dict:
+def write_evidence_demo(output: Path, market: str, *, interrupted=False, market_filter=False, slot_study=False) -> dict:
     """Wrap the same raw demo panel in a fictional receipt and disclosure history."""
     if market not in DEMO_MARKETS:
         raise ValueError(f"unknown demo market, choose from {', '.join(DEMO_MARKETS)}")
@@ -132,7 +141,7 @@ def write_evidence_demo(output: Path, market: str, *, interrupted=False, market_
             "actions_reviewed_at": (end + timedelta(minutes=2)).isoformat(),
             "decision": (end + timedelta(minutes=5)).isoformat(),
         })
-    for bar in _generate(market):
+    for bar in _generate(market, _SERIES + _SLOT_SERIES if slot_study else _SERIES):
         if interrupted and bar.symbol == "ALPHA" and bar.date == _DAYS[-11]:
             continue
         identity = {"ticker": bar.key, "issuer": f"demo-{market}-{bar.symbol}"}
@@ -189,5 +198,6 @@ def write_evidence_demo(output: Path, market: str, *, interrupted=False, market_
         json.dump(evidence, file, indent=2, allow_nan=False)
         file.write("\n")
     return {**_summary(output, market), "format": "evidence", "currency": currency,
+            "listings": len(listings), "rows": len(bars),
             **({"gap_date": _DAYS[-11].isoformat()} if interrupted else {}),
             "unit_scale": scale, "lot_size": lot, "cost_bps": costs}

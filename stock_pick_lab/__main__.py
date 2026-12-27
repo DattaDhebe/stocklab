@@ -82,7 +82,7 @@ def parser():
     demo.add_argument("--format", choices=("csv", "evidence", "forecasts", "funded", "joint", "intraday",
                                           "stops", "stop-controls", "horizons", "horizon-replay", "interrupted",
                                           "quotes", "risk", "risk-sizing", "sales", "forecast-sales", "sale-chain",
-                                          "minute-panel", "renames", "market-replay"),
+                                          "minute-panel", "renames", "market-replay", "slot-replay"),
                       default="csv")
     minutes = commands.add_parser("audit-intraday", help="Verify a recorded setup against local minute bars")
     minutes.add_argument("--input", type=Path, required=True)
@@ -263,6 +263,8 @@ def parser():
                              help="Test five-session RSI changes against the recovered sale comparison")
             sub.add_argument("--funded-horizons", action="store_true",
                              help="Compare separate shared-cash accounts for original and confirmed forecasts")
+            sub.add_argument("--slot-study", action="store_true",
+                             help="Test probability and cost checks before taking three funded offers")
             sub.add_argument("--market-filter", action="store_true",
                              help="Compare two historical index and breadth rules on funded proposals")
             sub.add_argument("--notices", type=Path, help="Optional dated issuer notices for funded accounts")
@@ -402,7 +404,7 @@ def parser():
 def run(args):
     if args.command == "demo":
         forecast_demo = args.format in ("forecasts", "funded", "joint", "stop-controls", "horizons",
-                                        "horizon-replay", "interrupted", "market-replay")
+                                        "horizon-replay", "interrupted", "market-replay", "slot-replay")
         if args.compress and not forecast_demo:
             raise ValueError("Use --compress with a forecast book demo")
         if args.format == "renames":
@@ -432,6 +434,7 @@ def run(args):
                                        joint=args.format == "joint", stops=args.format == "stop-controls",
                                        horizons=args.format == "horizons", replay=args.format == "horizon-replay",
                                        market_filter=args.format == "market-replay",
+                                       slot_study=args.format == "slot-replay",
                                        interrupted=args.format == "interrupted", compress=args.compress)
         if args.format == "minute-panel":
             from .minute_panel import demo_panel
@@ -651,7 +654,8 @@ def run(args):
                 funding = FundingOptions(allocation=args.allocation or "rank", stop=args.stop_case or "standard",
                                          review=args.review_delay or "first_close", notices=args.notices,
                                          split_on=args.split_on, grid=args.scenario_grid)
-            elif any((args.opening_cap, args.market_filter, args.scenario_grid, args.notices, args.allocation, args.review_delay,
+            elif any((args.opening_cap, args.market_filter, args.slot_study, args.scenario_grid, args.notices,
+                      args.allocation, args.review_delay,
                       args.stop_case, args.split_on, args.order_review, args.account_dependence, dashboard)):
                 raise ValueError("Use --funded-horizons with shared account options")
         comparison = None
@@ -672,6 +676,7 @@ def run(args):
                                          gross_correction=args.gross_correction,
                                          stop_correction=args.stop_correction, recency=args.recency,
                                          market_filter=args.market_filter, breadth_gap=args.breadth_gap,
+                                         slot_study=args.slot_study,
                                          order_review=args.order_review or dashboard is not None,
                                          account_dependence=args.account_dependence,
                                          quantity_model=args.quantity_model, _quantity_index=quantity_index,
