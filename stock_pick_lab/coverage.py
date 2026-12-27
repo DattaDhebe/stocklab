@@ -55,10 +55,12 @@ def decision_gap(market, index, candidates, selected):
 
 def decision_coverage(count, gaps):
     abstentions = sum(g["selected"] == 0 for g in gaps)
+    missed = sum(g["selected"] is None for g in gaps)
     return {
         "scope": "supplied_listings", "dates_with_gaps": len(gaps),
         "dates_without_detected_gaps": count - len(gaps),
-        "abstentions_with_gaps": abstentions, "dates_with_picks_and_gaps": len(gaps) - abstentions,
+        "abstentions_with_gaps": abstentions, "dates_with_picks_and_gaps": len(gaps) - abstentions - missed,
+        "missed_dates_with_gaps": missed,
         "dates_by_reason": dict(Counter(code for gap in gaps for code in gap["reasons"])),
         "gaps": gaps,
     }

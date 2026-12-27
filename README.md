@@ -88,7 +88,8 @@ For reusable instructions, install the [agent skill](skills/stock-pick-lab/SKILL
 2. Compare the picks with all eligible stocks at the same dates, then repeat with higher costs. Look at unresolved outcomes and spare cash alongside hit rate. See [how to read a replay](docs/replay.md).
 3. [Save a dated screen](docs/snapshots.md) before the next session. Evaluate it later with additional observations. [Audit multiple captures](docs/archive.md) without dropping missing or unfilled selections.
 4. For a prospective comparison, [freeze the schedule](docs/study.md) before the first signal. The optional witness verifier checks signed registration and capture receipts. It also compares funded exposure, drawdown and controls over exactly the scheduled dates.
-5. Review [frozen forecasts](docs/validation.md), [price direction](docs/direction.md) and [within-date rankings](docs/ranking.md) separately. A win means a completed fill earned a strictly positive return after costs. An 80% win rate is a research question. No hit rate is promised or verified.
+5. [Record an external model's forecasts](docs/forecasts.md) before the next open. The offline example shows how to compare [fifth-close direction and net profit](docs/shortlist.md). A correct prediction of a loss can raise classification accuracy while contributing no profitable picks.
+6. Review [probability calibration](docs/validation.md), [price direction](docs/direction.md) and [within-date rankings](docs/ranking.md) separately. A win means a completed fill earned a strictly positive return after costs. An 80% win rate is a research question. No hit rate is promised or verified.
 
 This is a research tool. It has no bundled live feeds, certified exchange calendars, automatic FX, approved forecasting model or broker connection. The evidence reader handles documented splits and cash dividends. Check local rules, fees and data rights before interpreting any result.
 

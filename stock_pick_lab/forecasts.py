@@ -1,0 +1,333 @@
+"""Bind externally supplied probabilities to original screens before the eligible open."""
+
+from __future__ import annotations
+
+import hashlib
+import os
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
+
+from .coverage import decision_coverage, decision_gap
+from .economics import HORIZON
+from .evidence import EvidenceMarket, _clock, _day, _require
+from .snapshot import _encode, _record
+from .study import _hex, _load, _plan, _verify
+from .validation import _digest, _read
+
+_PLAN = "plan.study.json"
+_VERSION = "fifth-close-direction-v1"
+_RESERVE = timedelta(seconds=30)
+_WINDOW = timedelta(minutes=5)
+_BAD_INPUT = (KeyError, TypeError, AttributeError, IndexError, RecursionError, OverflowError)
+
+
+def _now():
+    return datetime.now(UTC)
+
+
+def _save(path, data):
+    raw = _encode(data) + b"\n"
+    _require(len(raw) <= 16_000_000, "Forecast file exceeds 16 MB")
+    with open(path, "xb", opener=lambda p, f: os.open(p, f, 0o600)) as stream:
+        stream.write(raw)
+        stream.flush()
+        os.fsync(stream.fileno())
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _spec(market, windows, model, trained, prior, capital, cadence):
+    _hex(model, 64)
+    _require(type(cadence) is int and cadence in (1, HORIZON), "Expected a one or five session cadence")
+    _require(type(trained) is date and trained <= market.as_of, "Training must finish by the base session")
+    _require(type(prior) in (float, int) and 0 <= prior <= 1, "Invalid training rise rate")
+    plan = _plan(market, windows, capital, cadence=cadence)
+    return {**plan, "primary": "calls", "experiment": _VERSION, "model_id": model,
+            "trained_through": trained.isoformat(), "rise_prior": prior, "cadence": cadence,
+            "minimum_score": .5, "funding": "independent_slots", "opening_buffer_seconds": 30,
+            "capture_window_seconds": 300}
+
+
+def prepare_forecasts(market: EvidenceMarket, book: Path, windows: int, model_id: str,
+                      trained_through: date, prior: float, *, capital=100000.0, cadence=5) -> dict:
+    """Create an exclusive directory for one frozen experiment."""
+    _require(isinstance(market, EvidenceMarket), "Supply dated evidence")
+    plan = _spec(market.reproject(), windows, model_id, trained_through, prior, capital, cadence)
+    book = Path(book)
+    book.mkdir(mode=0o700)
+    return {"plan": plan, "study_id": _save(book / _PLAN, plan), "registered": False}
+
+
+def _paths(book, day):
+    return book / f"{day}.reservation.json", book / f"{day}.receipt.json"
+
+
+def _open_study(market, book, study_id, now):
+    _require(isinstance(market, EvidenceMarket) and market.sessions[-1] == market.as_of
+             and market.evidence.cutoff == market.evidence.standard_decision <= now,
+             "Use the configured decision on a completed session")
+    _require(book.is_dir() and not book.is_symlink(), "Choose an existing private forecast directory")
+    market = market.reproject()
+    _require((book / _PLAN).is_file() and not (book / _PLAN).is_symlink(), "Missing original forecast plan")
+    plan, digest = _load(book / _PLAN)
+    _require(digest == study_id, "Study ID differs from the pinned plan")
+    base = market.sessions.index(_day(plan["through"]))
+    prefix = market.at(base).market(market.min_turnover, selector=market.selector)
+    expected = _spec(prefix, plan["windows"], plan["model_id"], _day(plan["trained_through"]),
+                     plan["rise_prior"], plan["settings"]["capital"], plan["cadence"])
+    _require(_encode(plan) == _encode(expected), "Study settings, input history or calendar changed")
+    days = list(market.evidence._source.calendar)
+    indexes = range(base + 1, base + 2 + (plan["windows"] - 1) * plan["cadence"], plan["cadence"])
+    dates = {days[i]: i for i in indexes}
+    allowed = {book / _PLAN}
+    for day in dates:
+        allowed.update(_paths(book, day))
+    present = set(book.iterdir())
+    _require(present <= allowed and all(p.is_file() and not p.is_symlink() for p in present),
+             "Unexpected file in forecast directory")
+    for day in dates:
+        record, receipt = _paths(book, day)
+        _require((record in present) == (receipt in present), "Incomplete forecast record")
+    return market, plan, days, dates, present
+
+
+def _reservation(market, plan, study_id, index, snapshot, request, started):
+    from .shortlist import freeze_shortlists
+
+    day = market.sessions[index]
+    session = market.evidence._source.calendar[day]
+    stamp = snapshot["captured_utc"]
+    _require(stamp.endswith("+00:00") and session.decision <= _clock(stamp) <= started
+             and session.valid_at(session.decision), "Invalid capture time or calendar review")
+    original = _record(market, day, stamp, 3, HORIZON, None, economic=True,
+                       capital=plan["settings"]["capital"])
+    _require(_encode(original) == _encode(snapshot), "Snapshot differs from original study inputs")
+    rows = original["candidates"]
+    expected = {"format": 1, "date": day.isoformat(), "record_sha256": original["record_sha256"],
+                "model_id": plan["model_id"]}
+    _require(set(request) == set(expected) | {"forecasts"} and
+             _encode({k: request[k] for k in expected}) == _encode(expected),
+             "Forecast request differs from this model or snapshot")
+    supplied = request["forecasts"]
+    _require(isinstance(supplied, list) and len(supplied) == len(rows),
+             "Include every original candidate, even refusals")
+    candidates = {r["ticker"]: r for r in rows}
+    scores = {}
+    for item in supplied:
+        _require(isinstance(item, dict) and set(item) == {"ticker", "issuer", "probability"},
+                 "Unexpected forecast fields")
+        ticker, p = item["ticker"], item["probability"]
+        row = candidates.pop(ticker, None)
+        _require(row and row["issuer"] == item["issuer"], "Duplicate, unknown or changed forecast listing")
+        _require(p is None or (type(p) in (int, float) and 0 <= p <= 1 and row["status"] == "WATCH"),
+                 "Supply a finite probability for eligible listings only")
+        if row["status"] == "WATCH":
+            scores[ticker] = p
+    watch = [r for r in rows if r["status"] == "WATCH"]
+    return {"format": 1, "study_id": study_id, "date": day.isoformat(),
+            "started_utc": started.isoformat(), "snapshot": original,
+            "probabilities": scores, "shortlists": freeze_shortlists(watch, scores)}
+
+
+def _deadline(market, days, index, captured, started, completed):
+    opening = market.evidence._source.calendar[days[index + 1]].opening
+    _require(captured <= started <= completed <= captured + _WINDOW and completed < opening - _RESERVE,
+             "Forecast missed its recording deadline")
+
+
+def _marker(market, days, index, record, clock):
+    _deadline(market, days, index, _clock(record["snapshot"]["captured_utc"]),
+              _clock(record["started_utc"]), clock)
+    return {"format": 1, "study_id": record["study_id"], "date": record["date"],
+            "forecast_sha256": _digest(record), "completed_utc": clock.isoformat()}
+
+
+def _checked(market, plan, study_id, days, index, paths, now):
+    record, receipt = map(_read, paths)
+    completed = _clock(receipt["completed_utc"])
+    _require(completed <= now, "Forecast completion is in the future")
+    expected = _marker(market, days, index, record, completed)
+    _require(_encode(receipt) == _encode(expected), "Invalid forecast completion receipt")
+    source = record["snapshot"]
+    request = {"format": 1, "date": source["cutoff"], "record_sha256": source["record_sha256"],
+               "model_id": plan["model_id"], "forecasts": [
+                   {"ticker": r["ticker"], "issuer": r["issuer"],
+                    "probability": record["probabilities"].get(r["ticker"])}
+                   for r in source["candidates"]]}
+    saved = _reservation(market, plan, study_id, index, source, request, _clock(record["started_utc"]))
+    _require(_encode(saved) == _encode(record), "Changed forecast population, score or shortlist")
+    return record, receipt
+
+
+def reserve_forecast(market: EvidenceMarket, book: Path, study_id: str,
+                     snapshot: Path, forecasts: Path) -> dict:
+    """Reserve each signal once. An identical completed retry reads the original marker."""
+    started = _now()
+    book = Path(book)
+    try:
+        market, plan, days, dates, present = _open_study(market, book, study_id, started)
+        day = market.as_of
+        _require(day in dates, "Signal date outside forecast schedule")
+        paths = _paths(book, day)
+        reuse = paths[0] in present
+        index = dates[day]
+        if reuse:
+            previous, receipt = _checked(market, plan, study_id, days, index, paths, started)
+            started = _clock(previous["started_utc"])
+        record = _reservation(market, plan, study_id, index, _read(snapshot), _read(forecasts), started)
+        if reuse:
+            _require(_encode(record) == _encode(previous), "Changed forecast for a reserved date")
+        else:
+            _deadline(market, days, index, _clock(record["snapshot"]["captured_utc"]), started, started)
+            _save(paths[0], record)
+            # An interrupted write or a deadline crossed during the flush must never grade.
+            receipt = _marker(market, days, index, record, _now())
+            pending = paths[1].with_suffix(".pending")
+            # Leave the sentinel on any failure. Both the original and the final clock
+            # check must succeed before a reader can accept the completion record.
+            pending.touch(mode=0o600, exist_ok=False)
+            _save(paths[1], receipt)
+            finished = _now()
+            _require(finished >= _clock(receipt["completed_utc"]), "Reversed forecast completion clock")
+            _deadline(market, days, index, _clock(record["snapshot"]["captured_utc"]), started, finished)
+            pending.unlink()
+        return {"date": day.isoformat(), "study_id": study_id, "reservation_id": _digest(receipt),
+                "recorded_utc": receipt["completed_utc"], "reused": reuse,
+                "eligible": len(record["probabilities"]),
+                "scored": sum(p is not None for p in record["probabilities"].values()),
+                "verified_forward": False}
+    except _BAD_INPUT:
+        raise ValueError("Malformed forecast, snapshot or study") from None
+
+
+def _witness(receipts, key_hex, study_id, calendar, plan, markers, now):
+    try:
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+    except ImportError:
+        raise ValueError("Install the witness extra to check signed receipts") from None
+    key = Ed25519PublicKey.from_public_bytes(_hex(key_hex, 64))
+    data, receipt_id = _load(receipts)
+    _require(set(data) == {"format", "study_id", "registration", "captures"}
+             and data["study_id"] == study_id and isinstance(data["captures"], list),
+             "Malformed or unrelated forecast receipts")
+    registered = _verify(key, study_id, data["registration"], registration=True)
+    _require(calendar[_day(plan["through"])].decision <= registered < calendar[_day(plan["first_signal"])].opening
+             and registered <= now, "Missed registration deadline")
+    seen = set()
+    for signed in data["captures"]:
+        day = signed["date"]
+        _require(day in markers and day not in seen, "Unexpected or duplicate forecast receipt")
+        marker, opening = markers[day]
+        _require(signed["record_sha256"] == _digest(marker), "Witnessed a different forecast")
+        observed = _verify(key, study_id, signed)
+        _require(_clock(marker["completed_utc"]) <= observed < opening - _RESERVE and observed <= now,
+                 "Witness outside forecast deadline")
+        seen.add(day)
+    _require(seen == markers.keys(), "Missing forecast witness receipt")
+    return {"witness_key_id": hashlib.sha256(bytes.fromhex(key_hex)).hexdigest(),
+            "witness_evidence_id": receipt_id}
+
+
+def review_forecasts(market: EvidenceMarket, book: Path, study_id: str, *,
+                     receipts: Path | None = None, witness_key: str | None = None) -> dict:
+    """Grade every elapsed signal. Missing files keep their place in the dated schedule."""
+    from .shortlist import audit_shortlists
+
+    _require((receipts is None) == (witness_key is None), "Supply witness receipts and public key together")
+    now, book = _now(), Path(book)
+    try:
+        market, plan, days, dates, present = _open_study(market, book, study_id, now)
+        calendar = market.evidence._source.calendar
+        schedule, markers = {}, {}
+        history, missed, gaps = [], [], []
+        mature = scheduled_rows = recorded_rows = 0
+        for day, i in dates.items():
+            if day > market.as_of:
+                break
+            paths = _paths(book, day)
+            signal = day.isoformat()
+            finished = days[i + HORIZON] <= market.as_of
+            mature += finished
+            schedule[day] = None
+            if paths[0] in present:
+                record, marker = _checked(market, plan, study_id, days, i, paths, now)
+                markers[signal] = marker, calendar[days[i + 1]].opening
+                schedule[day] = {k: record[k] for k in ("probabilities", "shortlists")}
+                rows = record["snapshot"]["candidates"]
+                recorded_rows += len(rows)
+                identifier = _digest(marker)
+            else:
+                rows = market.candidates(i)
+                missed.append(signal)
+                identifier = None
+            scheduled_rows += len(rows)
+            selected = len(schedule[day]["shortlists"]["calls"]) if schedule[day] else None
+            if gap := decision_gap(market, i, rows, selected):
+                gaps.append(gap)
+            history.append([signal, market.at(i).input_id, identifier, len(rows), finished])
+        proof = (_witness(receipts, witness_key, study_id, calendar, plan, markers, now)
+                 if receipts is not None else {})
+        results = audit_shortlists(market, schedule, capital=plan["settings"]["capital"],
+                                   prior=plan["rise_prior"])
+        _require(set(book.iterdir()) == present, "Forecast directory changed during review")
+    except _BAD_INPUT:
+        raise ValueError("Malformed forecast, receipt or study") from None
+    limits = ["external_model_unverified", "charges_and_data_unverified", "outcomes_unwitnessed",
+              "independent_time_and_custody_unverified"]
+    if not proof:
+        limits.append("no_external_witness")
+    if market.synthetic:
+        limits.append("synthetic_inputs")
+    if len(schedule) != plan["windows"] or mature < len(schedule):
+        limits.append("study_in_progress")
+    if missed:
+        limits.append("missing_reservations")
+    if gaps:
+        limits.append("incomplete_decision_coverage")
+    return {
+        **results, **proof, "kind": "reserved_forecast_audit", "context": market.context(),
+        "study_id": study_id, "model_id": plan["model_id"], "cadence": plan["cadence"],
+        "evidence_id": _digest([study_id, market.evidence.input_id, history, proof, results]),
+        "primary": "disjoint.calls", "registration_witnessed": bool(proof),
+        "witnessed": bool(proof and markers), "witnessed_dates": len(markers) if proof else 0,
+        "limitations": limits,
+        "planned_dates": plan["windows"], "elapsed_dates": len(schedule),
+        "mature_dates": mature, "pending_dates": len(schedule) - mature, "recorded_dates": len(markers),
+        "missed_dates": missed, "recorded_rows": recorded_rows, "scheduled_rows": scheduled_rows,
+        "decision_coverage": decision_coverage(len(schedule), gaps),
+        "automatic_promotion": False, "probability_available": False,
+    }
+
+
+def write_forecast_demo(output: Path, venue: str) -> dict:
+    """Create a complete fictional book. Accept only the built-in market generator."""
+    from .demo import write_evidence_demo
+    from .evidence import load_evidence
+
+    folder = Path(output)
+    folder.mkdir(mode=0o700)
+    evidence, book = folder / "demo.evidence.json", folder / "demo.forecast-book"
+    demo = write_evidence_demo(evidence, venue)
+    market = load_evidence(evidence, _day(demo["last_date"])).market(selector="full")
+    _require(market.evidence._source.profile["synthetic"] is True, "Expected built-in fictional evidence")
+    days = market.sessions
+    base = len(days) - 12
+    training = market.at(base).market(selector="full")
+    model = _digest(["fictional-alternating-scores-v1", 0.6, 0.4])
+    result = prepare_forecasts(training, book, 6, model, days[base], .5, cadence=1)
+    for offset in range(6):
+        i = base + 1 + offset
+        decision = market.at(i).cutoff
+        snapshot = _record(market, days[i], decision.isoformat(), 3, HORIZON, None, economic=True)
+        supplied = {"format": 1, "date": days[i].isoformat(), "model_id": model,
+                    "record_sha256": snapshot["record_sha256"], "forecasts": []}
+        for j, row in enumerate(snapshot["candidates"]):
+            probability = (.6, .4)[(offset + j) % 2] if row["status"] == "WATCH" else None
+            supplied["forecasts"].append({"ticker": row["ticker"], "issuer": row["issuer"],
+                                          "probability": probability})
+        record = _reservation(market, result["plan"], result["study_id"], i, snapshot, supplied, decision)
+        path, receipt = _paths(book, days[i])
+        _save(path, record)
+        _save(receipt, _marker(market, days, i, record, decision))
+    return {"synthetic": True, "study_id": result["study_id"], "as_of": demo["last_date"],
+            "book": str(book), "evidence": str(evidence), "selector": "full",
+            "notice": "Fictional timestamps and alternating scores. No model was trained or validated."}

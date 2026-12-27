@@ -25,7 +25,7 @@ def parser():
     demo = commands.add_parser("demo", help="Generate synthetic daily bars")
     demo.add_argument("--output", type=Path, required=True)
     demo.add_argument("--market", choices=DEMO_MARKETS, default="india")
-    demo.add_argument("--format", choices=("csv", "evidence"), default="csv")
+    demo.add_argument("--format", choices=("csv", "evidence", "forecasts"), default="csv")
     importer = commands.add_parser("collect", help="Normalize local CSV exports")
     importer.add_argument("inputs", type=Path, nargs="+")
     importer.add_argument("--output", type=Path, required=True)
@@ -69,11 +69,15 @@ def parser():
         ("review-archive", "Compare multiple saved five-session screens"),
         ("prepare-study", "Freeze a prospective calendar and top-three study settings"),
         ("review-study", "Check a complete schedule against external witness receipts"),
+        ("prepare-forecasts", "Freeze a schedule and an external model identity before collecting scores"),
+        ("reserve-forecast", "Record the entire scored population and refusals before entry"),
+        ("review-forecasts", "Compare reserved shortlists after maturity and audit missed dates"),
         ("serve", "Expose the configured data to an MCP client over stdio"),
     ):
         sub = commands.add_parser(name, help=help_text)
         source = sub.add_mutually_exclusive_group(required=True)
-        if name not in {"prepare-study", "review-study", "review-notices"}:
+        forecast = name in {"prepare-forecasts", "reserve-forecast", "review-forecasts"}
+        if not forecast and name not in {"prepare-study", "review-study", "review-notices"}:
             source.add_argument("--data", type=Path, help="Local daily OHLCV CSV")
         source.add_argument("--evidence", type=Path, help="Versioned local evidence JSON")
         sub.add_argument("--selector", choices=("legacy", "full"), default="legacy")
@@ -92,11 +96,26 @@ def parser():
         if name == "paper-plan":
             sub.add_argument("--gross-move-pct", type=float,
                              help="Hypothetical percentage move from raw open to sale for a cost comparison")
-        if name in {"evaluate", "serve"}:
-            sub.add_argument("--snapshot", required=name == "evaluate", type=Path)
-        if name == "prepare-study":
+        if name in {"evaluate", "serve", "reserve-forecast"}:
+            sub.add_argument("--snapshot", required=name != "serve", type=Path)
+        if forecast:
+            sub.add_argument("--book", required=True, type=Path, help="Private forecast directory")
+            if name == "prepare-forecasts":
+                sub.add_argument("--model-id", required=True, help="SHA-256 of the frozen model")
+                sub.add_argument("--trained-through", type=date.fromisoformat, required=True)
+                sub.add_argument("--rise-prior", type=float, required=True)
+                sub.add_argument("--cadence", type=int, choices=(1, 5), default=5)
+            else:
+                sub.add_argument("--study-id", required=True)
+            if name == "reserve-forecast":
+                sub.add_argument("--forecasts", required=True, type=Path)
+            if name == "review-forecasts":
+                sub.add_argument("--receipts", type=Path)
+                sub.add_argument("--witness-key", help="Independently pinned public key as lowercase hex")
+        if name in {"prepare-study", "prepare-forecasts"}:
             sub.add_argument("--windows", required=True, type=int)
             sub.add_argument("--capital", type=float, default=100000.0)
+        if name == "prepare-study":
             sub.add_argument("--output", required=True, type=Path)
         if name == "review-study":
             sub.add_argument("--study", required=True, type=Path)
@@ -121,6 +140,9 @@ def parser():
 
 def run(args):
     if args.command == "demo":
+        if args.format == "forecasts":
+            from .forecasts import write_forecast_demo
+            return write_forecast_demo(args.output, args.market)
         if args.format == "evidence":
             from .demo import write_evidence_demo
             return write_evidence_demo(args.output, args.market)
@@ -181,6 +203,17 @@ def run(args):
     if args.command == "prepare-study":
         from .study import prepare_study
         return prepare_study(market, args.output, args.windows, args.capital)
+    if args.command == "prepare-forecasts":
+        from .forecasts import prepare_forecasts
+        return prepare_forecasts(market, args.book, args.windows, args.model_id, args.trained_through,
+                                 args.rise_prior, capital=capital, cadence=args.cadence)
+    if args.command == "reserve-forecast":
+        from .forecasts import reserve_forecast
+        return reserve_forecast(market, args.book, args.study_id, args.snapshot, args.forecasts)
+    if args.command == "review-forecasts":
+        from .forecasts import review_forecasts
+        return review_forecasts(market, args.book, args.study_id, receipts=args.receipts,
+                                witness_key=args.witness_key)
     if args.command == "review-study":
         from .study import review_study
         return review_study(market, args.study, args.receipts, args.snapshots,

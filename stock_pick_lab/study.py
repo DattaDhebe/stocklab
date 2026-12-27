@@ -15,7 +15,7 @@ from .evidence import EvidenceMarket, _require
 from .snapshot import _encode, _unique
 
 
-def _plan(market, windows, capital):
+def _plan(market, windows, capital, *, cadence=HORIZON):
     _require(type(windows) is int and 1 <= windows <= 2000, "Choose 1 to 2000 windows")
     _require(isinstance(market, EvidenceMarket) and market.benchmark and market.cost_bps is not None,
              "Supply dated evidence, a benchmark and a local cost assumption")
@@ -25,7 +25,7 @@ def _plan(market, windows, capital):
              and len(market.sessions) >= market.lookback,
              "Use a completed base session with full warmup and a standard decision time")
     terms = _terms(market, None, capital)
-    count = 1 + windows * HORIZON
+    count = 1 + (windows - 1) * cadence + HORIZON
     schedule = []
     for day, session in evidence._source.calendar.items():
         if day <= market.as_of:
