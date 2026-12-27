@@ -6,7 +6,7 @@ from decimal import Decimal
 from fractions import Fraction
 
 from .evidence import _require
-from .horizon_account_metrics import _value
+from .horizon_account_metrics import _book_sales, _value
 
 _INPUTS = {"profit", "sale_rise", "prior"}
 
@@ -140,7 +140,7 @@ class QuantityAudit:
     def report(self, book):
         samples = {key: _Summary() for key in ("all", "warmup", "main", "follow_up")}
         years = {year: _Summary() for year in sorted(self.years)}
-        sales = {(s["signal_date"], s["ticker"], s["issuer"]): s for s in book.sales}
+        sales = _book_sales(book)
         for key, order in self.orders.items():
             state, reason, _ = book.trail[key]
             if state in ("reservation", "entry"):

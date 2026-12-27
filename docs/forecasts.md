@@ -166,6 +166,14 @@ weekdays, including December 25. Use a reviewed venue calendar for research.
   is `unknown` and remains unverified. A review known to be pending or
   expired blocks recording for the affected five-session window. The
   file alone cannot prove all exchange sessions are present.
+- Each horizon's `reviewed_windows` counts overlapping starts with an
+  explicit review covering the signal decision and every following open
+  and decision through maturity. `from_current_signal` identifies a
+  window starting now. `first` and `last` show the corresponding local
+  opening, UTC deadline and terminal date, or null if none qualify.
+  The count respects the registration and cadence when a book is supplied.
+  It ignores elapsed wall time and prior reservations. A different start
+  after a review gap cannot substitute for a missed entry.
 
 With a book, inspect `calendar` in `forecast-status` for the original
 registration limits. A window has `registered: true` only on a scheduled
@@ -192,7 +200,9 @@ historical cutoff it ignores later scores. It reports the following.
   `wait_for_decision`, wait until `not_before_utc`. For `refresh_evidence`,
   load that completed signal date and check again. For `snapshot_required`,
   capture a fresh screen and run preflight. Resolve `calendar_unavailable`
-  against the original review records. With `schedule_exhausted`, there
+  against the original review records. This warning takes precedence
+  even before the decision if the known review blocks that window.
+  With `schedule_exhausted`, there
   is no remaining slot. Never backdate a snapshot.
 - `next_signal` gives the first scheduled session after the supplied
   date. `pending_outcomes` pairs each recorded signal with its fifth

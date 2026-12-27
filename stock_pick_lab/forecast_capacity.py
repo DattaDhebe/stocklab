@@ -7,7 +7,8 @@ from collections import Counter
 from . import forecasts
 from .economics import HORIZON
 from .evidence import EvidenceMarket, _require
-from .forecast_calendar import _PERIODS, _review, forecast_calendar
+from .forecast_calendar import _PERIODS, forecast_calendar
+from .forecast_calendar import unavailable as _calendar_blocks
 from .forecast_codec import STORED_OVERHEAD
 from .history import ForecastHistory
 from .validation import _digest
@@ -36,14 +37,6 @@ def _schedule(market, history, windows, cadence):
              "The capacity forecast requires the original calendar")
     _require(not history._inventory.later_recordings, "Use evidence through the latest recorded signal")
     return history.planned_indexes, history._inventory.cadence, info
-
-
-def _calendar_blocks(market, days, i):
-    if i == len(market.sessions) - 1:
-        return forecasts.unavailable(market, days, i)
-    calendar = market.evidence._source.calendar
-    return any(_review(calendar[days[j]], market.evidence.cutoff) in ("expired", "not_yet_known")
-               for j in range(i, i + HORIZON + 1))
 
 
 def _terminal_limits(indexes, days, history):
@@ -89,7 +82,7 @@ def _project(market, days, indexes, history, inventory, assumptions, limits):
             unavailable += 1
         elif i < current or max(clock, calendar[days[i]].decision) >= forecasts._cutoff(market, days, i):
             missed += 1
-        elif _calendar_blocks(market, days, i):
+        elif _calendar_blocks(market, days, i, now=clock):
             unavailable += 1
         else:
             future.add(i)

@@ -8,6 +8,7 @@ from decimal import Decimal, localcontext
 from .arithmetic import research_arithmetic
 from .evidence import _require
 from .gross_metrics import GrossSample
+from .horizon_account_metrics import _book_sales
 from .sale_labels import _plain
 from .validation import _digest
 
@@ -134,14 +135,15 @@ def match_returns(offers, books):
     matched = {}
     for method in ("spaced", "gross_fit"):
         book = books[method]
-        seen, sample = set(), GrossSample()
-        for sale, actual in zip(book.sales, book.price_returns, strict=True):
-            key = sale["signal_date"], sale["ticker"], sale["issuer"]
+        sample = GrossSample()
+        for (key, sale), actual in zip(_book_sales(book).items(), book.price_returns, strict=True):
             row = offers.get(key)
-            _require(key not in seen and row and type(sale["rank"]) is int and row["rank"] == sale["rank"]
+            _require(row and type(sale.get("rank")) is int and type(row.get("rank")) is int
+                     and 1 <= row["rank"] == sale["rank"] <= 3
                      and row["original"] == row["spaced"] == row["gross_fit"] == "kept",
                      "Funded return lacks a unique confirmed sale")
-            seen.add(key)
+            _require(type(actual) is Decimal and actual.is_finite() and (actual > 0) is sale["sale_rise"],
+                     "Gross return contradicts the funded sale")
             estimate = row["gross_estimate"]
             sample.add(estimate.original, estimate.corrected, actual, positive=True, joint=True,
                        active=estimate.active, status="completed")

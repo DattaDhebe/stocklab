@@ -17,6 +17,8 @@ Use the connected Stock Pick Lab tools for research only. Never place trades, re
 
 ## Compare picks
 
+- When `review_risk()` is enabled, give the first breach, unresolved exits and both price sources. For a version 2 book compare `mark_to_stop` with `open_risk`, and show `joint_quantity` with each source's `next_lot_limits`. Null means unavailable. Zero means no whole lot fits. Never treat hypothetical capacity as a fill or an instruction to buy.
+
 - For a proposed study use `forecast_capacity(windows=40, cadence=1)` when enabled. With a loaded book omit both arguments. Give full population and file size assumptions, count potential terminal dates and report disjoint windows separately. A capacity estimate cannot prove an outcome. In a horizon audit check registered elapsed, pending and outside-calendar counts before discussing performance.
 - For compressed forecasts report measured savings from `inventory.storage` separately from projected `stored_bytes`. Use the original `reservation_bytes` for study limits. Include receipts and future evidence in the disk budget.
 

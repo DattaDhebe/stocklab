@@ -6,16 +6,21 @@ import hashlib
 import json
 from datetime import timedelta
 from decimal import Decimal, Inexact, InvalidOperation, localcontext
+from fractions import Fraction
 from pathlib import Path
 
 from .arithmetic import research_arithmetic
+from .economics import _SALE_PRECISION, _venue_terms
 from .evidence import EvidenceMarket, _clock, _require, _unique
 from .provenance import implementation_pin
 from .quotes import _LIMIT, _compare, _decimal, _demo_pair, _listing, _threshold
+from .stop_budget import joint_check, stop_scenario
+from .stop_budget import money as _money
 
 _FIELDS = {"format", "synthetic", "session", "currency", "cash", "unpaid_income", "opening_equity",
            "prior_peak", "daily_loss_bps", "drawdown_bps", "max_gap_pct", "positions", "snapshots"}
 _POSITION = {"ticker", "issuer", "quantity"}
+_CAPS = {"max_exposure_bps", "max_open_risk_bps", "max_trade_risk_bps"}
 _SIDES = ("primary", "secondary")
 
 
@@ -26,18 +31,18 @@ def _digest(value):
     return hashlib.sha256(data.encode("ascii")).hexdigest()
 
 
-def _money(value):
-    return format(value, "f").rstrip("0").rstrip(".") if value % 1 else str(int(value))
-
-
 def _validate(data, market):
     evidence = market.evidence
-    _require(isinstance(data, dict) and _FIELDS <= data.keys() <= _FIELDS | {"proposal"}
-             and type(data["format"]) is int and data["format"] == 1 and type(data["synthetic"]) is bool,
-             "Expected a version 1 paper risk book")
+    _require(isinstance(data, dict) and type(data.get("format")) is int and data["format"] in (1, 2),
+             "Expected a version 1 or 2 paper risk book")
+    sizing = data["format"] == 2
+    caps = _CAPS if sizing else set()
+    required = _FIELDS | caps
+    _require(required <= data.keys() <= required | {"proposal"} and type(data["synthetic"]) is bool,
+             "Invalid paper risk book fields")
     _require(data["session"] == str(market.as_of) and data["currency"] == evidence.currency,
              "Use the selected session and its settlement currency")
-    for key in ("daily_loss_bps", "drawdown_bps"):
+    for key in {"daily_loss_bps", "drawdown_bps"} | caps:
         _require(type(data[key]) is int and 1 <= data[key] <= 10000, "Use limits of 1 to 10000 basis points")
     for key in ("cash", "unpaid_income", "opening_equity", "prior_peak"):
         _require(type(data[key]) in (int, Decimal) and 0 <= data[key] <= 10**30, "Invalid account balance")
@@ -50,8 +55,17 @@ def _validate(data, market):
     for i, row in enumerate(rows + ([data["proposal"]] if "proposal" in data else [])):
         proposal = i == len(rows)
         fields = _POSITION | {"stop", "entry_cost", "exit_cost"} if proposal else _POSITION
+        if sizing:
+            fields = _POSITION | ({"stop"} if proposal else {"entry", "entry_cost", "stop"})
         _require(isinstance(row, dict) and row.keys() == fields, "Invalid position or proposal fields")
         ticker, issuer = _listing(row, evidence.exchange)
+        if sizing:
+            _require(issuer not in requested.values(), "Use distinct issuers for holdings and the new proposal")
+            _require(all(type(row[k]) in (int, Decimal) and Decimal("1e-8") <= row[k] <= 10**12
+                         for k in (("stop",) if proposal else ("stop", "entry"))), "Invalid entry or stop")
+            if not proposal:
+                _require(type(row["entry_cost"]) in (int, Decimal) and 0 <= row["entry_cost"] <= 10**30,
+                         "Invalid holding cost")
         _require(ticker not in requested or proposal and requested[ticker] == issuer,
                  "Duplicate position or conflicting proposal issuer")
         requested[ticker] = issuer
@@ -60,6 +74,7 @@ def _validate(data, market):
         if proposal:
             _require(ticker in evidence.lots and qty % evidence.lots[ticker] == 0,
                      "Proposal must use a known whole lot")
+        if proposal and not sizing:
             _require(all(type(row[k]) in (int, Decimal) and 0 <= row[k] <= 10**30
                          for k in ("entry_cost", "exit_cost", "stop"))
                      and Decimal("1e-8") <= row["stop"] <= 10**12, "Invalid stop or paper costs")
@@ -68,7 +83,11 @@ def _validate(data, market):
 
 def _inventory(evidence, requested):
     day = evidence.as_of
-    if not evidence.calendar_current or day not in evidence._inventory:
+    # A later inspection may expose new problems. It cannot make a missing
+    # review available at the original session decision.
+    decision = evidence.standard_decision
+    if (not evidence.calendar_current or not evidence._source.calendar[day].valid_at(decision)
+            or day not in evidence._inventory or evidence._inventory[day] > decision):
         return ["calendar_or_actions_unknown"]
     for ticker, issuer in requested.items():
         if (evidence.issuers.get(ticker) != issuer
@@ -96,7 +115,7 @@ def _balance(data, prices, peak, scale, proposal_available):
     result = {"positions": marks, "equity": _money(total), "peak": _money(peak),
               "loss_from_open": _money(max(0, opening - total)), "drawdown": _money(peak - total),
               "daily_margin": _money(daily), "drawdown_margin": _money(drawdown), "breaches": breaches}
-    if proposal_available and (proposal := data.get("proposal")):
+    if data["format"] == 1 and proposal_available and (proposal := data.get("proposal")):
         price = prices[proposal["ticker"]]
         units = scale * proposal["quantity"]
         cash = price * units + proposal["entry_cost"]
@@ -153,6 +172,8 @@ def _entry(data, status, balances, protected):
 def _review(market, data, prior_risk_id):
     evidence = market.evidence
     requested = _validate(data, market)
+    fees = _venue_terms(market) if data["format"] == 2 else None
+    lot = evidence.lots[data["proposal"]["ticker"]] if fees and "proposal" in data else None
     holdings = {row["ticker"]: row["issuer"] for row in data["positions"]}
     eligibility = _inventory(evidence, holdings)
     separate = {k: v for k, v in requested.items() if k not in holdings}
@@ -186,10 +207,20 @@ def _review(market, data, prior_risk_id):
         proposal_reasons = proposal_issues.copy()
         prices, protection = _observations(pair, requested, clocks, holdings, reasons, proposal_reasons)
         protected.update(k for k, v in protection.items() if v["status"] != "clear")
+        if fees:
+            for holding in data["positions"]:
+                ticker = holding["ticker"]
+                carried = protection.get(ticker, {}).get("effective_stop")
+                if carried and Fraction(carried) != Fraction(holding["stop"]):
+                    protected.add(ticker)
+                    proposal_reasons.append(f"{ticker}/different_stop")
         balances = dict.fromkeys(_SIDES)
         if not reasons:
             for side in _SIDES:
                 balances[side], peaks[side] = _balance(data, prices[side], peaks[side], scale, not proposal_reasons)
+                if fees:
+                    stop_scenario(data, prices[side], balances[side], fees, lot, not proposal_reasons)
+                    protected.update(m["ticker"] for m in balances[side]["positions"] if m["stop_reached"])
             a, b = (set(balances[side]["breaches"]) for side in _SIDES)
             for name in sorted(a & b):
                 first.setdefault(name, pair["compared_at"])
@@ -199,15 +230,22 @@ def _review(market, data, prior_risk_id):
             incomplete_at = pair["compared_at"]
         status = "suspended" if first else "withheld" if incomplete_at else "clear"
         chain = _digest([chain, snapshot])
+        sizing = {}
+        if fees:
+            check, quantity = joint_check(data, status, balances, protected, fees.bps is not None)
+            sizing = {"joint_quantity": quantity, "unresolved_holdings": sorted(protected)}
+        else:
+            check = _entry(data, status, balances, protected)
         reviews.append({"risk_id": chain, "compared_at": pair["compared_at"], "status": status,
-                        "entry_check": _entry(data, status, balances, protected),
+                        "entry_check": check, **sizing,
                         "first_incomplete_at": incomplete_at, "reasons": reasons,
                         "proposal_reasons": proposal_reasons, "protection": protection, **balances})
 
     _require(prior_risk_id is None or any(r["risk_id"] == prior_risk_id for r in reviews),
              "The prior risk ID does not match this evidence, implementation and account history")
     return {
-        "kind": "portfolio_risk", "format": 1, "context": market.context(), "implementation": implementation,
+        "kind": "portfolio_risk", "format": data["format"], "context": market.context(), "implementation": implementation,
+        **({"costs": fees.report()} if fees else {}),
         "risk_id": chain, "prior_verified": prior_risk_id is not None,
         "synthetic": data["synthetic"] or evidence.synthetic, "trading_authority": False,
         "sources": dict(zip(_SIDES, sources, strict=True)), "status": reviews[-1]["status"],
@@ -216,7 +254,9 @@ def _review(market, data, prior_risk_id):
         "limitations": [
             "Retrospective checks on frozen opening balances and current-unit positions for one session.",
             "Source independence, opening balances, costs and completeness of supplied observations are unverified.",
-            "A stop scenario covers the proposal only. Gaps, slippage and losses on existing holdings may add risk.",
+            ("Whole lots use the supplied venue costs and five basis points of slippage per future leg. "
+             "Gaps, liquidity and other losses can exceed these estimates." if fees else
+             "A stop scenario covers the proposal only. Gaps, slippage and losses on existing holdings may add risk."),
             "A check cannot authorize an order, release cash, establish a fill or prove a realized return.",
         ],
     }
@@ -239,7 +279,7 @@ def review_risk(market: EvidenceMarket, path: Path, *, prior_risk_id: str | None
         # Amounts have at most 30 integer and 128 fractional places. Scaling raw
         # prices and adding 1000 positions still leaves room for exact bp limits.
         with localcontext() as ctx:
-            ctx.prec = 384
+            ctx.prec = _SALE_PRECISION
             ctx.traps[Inexact] = True
             result = _review(frozen, data, prior_risk_id)
         _require(frozen.reproject().evidence.input_id == original, "Market evidence changed during risk review")
@@ -248,12 +288,13 @@ def review_risk(market: EvidenceMarket, path: Path, *, prior_risk_id: str | None
         raise ValueError("Malformed paper account or quote reports") from None
 
 
-def write_risk_demo(output: Path, venue: str) -> dict:
+def write_risk_demo(output: Path, venue: str, *, sizing=False) -> dict:
     """Record a fictional loss and recovery with identical local-currency totals across venues."""
     snapshots = []
-    for offset, price in ((-120, 100), (-60, 90), (0, 105)):
+    for offset, price in ((-120, 100), (-60, 98 if sizing else 90), (0, 105)):
         pair = _demo_pair(venue)
-        pair["listings"] = pair["listings"][:1]
+        if not sizing:
+            pair["listings"] = pair["listings"][:1]
         compared = _clock(pair["compared_at"]) + timedelta(seconds=offset)
         pair["compared_at"] = compared.isoformat()
         for side in _SIDES:
@@ -262,6 +303,9 @@ def write_risk_demo(output: Path, venue: str) -> dict:
             report["quotes"] = [{**pair["listings"][0], "price": int(price / report["unit_scale"]),
                                  "event_at": (compared - timedelta(seconds=5)).isoformat(),
                                  "received_at": (compared - timedelta(seconds=3)).isoformat()}]
+            if sizing:
+                report["quotes"].append({**report["quotes"][0], **pair["listings"][1],
+                                         "price": (40 if side == "primary" else 40.5) / report["unit_scale"]})
         snapshots.append(pair)
     holding = {**pair["listings"][0], "quantity": 100}
     data = {"format": 1, "synthetic": True, "session": pair["session"], "currency": report["currency"],
@@ -269,8 +313,13 @@ def write_risk_demo(output: Path, venue: str) -> dict:
             "daily_loss_bps": 500, "drawdown_bps": 1000, "max_gap_pct": 2,
             "positions": [holding], "snapshots": snapshots,
             "proposal": {**holding, "stop": int(95 / report["unit_scale"]), "entry_cost": 0, "exit_cost": 10}}
+    if sizing:
+        scale = report["unit_scale"]
+        holding.update(entry=int(101 / scale), entry_cost=2, stop=int(96 / scale))
+        data.update(format=2, max_open_risk_bps=550, max_trade_risk_bps=350, max_exposure_bps=9000,
+                    proposal={**pair["listings"][1], "quantity": 200, "stop": int(35 / scale)})
     with Path(output).open("x", encoding="utf-8", newline="\n") as stream:
         json.dump(data, stream, indent=2, allow_nan=False)
         stream.write("\n")
-    return {"format": "risk", "market": venue, "exchange": report["exchange"], "synthetic": True,
+    return {"format": "risk-sizing" if sizing else "risk", "market": venue, "exchange": report["exchange"], "synthetic": True,
             "as_of": data["session"], "output": str(output)}

@@ -95,8 +95,9 @@ At least one minute with positive volume must support each extreme.
    That close must be at most the mean of the prior 20 closes plus three ATR.
 4. Distance is the larger of twice ATR and the signal close minus the lowest
    low of the final five bars plus one quarter ATR. Distance cannot exceed
-   10% of the close. The stop is close minus distance. The target is close
-   plus the reward multiple times the unrounded distance.
+   10% of the close. Subtract the distance and round to the recorded stop.
+   A rounded stop more than 10% below the close also fails `stop_risk`.
+   The target is close plus the reward multiple times the unrounded distance.
 
 The first matching pattern wins.
 

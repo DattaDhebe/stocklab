@@ -85,8 +85,9 @@ class _Terms:
             "slippage_bps_each_side": 5 * self.multiple,
         }
         if self.charges:
-            report.update(charges=self.charges.profile(), charge_multiplier=self.multiple,
-                          benchmark_gross_notional=float(self.benchmark_gross))
+            report.update(charges=self.charges.profile(), charge_multiplier=self.multiple)
+            if self.benchmark_gross is not None:
+                report["benchmark_gross_notional"] = float(self.benchmark_gross)
             if self.charges.session:
                 report["billing_scope"] = "Per position and exchange session. No cross-position aggregation."
         return report
@@ -131,6 +132,12 @@ def _lot(value):
 def _terms(market, cost_bps, capital, multiple=1):
     if type(capital) not in (int, float) or not .01 <= capital <= 1e15:
         raise ValueError("capital must be between 0.01 and 1e15 in local currency")
+    terms = _venue_terms(market, cost_bps, multiple)
+    return replace(terms, benchmark_gross=_decimal(capital) / 10) if terms.charges else terms
+
+
+def _venue_terms(market, cost_bps=None, multiple=1):
+    """Compile the local fee and quote rules independently of any benchmark allocation."""
     profile = getattr(market, "charges", None)
     evidence = getattr(market, "evidence", None)
     source = getattr(evidence, "_source", None)
@@ -155,8 +162,7 @@ def _terms(market, cost_bps, capital, multiple=1):
     if type(scale) not in (int, float) or not 1e-9 <= scale <= 1e9:
         raise ValueError("unit_scale must be between 1e-9 and 1e9")
     lot = _lot(getattr(market, "lot_size", 1))
-    return _Terms(cost_bps, _decimal(scale), lot, **taxes, multiple=multiple, charges=charges,
-                  benchmark_gross=_decimal(capital) / 10 if charges else None)
+    return _Terms(cost_bps, _decimal(scale), lot, **taxes, multiple=multiple, charges=charges)
 
 
 def _reservation_cost(terms, price, quantity, stop):
@@ -245,8 +251,12 @@ def _sensitivity_bill(terms, side, gross):
         return terms.charges.assess(side, gross, terms.multiple)
     rate = terms.buy_cost if side == "buy" else terms.sell_cost
     total = gross * rate
-    fee = gross * _decimal(terms.bps) * terms.multiple / 20_000
-    return ChargeBill((("fee", fee), ("tax", total - fee)), total)
+    # Apply each rate directly. A split-adjusted gross can be a repeating
+    # decimal, so subtracting separately rounded amounts can invent a tax.
+    fee = gross * (_decimal(terms.bps) * terms.multiple / 20_000)
+    tax_bps = terms.buy_tax_bps if side == "buy" else terms.sell_tax_bps
+    tax = gross * (_decimal(tax_bps) * terms.multiple / 10_000)
+    return ChargeBill((("fee", fee), ("tax", tax)), total)
 
 
 def _sensitivity_case(terms, plan, opening, sale, *, same_session=False):

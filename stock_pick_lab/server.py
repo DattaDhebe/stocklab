@@ -45,6 +45,7 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
             """Review paired marks, sticky loss limits and paper entry checks from the startup book.
 
             Report the first breach or incomplete observation, both valuations and any protection triggers.
+            For version 2, give joint_quantity and each source's next_lot_limits. Null means unavailable.
             Never treat a clear check as an order or fill.
             """
             return saved_risk

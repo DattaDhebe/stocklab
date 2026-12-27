@@ -7,7 +7,8 @@ from datetime import datetime, timedelta
 from fractions import Fraction
 from math import isfinite
 
-from .evidence import _require
+from .evidence import _lot, _require
+from .intraday import _SCALE, _within_stop_limit
 
 _DECISION = timedelta(seconds=10)
 _SIZING_WAIT = 5
@@ -66,6 +67,9 @@ class _Holding:
 
 def fee(panel, price, quantity, *, stress=1, sale=False):
     """Round each proportional side up to a tick, then stress the complete invoice."""
+    _require(type(panel.cost_bps) is int and 0 <= panel.cost_bps <= 1000
+             and type(panel.fixed_fee) is int and 0 <= panel.fixed_fee <= 10**12 * _SCALE,
+             "Expected integer basis points and a fixed fee in nonnegative integer ticks")
     _require(type(stress) is int and stress in (1, 2) and type(sale) is bool
              and type(price) is int and price > 0 and type(quantity) is int and quantity > 0,
              "Expected positive integer ticks and shares and a supported cost case")
@@ -74,9 +78,14 @@ def fee(panel, price, quantity, *, stress=1, sale=False):
 
 def _size(panel, cash, row, price, stress, cap=None):
     """Require a funded whole lot, bounded loss and at least equal reward after charges."""
+    _require(type(cash) is int and cash >= 0 and (cap is None or type(cap) is int and cap >= 0)
+             and all(type(n) is int and n > 0 for n in (price, row.close, row.stop, row.target)),
+             "Expected integer cash, protection and price ticks and a whole-share limit")
+    if not _within_stop_limit(row.close, row.close - row.stop):
+        return 0, "stop_risk"
     if not row.stop < price < row.target:
         return 0, "outside_levels"
-    lot = panel.lots[row.ticker]
+    lot = _lot(panel.lots[row.ticker])
     upper = min(cash // (10 * price), cash // (200 * (price - row.stop)))
     high = (min(cap, upper) if cap is not None else upper) // lot
     low = 0
@@ -96,6 +105,19 @@ def _size(panel, cash, row, price, stress, cap=None):
     loss = debit - row.stop * qty + fee(panel, row.stop, qty, stress=stress, sale=True)
     gain = row.target * qty - fee(panel, row.target, qty, stress=stress, sale=True) - debit
     return (qty, None) if gain >= loss else (0, "payoff")
+
+
+def _traded(bar):
+    _require(type(bar.volume) is int and 0 <= bar.volume < 10**18, "Expected whole-share volume")
+    return bool(bar.volume)
+
+
+def _checked_bar(bar):
+    """Check only a completed minute, never the future range of a sizing print."""
+    _traded(bar)
+    _require(all(type(n) is int and n > 0 for n in (bar.open, bar.low, bar.high, bar.close)),
+             "Expected positive integer quote ticks")
+    return bar
 
 
 def _event(row, minute, kind, status, reason, **detail):
@@ -177,7 +199,7 @@ class _Account:
             if self.receipt(j, bars[j]) > boundary:
                 reason = "intervening_late"
                 break
-            bar = bars[j].bar
+            bar = _checked_bar(bars[j].bar)
             if bar.volume and (bar.low <= row.stop or bar.high >= row.target):
                 reason = "intervening_touch"
                 break
@@ -185,7 +207,7 @@ class _Account:
         price = cost_test = None
         quantity = 0
         if not reason:
-            if minute.open_us is None or not minute.bar.volume:
+            if minute.open_us is None or not _traded(minute.bar):
                 reason = "sizing_unobserved"
             elif self.at(i) + timedelta(microseconds=minute.open_us) > boundary:
                 reason = "sizing_late"
@@ -216,8 +238,9 @@ class _Account:
         available = self.receipt(i, minute)
         self.record_time(available)
         self.free = max(self.free, available)
-        capacity = minute.bar.volume // 1000
-        price = minute.bar.open if minute.bar.volume else None
+        bar = _checked_bar(minute.bar)
+        capacity = bar.volume // 1000
+        price = bar.open if bar.volume else None
         reason, charge = None, 0
         if price is None:
             reason = "execution_unobserved"
@@ -244,7 +267,7 @@ class _Account:
         received = self.receipt(i, minute)
         held.available = max(held.available, received)
         self.record_time(held.available)
-        bar = minute.bar
+        bar = _checked_bar(minute.bar)
         due = i >= self.liquidate and (i - self.liquidate) % 5 == 0
         protection = None
         if bar.volume and bar.low <= row.stop:

@@ -20,6 +20,7 @@ _OPTIONAL = {"held_quantity", "target_refusal_received_at", "retry_opened_at"}
 _ATTEMPT = {"date", "reason", "raw", "slipped", "opening", "stop", "target", "stop_gap_per_share",
             "target_capped", "target_cap_per_share", "available_shares", "required_shares", "blocked_by",
             "opened_at", "after_refusal"}
+_ACTION = {"date", "kind", "shares_before", "shares_after", "stop", "target"}
 
 
 def _whole(value):
@@ -28,6 +29,19 @@ def _whole(value):
 
 def _price(value):
     return type(value) in (int, float) and 0 < value <= float_info.max
+
+
+def _nonnegative(value):
+    return type(value) in (int, float) and 0 <= value <= float_info.max
+
+
+def _bill(value):
+    # Only the lines map permits custom names. Both invoices are also
+    # verified against the original terms before releasing any cash.
+    return (type(value) is dict and value.keys() == {"lines", "total"} and _nonnegative(value["total"])
+            and type(value["lines"]) is dict
+            and all(type(k) is str and k and _nonnegative(v)
+                    for k, v in value["lines"].items()))
 
 
 def _date(value):
@@ -69,7 +83,8 @@ def _shares(sale, purchase, exit_day):
     previous, shares = None, sale["quantity"]
     adjustments = {}
     for item in changes:
-        _require(type(item) is dict, "Invalid exit adjustment")
+        _require(type(item) is dict and _price(item.get("stop")) and _price(item.get("target")),
+                 "Invalid exit adjustment")
         day = _date(item.get("date"))
         _require(purchase <= day <= exit_day and (not previous or day > previous),
                  "Out-of-order exit adjustments")
@@ -78,11 +93,14 @@ def _shares(sale, purchase, exit_day):
         _require(_same(item.get("shares_before"), before), "Inconsistent pre-action quantity")
         if item.get("kind") == "split":
             n, d = item.get("numerator"), item.get("denominator")
-            _require(_whole(n) and _whole(d) and n != d and (before * n) % d == 0, "Invalid split at exit")
+            _require(item.keys() == _ACTION | {"numerator", "denominator"}
+                     and _whole(n) and _whole(d) and n != d and (before * n) % d == 0, "Invalid split at exit")
             if before:
                 shares = before * n // d
         else:
-            _require(item.get("kind") == "dividend" and _price(item.get("amount")), "Invalid sale distribution")
+            _require(item.keys() == _ACTION | {"amount", "credit"} and item.get("kind") == "dividend"
+                     and _price(item.get("amount")) and _nonnegative(item.get("credit")),
+                     "Invalid sale distribution")
         _require(_same(item.get("shares_after"), shares if before else 0), "Inconsistent post-action quantity")
         adjustments[day] = shares
     _require(shares == sale["exit_quantity"], "Partial or inconsistent sale quantity")
@@ -90,6 +108,7 @@ def _shares(sale, purchase, exit_day):
 
 
 def _trail(sale, start, end, funded, adjustments):
+    known = _clock(sale.get("label_available_at"))
     attempts = sale.get("attempts")
     _require(type(attempts) is list and 1 <= len(attempts) <= 90
              and all(type(a) is dict and a.keys() <= _ATTEMPT for a in attempts), "Missing or disputed exit attempts")
@@ -105,6 +124,7 @@ def _trail(sale, start, end, funded, adjustments):
                  "Incomplete exit retry timing")
         if len(attempts) > 1:
             refusal = _clock(sale["target_refusal_received_at"])
+            _require(refusal <= known, "Target refusal after the sale label")
         else:
             _require(sale["target_refusal_received_at"] is sale["retry_opened_at"] is None,
                      "Unexpected target retry clock")
@@ -119,6 +139,8 @@ def _trail(sale, start, end, funded, adjustments):
         needed, available = attempt.get("required_shares"), attempt.get("available_shares")
         _require(start <= day <= end and (previous is None or day > previous)
                  and all(_price(x) for x in (raw, opening, stop, limit, attempt.get("slipped")))
+                 and type(attempt.get("target_capped")) is bool
+                 and all(_nonnegative(attempt.get(k)) for k in ("stop_gap_per_share", "target_cap_per_share"))
                  and stop < limit and attempt["slipped"] < raw, "Invalid exit dates or prices")
         previous = day
         held = next((q for d, q in reversed(adjustments.items()) if d <= day), sale["quantity"])
@@ -137,7 +159,7 @@ def _trail(sale, start, end, funded, adjustments):
             retries.append(attempt["date"])
         if timed and reason == "target_retry":
             opened = _clock(attempt.get("opened_at"))
-            _require((previous_open is None or opened > previous_open)
+            _require(opened <= known and (previous_open is None or opened > previous_open)
                      and attempt.get("after_refusal") is (opened > refusal)
                      and (block != "target_retry_not_yet_known" or opened <= refusal)
                      and (not final or opened > refusal and sale["retry_opened_at"] == attempt["opened_at"]),
@@ -172,10 +194,11 @@ def check_receipt(sale, *, funded=False):
              and all(_price(sale.get(k)) for k in ("entry", "exit", "outlay", "initial_stop", "initial_target"))
              and _same(sale.get("held_quantity", 0), 0), "Invalid completed exit quantities or prices")
     _require(sale.get("charge_timing") == ("same_session" if start == end else "separate_sessions")
-             and all(type(sale.get(k)) is dict for k in ("sale_labels", "buy_charges", "sell_charges"))
+             and all(_bill(sale[k]) for k in ("buy_charges", "sell_charges"))
+             and all(_nonnegative(sale[k]) for k in ("costs", "distributions"))
+             and type(sale["sale_labels"]) is dict
              and type(sale["sale_labels"].get("economic")) is dict,
              "Unverified exit labels or billing")
-    _clock(sale.get("label_available_at"))
     _grade(sale)
     _trail(sale, start, end, funded, _shares(sale, start, end))
 

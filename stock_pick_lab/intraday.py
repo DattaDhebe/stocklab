@@ -108,6 +108,10 @@ def _pattern(prior, bar, mean):
     return None
 
 
+def _within_stop_limit(close, distance):
+    return 10 * distance <= close
+
+
 def _setup(bars, minimum, reward):
     prior, bar = bars[:-1], bars[-1]
     volume = sum(b.volume for b in prior)
@@ -119,11 +123,15 @@ def _setup(bars, minimum, reward):
               for a, b in zip(bars[-15:-1], bars[-14:], strict=True)]
     atr = Fraction(sum(ranges), 14)
     distance = max(2 * atr, bar.close - min(b.low for b in bars[-5:]) + atr / 4)
+    # The simulated order uses the recorded stop. Rounding down by a
+    # fraction of a tick must not take its loss beyond the original limit.
+    stop = round(bar.close - distance)
     pattern = _pattern(prior, bar, mean)
     checks = {
         "relative_volume": relative >= 1, "turnover": turnover >= minimum,
         "signal_range": bar.high > bar.low, "atr_risk": 0 < 30 * atr <= bar.close,
-        "extended": bar.close <= mean + 3 * atr, "stop_risk": 10 * distance <= bar.close,
+        "extended": bar.close <= mean + 3 * atr,
+        "stop_risk": _within_stop_limit(bar.close, max(distance, bar.close - stop)),
         "no_pattern": pattern is not None,
     }
     reasons = [name for name, passed in checks.items() if not passed]
@@ -135,8 +143,8 @@ def _setup(bars, minimum, reward):
     }
     if reasons:
         return None, None, None, reasons, metrics
-    # Round each recorded level once. A rounded stop never feeds the target.
-    stop, target = round(bar.close - distance), round(bar.close + reward * distance)
+    # Keep the target independent of the rounded stop.
+    target = round(bar.close + reward * distance)
     _require(0 < stop < bar.close < target, "Insufficient quote precision for distinct recorded levels")
     return pattern, stop, target, reasons, metrics
 

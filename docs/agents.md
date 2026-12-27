@@ -338,6 +338,13 @@ client authorized to see them.
 > Explain what changed after prices recovered. Flag gaps in either source
 > and tell me whether the earlier observations were checked on restart.
 
+For a [version 2 book](portfolio_risk.md#size-a-new-position), try this prompt.
+
+> How much could the existing holdings lose from today's marks at their
+> stops? Compare that with the risk since entry. Show which limit prevents
+> the next whole lot under each price report. Give the number of shares
+> that would fit both calculations, and flag any unresolved exits first.
+
 When connected to a [profit forecast book](profit.md), an agent can now
 inspect the most recent fully elapsed [sale simulation](picks.md#check-the-last-sale).
 

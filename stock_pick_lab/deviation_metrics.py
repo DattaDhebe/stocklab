@@ -5,6 +5,7 @@ from decimal import Decimal, localcontext
 
 from .arithmetic import research_arithmetic
 from .evidence import _require
+from .horizon_account_metrics import _book_sales
 from .horizon_comparison import _prediction
 from .horizon_metrics import _ratio
 from .horizon_recovery_metrics import _sensitivity
@@ -152,18 +153,16 @@ def funded_sales(offers, books):
 def _match_sales(offers, books, sample_type, validate, projections, active):
     results = {}
     for name in sample_type.names[2:]:
-        sample, seen = sample_type(), set()
-        for sale in books[name].sales:
-            key = sale["signal_date"], sale["ticker"], sale["issuer"]
+        sample = sample_type()
+        for key, sale in _book_sales(books[name]).items():
             offer = offers.get(key)
-            _require(key not in seen and isinstance(offer, dict) and sale.get("status", "completed") == "completed"
+            _require(isinstance(offer, dict)
                      and type(sale.get("rank")) is int and type(offer.get("rank")) is int
                      and 1 <= sale["rank"] == offer["rank"] <= 3
                      and (offer.get("ticker"), offer.get("issuer")) == key[1:]
                      and offer.get("original") == offer.get(name) == "kept",
                      "Funded sale lacks a unique confirmed forecast")
             validate(offer)
-            seen.add(key)
             sample.add(offer[projections], "completed", sale["sale_rise"], sale["net_pnl"],
                        adjusted=offer[active])
         results[name] = sample.report()

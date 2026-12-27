@@ -41,6 +41,56 @@ def window_digest(market, index, *, through=None):
     return _digest([_row(day, schedule[day], decision) for day in days if through is None or day <= through])
 
 
+def _scheduled(plan, offset):
+    return 0 <= offset < plan["cadence"] * plan["windows"] and offset % plan["cadence"] == 0
+
+
+def _reviewed_windows(evidence, days, reviews, signal_review, plan, offset, registered):
+    """Count overlapping prospective windows under the reviews visible at this decision.
+
+    Scan backwards so one run length covers all horizons. An opening after a
+    gap belongs to its own signal, never to the signal that preceded the gap.
+    """
+    schedule = evidence._source.calendar
+    first, last = {}, {}
+    counts = dict.fromkeys(_PERIODS, 0)
+    horizons = _PERIODS if plan is None or "horizon_policy" in plan else {"direction": HORIZON}
+    run = 0
+    for i in reversed(range(len(days))):
+        run = run + 1 if reviews[i] == "current" else 0
+        if not run or (reviews[i - 1] if i else signal_review) != "current":
+            continue
+        if plan is not None and not _scheduled(plan, offset + i):
+            continue
+        signal = days[i - 1] if i else evidence.as_of
+        if schedule[signal].decision >= schedule[days[i]].opening - BUFFER:
+            continue
+        for name, length in horizons.items():
+            if run < length or (registered is not None and i + length > registered):
+                continue
+            counts[name] += 1
+            first[name] = i
+            last.setdefault(name, i)
+
+    def describe(i, length):
+        if i is None:
+            return None
+        signal = days[i - 1] if i else evidence.as_of
+        opening = schedule[days[i]].opening
+        return {
+            "signal_date": str(signal), "decision_utc": schedule[signal].decision.isoformat(),
+            "entry_date": str(days[i]), "open_utc": opening.isoformat(),
+            "open_local": opening.astimezone(evidence._source.zone).isoformat(),
+            "complete_before_utc": (opening - BUFFER).isoformat(), "terminal_date": str(days[i + length - 1]),
+        }
+
+    return {
+        name: {"count": counts[name], "from_current_signal": first.get(name) == 0,
+               "first": describe(first.get(name), length), "last": describe(last.get(name), length)}
+        for name, length in _PERIODS.items()
+    }
+
+
 def forecast_calendar(market, *, plan=None):
     """Describe a single decision. Future prices, results and trading weekdays are never inferred."""
     _require(isinstance(market, EvidenceMarket) and market.as_of == market.sessions[-1]
@@ -55,13 +105,18 @@ def forecast_calendar(market, *, plan=None):
     rows = [_row(day, schedule[day], cutoff) for day in days]
     reviews = [row[4] for row in rows]
     known = next((i for i, review in enumerate(reviews) if review != "current"), count)
+    current = schedule[market.as_of]
+    signal_review = ("unknown" if current.calendar_start is None else
+                     "current" if current.valid_at(cutoff) else "unavailable")
     registered = None
+    offset = 0
     scheduled = False
     if plan is not None:
         through = plan["horizon_calendar"]["through"] if "horizon_calendar" in plan else plan["last_exit"]
         registered = sum(str(day) <= through for day in days)
         offset = len(ev.sessions) - 1 - supplied.index(_day(plan["first_signal"]))
-        scheduled = 0 <= offset < plan["cadence"] * plan["windows"] and offset % plan["cadence"] == 0
+        scheduled = _scheduled(plan, offset)
+    reviewed = _reviewed_windows(ev, days, reviews, signal_review, plan, offset, registered)
 
     def deadline(n, *, include_past=False):
         dates = supplied if include_past else days
@@ -76,6 +131,7 @@ def forecast_calendar(market, *, plan=None):
             "sessions": length, "missing_sessions": max(0, length - count),
             "terminal_date": str(days[length - 1]) if count >= length else None,
             "review": review, "last_deadline_utc": deadline(length),
+            "reviewed_windows": reviewed[name],
             "last_supplied_deadline_utc": deadline(length, include_past=True),
             "missing_with_followup": max(0, length + HORIZON - count),
             "last_deadline_with_followup_utc": deadline(length + HORIZON),
@@ -89,9 +145,6 @@ def forecast_calendar(market, *, plan=None):
         entry = {"date": str(days[0]), "open_local": first.opening.astimezone(ev._source.zone).isoformat(),
                  "open_utc": first.opening.isoformat(), "complete_before_utc": (first.opening - BUFFER).isoformat(),
                  "decision_utc": first.decision.isoformat(), "review": reviews[0]}
-    current = schedule[market.as_of]
-    signal_review = ("unknown" if current.calendar_start is None else
-                     "current" if current.valid_at(cutoff) else "unavailable")
     return {
         "kind": "forecast_calendar", "signal_date": str(market.as_of), "decision_utc": cutoff.isoformat(),
         "planning_only": True,
@@ -105,24 +158,39 @@ def forecast_calendar(market, *, plan=None):
         "limitations": [
             "Dates supplied by the venue file. A missing session cannot be detected from this file alone.",
             "Deadlines are exclusive calendar limits. They cannot authorize recording or prove calendar coverage.",
+            ("Reviewed windows count possible starts from this decision, subject to any registered schedule. "
+             "They may overlap and do not account for live time or previous reservations."),
             "The optional follow-up counts five further dates for a separate study starting at maturity.",
         ],
     }
 
 
-def unavailable(market, days, index):
-    """An explicitly unusable direction window blocks a fresh reservation."""
+def unavailable(market, days, index, *, now=None):
+    """Check a fixed direction window using only the review visible at its decision or earlier."""
+    if index + HORIZON >= len(days):
+        return True
     schedule = market.evidence._source.calendar
     decision = schedule[days[index]].decision
-    return not schedule[days[index]].valid_at(decision) or any(
-        _review(schedule[d], decision) in ("expired", "not_yet_known")
-        for d in days[index + 1:index + HORIZON + 1])
+    cutoff = market.evidence.cutoff
+    if now is not None:
+        cutoff = min(cutoff, now)
+    # A live clock ahead of the evidence never reveals later review terms.
+    # For historical decisions use the original clock, even on a newer book.
+    if decision <= cutoff:
+        if not schedule[days[index]].valid_at(decision):
+            return True
+        cutoff = decision
+        start = index + 1
+    else:
+        start = index
+    return any(_review(schedule[d], cutoff) in ("expired", "not_yet_known")
+               for d in days[start:index + HORIZON + 1])
 
 
 def recording_step(market, days, dates, now, recorded):
     """Locate the next unexpired scheduled decision, without rolling a late signal to a later opening."""
     schedule = market.evidence._source.calendar
-    for day, i in dates.items():
+    for day, i in sorted(dates.items()):
         if day < market.as_of or (day == market.as_of and recorded):
             continue
         deadline = schedule[days[i + 1]].opening - BUFFER
@@ -131,7 +199,7 @@ def recording_step(market, days, dates, now, recorded):
             continue
         state = ("wait_for_decision" if now < decision else
                  "snapshot_required" if day == market.as_of else "refresh_evidence")
-        if state == "snapshot_required" and unavailable(market, days, i):
+        if unavailable(market, days, i, now=now):
             state = "calendar_unavailable"
         return {"state": state, "signal_date": str(day), "entry_date": str(days[i + 1]),
                 "not_before_utc": decision.isoformat(), "complete_before_utc": deadline.isoformat()}

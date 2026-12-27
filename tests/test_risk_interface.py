@@ -45,6 +45,24 @@ class RiskInterfaceTests(unittest.TestCase):
     def invoke(self, *args):
         return run(self.cli.parse_args(list(args)))
 
+    def test_sizing_demo_uses_each_venues_lots_and_both_quote_reports(self):
+        expected = {"india": [103, 101, 37], "uk": [101, 99, 36],
+                    "japan": [100, 100, 0], "us": [105, 103, 38]}
+        for venue, caps in expected.items():
+            with self.subTest(venue=venue):
+                evidence, _ = _demo(self.cli, self.root, venue)
+                book = self.root / f"{venue} sizing.json"
+                demo = self.invoke("demo", "--market", venue, "--format", "risk-sizing", "--output", str(book))
+                self.assertEqual(demo["format"], "risk-sizing")
+                report = self.invoke("review-risk", *_inputs(evidence, book))
+                self.assertEqual(report["format"], 2)
+                self.assertEqual([r["joint_quantity"] for r in report["reviews"]], caps)
+                for r in report["reviews"]:
+                    proposals = [r[side]["proposal"] for side in ("primary", "secondary")]
+                    self.assertEqual(min(p["capacity"] for p in proposals), r["joint_quantity"])
+                    self.assertTrue(all(p["next_lot_limits"] for p in proposals))
+                    self.assertTrue(all(p["lot"] == (100 if venue == "japan" else 1) for p in proposals))
+
     def test_four_venues_keep_the_original_suspension_after_recovery(self):
         identifiers = set()
         for venue in ("india", "japan", "uk", "us"):
@@ -119,6 +137,27 @@ class RiskInterfaceTests(unittest.TestCase):
 
 @unittest.skipUnless(HAS_MCP, "Install the mcp extra to exercise the agent connection")
 class AgentRiskTests(unittest.IsolatedAsyncioTestCase):
+    async def test_read_only_sizing_review_preserves_zero_and_unknown(self):
+        with TemporaryDirectory() as folder:
+            cli, root = parser(), Path(folder)
+            evidence, _ = _demo(cli, root, "japan")
+            book = root / "sizing.json"
+            run(cli.parse_args(["demo", "--market", "japan", "--format", "risk-sizing", "--output", str(book)]))
+            data = json.loads(book.read_bytes())
+            data["snapshots"][0]["secondary"]["quotes"].pop()
+            book.write_text(json.dumps(data), encoding="utf-8")
+            args = _inputs(evidence, book)
+            expected = run(cli.parse_args(["review-risk", *args]))
+            self.assertEqual([r["joint_quantity"] for r in expected["reviews"]], [None, 100, 0])
+            params = StdioServerParameters(command=CLI[0], args=[*CLI[1:], "serve", *args])
+            async with stdio_client(params) as streams, ClientSession(*streams) as client:
+                await client.initialize()
+                tool, = [t for t in (await client.list_tools()).tools if t.name == "review_risk"]
+                self.assertTrue(tool.annotations.readOnlyHint)
+                self.assertIn("joint_quantity", json.dumps(tool.outputSchema))
+                result = await client.call_tool(tool.name, {})
+                self.assertEqual(result.structuredContent, expected)
+
     async def test_stdio_returns_the_pinned_startup_review_without_reading_client_paths(self):
         folder = TemporaryDirectory()
         self.addCleanup(folder.cleanup)

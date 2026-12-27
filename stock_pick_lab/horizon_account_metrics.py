@@ -81,7 +81,32 @@ def _read(sales, venues, issuers):
                                            ("net_pnl", "gross_pnl", "charges", "net_return"))
         _require(charges >= 0 and gross - charges == net and (net > 0) == (net_return > 0)
                  and (net < 0) == (net_return < 0), "Inconsistent sale amounts")
+        if "repriced" in row:
+            # This optional comparison prices the same fills. It cannot carry
+            # an alternative order disposition or stand in for a second sale.
+            changed = row["repriced"]
+            _require(type(changed) is tuple and len(changed) == 4
+                     and all(type(x) is Fraction for x in changed[:3]) and type(changed[3]) is bool
+                     and changed[1] >= 0 and gross + changed[0] - changed[1] == changed[2],
+                     "Inconsistent fixed-fill comparison")
         indexed[key] = _Sale(row, net, charges, net_return)
+    return indexed
+
+
+def _book_sales(book):
+    """Read the same validated sales for each funded forecast comparison, in booking order."""
+    indexed = {(str(day), ticker, issuer): sale.row
+               for (day, ticker, issuer), sale in _read(book.sales, set(), {}).items()}
+    trail = getattr(book, "trail", None)
+    if trail is not None:
+        _require(isinstance(trail, dict), "Invalid funded dispositions")
+        for key, event in trail.items():
+            _require(type(event) is tuple and len(event) == 3
+                     and (event[0] == "completed") == (key in indexed), "Conflicting funded disposition")
+        for key, sale in indexed.items():
+            event = trail.get(key)
+            _require(event and type(event[2]) is int and event[2] == sale.get("rank")
+                     and event[1] == sale["reason"], "Missing or disputed funded sale")
     return indexed
 
 

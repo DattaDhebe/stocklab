@@ -50,9 +50,100 @@ names. The examples keep the same local totals and use the selected
 exchange's own time zone, units, currency and lot size. They provide
 software checks only. They contain no completed sales or accuracy sample.
 
+## Size a new position
+
+Version 2 asks how much room remains **after the existing holdings
+reach their stops**. Use a checkout with the `risk-sizing` demo installed
+and run these commands in a fresh directory.
+
+```sh
+stocklab demo --format evidence --market uk --output market.json
+stocklab demo --format risk-sizing --market uk --output sizing.json
+stocklab review-risk --evidence market.json --as-of 2025-12-31 --risk-book sizing.json
+```
+
+Both fictional sources price the existing holding at GBP 100 per share.
+The new candidate costs GBP 40 in one report and GBP 40.50 in the other.
+The first account check has GBP 10,000 in cash. Even so, the proposed
+200 shares exceed its risk budget.
+
+```mermaid
+flowchart LR
+    A[GBP 20,000 equity] --> B[Open risk cap of GBP 1,100]
+    C[Entry debit of GBP 10,102] --> D[Holding risk of GBP 523.5916]
+    E[Net stop proceeds of GBP 9,578.4084] --> D
+    B --> F[GBP 576.4084 remains]
+    D --> F
+    F --> G[Primary allows 111 shares]
+    F --> H[Secondary allows 101 shares]
+    G --> I[101 shares fit both reports]
+    H --> I
+```
+
+Switch both demo commands to another market. Each row uses its own
+currency, quote units, lot size and fictional fees. The three columns
+show `reviews[].joint_quantity` for a fixed stop as the held price changes.
+
+| Market | Initial mark | Mark falls 2% | Mark rises 5% above initial |
+| --- | ---: | ---: | ---: |
+| US | 105 | 103 | 38 |
+| UK | 101 | 99 | 36 |
+| Japan | 100 | 100 | 0 |
+| India | 103 | 101 | 37 |
+
+When the held price rises, a fall back to the same stop would give up
+more value. This can reduce capacity for the new position. In the last
+Japanese comparison even a single 100-share lot exceeds the remaining
+limit. These are independent checks on frozen holdings. The first
+quantity never becomes a purchase in the second observation.
+
+### Supply the sizing inputs
+
+Start with the [book fields below](#supply-a-private-book). Set `format`
+to 2 and use the following changes. Use one listing per issuer, including
+the proposed new position.
+
+| Input | Version 2 meaning |
+| --- | --- |
+| `positions[]` | Add raw `entry` and `stop` prices in current share units and total paid `entry_cost` in settlement currency. A profitable holding can have a stop above its original entry. |
+| `proposal` | Give only `ticker`, `issuer`, requested `quantity` and raw `stop`. The requested whole lots cap the search. Omit the proposal to review existing risk alone. |
+| `max_trade_risk_bps`, `max_open_risk_bps`, `max_exposure_bps` | Three additional integer limits, each 1 to 10,000 basis points of current marked equity. |
+| Evidence manifest | Supply the [venue cost assumptions](economics.md) for future transactions. Include explicit zero rates when appropriate. Missing costs leave the stop budget unknown. |
+
+The review uses five basis points of adverse slippage on each future
+leg. For a holding it sells at the lower of the mark and the stop,
+less slippage and sale charges. For a proposal it prices a purchase
+at the current quote plus slippage and applies the full stop cost.
+When charges depend on session totals, the proposal reserves the larger
+of a same-session or separate-session bill. Existing holdings are
+carried in from the prior session.
+
+1. For each position, `mark_to_stop` measures further loss from the
+   current mark. `open_risk` measures loss from the higher of the mark
+   and the paid entry debit. Floor each loss at zero and sum by source.
+2. Subtract further loss from the daily and drawdown margins. Subtract
+   open risk from its own cap. This keeps a loss already reflected in
+   today's equity from consuming the daily allowance twice.
+3. Compare the candidate's debit with cash and remaining exposure.
+   Compare loss through its stop with all four loss allowances. A
+   positive allowance can be used exactly. An observed breach still
+   suspends new entries. See `failed_limits` for the requested quantity,
+   `sized` for the largest fitting lot count in shares and
+   `next_lot_limits` for the reasons one more lot fails.
+4. Use `joint_quantity` for the smaller of the two capacities, including
+   zero. Check `proposal_disagreement` when one source gives a different
+   verdict. A null quantity means the check is unavailable or was never
+   requested. A missing holding quote, an earlier suspension or an
+   unresolved exit on **any** holding prevents a joint size. A reached
+   stop or a conflict with carried protection persists after a rebound.
+   Individual estimates can still explain a limit during suspension.
+
+Actual gaps, volume restrictions and execution costs can worsen losses.
+This comparison cannot establish whether any shares could be purchased.
+
 ## Supply a private book
 
-Use the generated JSON as a template. Keep both the input and the
+Use the version 1 `risk` demo as a template. Keep both the input and the
 report private. Supply a UTF-8 object up to 4 MiB. Write quantities,
 prices, balances and costs as JSON numbers. Monetary outputs use exact
 decimal strings so a display rounding decision cannot change a limit.
@@ -82,6 +173,7 @@ Both reports need a recent exchange event for each valued listing.
 Advance event times for each source and stock. Each quote passes the
 usual issuer, calendar, freshness and gap checks at its comparison time.
 The session decision must also have a reviewed action inventory.
+A later inspection cannot repair a review that missed that decision.
 An unresolved opening adjustment prevents valuation. This is a
 retrospective review. A later inventory review cannot establish what
 was known during trading.
@@ -107,7 +199,7 @@ was known during trading.
    prevents a clean entry check. Exit observations remain visible during
    suspension.
 
-The proposal uses explicit cost assumptions. It does not price the
+The version 1 proposal uses explicit cost assumptions. It does not price the
 entire account through its stops. Gaps, slippage, fees and losses on
 other holdings can increase the loss. Use the [funded replay](economics.md)
 for simulated fills and actual reservation limits. Neither command places

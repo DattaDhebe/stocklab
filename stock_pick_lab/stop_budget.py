@@ -1,0 +1,113 @@
+"""Stop scenarios on frozen holdings and one candidate, in settlement currency."""
+
+from decimal import Decimal
+
+from .economics import _reservation_cost
+
+
+def money(value):
+    return format(value, "f").rstrip("0").rstrip(".") if value % 1 else str(int(value))
+
+
+def _holding(mark, terms):
+    """Use the worse of entry and mark for open risk, only the mark for further loss."""
+    price = Decimal(mark["raw_price"])
+    units = terms.scale * mark["quantity"]
+    paid = mark["entry"] * units + mark["entry_cost"]
+    value = price * units
+    gross = min(price, mark["stop"]) * (1 - terms.slip) * units
+    fee = (terms.charges.assess("sell", gross, terms.multiple).total
+           if terms.charges else gross * terms.sell_cost)
+    proceeds = gross - fee
+    downside = max(0, value - proceeds)
+    reserve = max(downside, paid - proceeds)
+    mark.update(entry_debit=money(paid), stop_proceeds=money(proceeds),
+                mark_to_stop=money(downside), open_risk=money(reserve))
+    return reserve, downside
+
+
+def _proposal(proposal, price, terms, limits, lot):
+    quantity = proposal["quantity"]
+    stop = Decimal(proposal["stop"])
+    if price <= stop:
+        return {"raw_price": money(price), "lot": lot, "check": "stop_reached",
+                "cash_required": None, "loss_at_stop": None, "capacity": 0, "sized": None,
+                "failed_limits": [], "next_lot_limits": []}
+    slipped = price * (1 + terms.slip)
+
+    def check(qty):
+        cost, loss = _reservation_cost(terms, slipped, qty, stop)
+        failed = [name for name, cap in limits.items()
+                  if (cost if name in ("cash", "exposure") else loss) > cap]
+        return {"quantity": qty, "cash_required": money(cost), "loss_at_stop": money(loss),
+                "failed_limits": failed}
+
+    requested = check(quantity)
+    sized = requested
+    next_limits = []
+    if requested["failed_limits"]:
+        # Positive price spread and nondecreasing total invoices give a monotone test.
+        # Compare a complete billed lot each time, including any fixed or rounded charge.
+        low, high = 0, quantity // lot
+        sized, next_limits = None, requested["failed_limits"]
+        while high - low > 1:
+            middle = (high + low) // 2
+            trial = check(middle * lot)
+            if trial["failed_limits"]:
+                high, next_limits = middle, trial["failed_limits"]
+            else:
+                low, sized = middle, trial
+    capacity = sized["quantity"] if sized else 0
+    outcome = "within_limits" if capacity == quantity else "size_reduced" if capacity else "below_lot"
+    return {**requested, "raw_price": money(price), "lot": lot, "check": outcome,
+            "capacity": capacity, "sized": sized, "next_lot_limits": next_limits}
+
+
+def stop_scenario(data, prices, balance, terms, lot, available):
+    """Price all current stops first. Retain missing costs as an unknown reserve."""
+    holdings = balance["positions"]
+    reserve = downside = Decimal(0)
+    for mark in holdings:
+        mark["stop_reached"] = prices[mark["ticker"]] <= mark["stop"]
+        if terms.bps is not None:
+            committed, further = _holding(mark, terms)
+            reserve += committed
+            downside += further
+        for key in ("stop", "entry", "entry_cost"):
+            mark[key] = money(mark[key])
+    if terms.bps is None:
+        balance.update(open_risk=None, mark_to_stop=None, limits=None)
+        return
+    equity = Decimal(balance["equity"])
+    limits = {
+        "cash": Decimal(data["cash"]),
+        "exposure": equity * data["max_exposure_bps"] / 10000 - sum(Decimal(m["value"]) for m in holdings),
+        "trade_risk": equity * data["max_trade_risk_bps"] / 10000,
+        "open_risk": equity * data["max_open_risk_bps"] / 10000 - reserve,
+        "daily_loss": Decimal(balance["daily_margin"]) - downside,
+        "drawdown": Decimal(balance["drawdown_margin"]) - downside,
+    }
+    balance.update(open_risk=money(reserve), mark_to_stop=money(downside),
+                   limits={k: money(v) for k, v in limits.items()})
+    if available and (item := data.get("proposal")):
+        balance["proposal"] = _proposal(item, prices[item["ticker"]], terms, limits, lot)
+
+
+def joint_check(data, status, balances, protected, costs_known):
+    """The joint quantity is a bound for both reports. Never infer a missing fill."""
+    proposal = data.get("proposal")
+    if proposal is None:
+        return "not_requested", None
+    if status != "clear":
+        return status, None
+    if protected:
+        return "protection_unresolved", None
+    if not costs_known:
+        return "costs_unknown", None
+    if "proposal" not in balances["primary"]:
+        return "proposal_unavailable", None
+    proposals = [b["proposal"] for b in balances.values()]
+    qty = min(p["capacity"] for p in proposals)
+    if len({p["check"] for p in proposals}) > 1:
+        return "proposal_disagreement", qty
+    return proposals[0]["check"], qty

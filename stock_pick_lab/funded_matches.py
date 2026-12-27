@@ -6,7 +6,7 @@ from decimal import Decimal
 from fractions import Fraction
 
 from .evidence import _require
-from .horizon_account_metrics import _value
+from .horizon_account_metrics import _book_sales, _value
 from .peer_metrics import _disposition
 from .positive_metrics import PairedSales, _paired
 from .sale_labels import _reported
@@ -220,7 +220,7 @@ class _Sample:
 
 def match_accounts(samples, cost, books, accounts):
     """Report signal-year slices without restarting either account at a year boundary."""
-    sales = {k: {(s["signal_date"], s["ticker"], s["issuer"]): s for s in books[k].sales} for k in _BOOKS}
+    sales = {k: _book_sales(books[k]) for k in _BOOKS}
     pooled, years = _Sample(), defaultdict(_Sample)
     for day, rows, gap in samples:
         for target in (pooled, years[str(day.year)]):
