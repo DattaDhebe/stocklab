@@ -66,12 +66,18 @@ class _Training:
 
     def __init__(self):
         self.seen = 0
+        self.cutoff = None
         self.pending = []
         self.total = defaultdict(Fraction)
         self.counts = Counter()
         self.published = sha256()
 
     def freeze(self, sales, start):
+        # Released labels are cumulative. Rewinding the cutoff would retain
+        # later outcomes in the means available to an earlier shortlist.
+        _require(self.cutoff is None or self.cutoff < start, "Training cutoffs must increase")
+        _require(len(sales) >= self.seen, "Training sale inventory cannot shrink")
+        self.cutoff = start
         waiting = self.pending
         waiting.extend(sales[self.seen:])
         self.seen = len(sales)

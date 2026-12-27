@@ -87,6 +87,7 @@ stock-pick-lab pick-stocks --evidence practice/demo.evidence.json --selector ful
 | Which sales went up without a net gain? | `prior_sale="rise_no_win"` with a profit forecast book |
 | Which stocks show fresh upward signals after an incorrect prediction? | `direction="rise", prior_accuracy="incorrect", updated="either"` |
 | Which stocks show downside evidence, including screen exclusions? | `direction="fall"` |
+| What would a 100-share position cost at each decision? | `horizon="swing", order_size=100` on a book with the [quantity model](order_size.md) enabled |
 | Would a 0.4% move still cover costs? | `ticker="XNAS:SPL_THIN", gross_move_pct=0.4, capital=100000, reward_risk=2` |
 
 Use the CLI command `pick-stocks` with hyphens in place of underscores, for example `--previous-direction rise`. The file and study arguments belong to the CLI or server startup only.
@@ -130,6 +131,7 @@ Check `direction_counts` for the full population and `matched` before the result
 | `horizon` | `swing` or `positional` to inspect the original direction ranking with [longer sale estimates](horizons.md). Default `any` preserves the usual watchlist. |
 | `horizon_filter` | Select a horizon first. Use `disagree` when one passes and one fails, `kept`, `removed`, `abstained`, or a specific reason. |
 | `feedback_filter` | [Compare earlier positive calls](feedback_review.md) for one horizon. Use `reviewed`, `original_positive`, `confirmed`, `vetoed`, `added`, `removed` or `adjusted`. Default `any` skips the diagnostic. |
+| `order_size` | Set a positive whole-share quantity and one horizon. Compare [ordinary and doubled cost estimates](order_size.md) and check the listing lot and size limits at each date. |
 | `profit_filter` | `any` by default. Use `above_prior`, `at_or_below_prior` or `abstained` across eligible names. Use `kept` or `removed` for the original three before sizing. Books registered with `--joint` also support `joint_kept` and `joint_removed`. |
 | `capital`, `cost_bps` | Scenario budget of 100,000 in local currency. Defaults to the venue fee settings or 20 round-trip basis points for CSV. Leave the override unset for itemized fees. |
 | `reward_risk`, `gross_move_pct` | Illustrative target multiple of 2 (0.1–10). Optional assumed raw price move in percent, greater than −100 and at most 1,000. |

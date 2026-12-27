@@ -858,7 +858,18 @@ class _Portfolio:
         """Return fills in offer order. Optional notices map listing and issuer to review closes."""
         if self.peak < max(self.initial, self.cash) or self.cash <= 0:
             raise ValueError("Cash or peak contradicts starting capital")
+        # A funded window releases cash only at its fifth scheduled decision,
+        # even when a stop occurred earlier. Independent labels can overlap.
+        if (type(index) is not int or index < 0 or index + HORIZON >= len(_mature_sessions(market))
+                or tuple(period) != tuple(market.sessions[index + 1:index + HORIZON + 1])):
+            raise ValueError("Expected five consecutive completed sessions after the signal")
         day = market.sessions[index]
+        if self.marks and (rows or self.stats.states) and day < self.marks[-1].sessions[-1]:
+            raise ValueError("Funded reservations cannot overlap the previous window")
+        evidence = getattr(market, "evidence", None)
+        if evidence is not None and (getattr(vintage, "_source", None) is not evidence._source
+                                     or vintage.as_of != period[-1] or vintage.cutoff < vintage.standard_decision):
+            raise ValueError("Use the original market evidence through the fifth decision")
         days = market.sessions[max(0, index - 126):index + 1]
         base = min(self.cash, self.initial)
         gross = base / 5

@@ -90,7 +90,7 @@ def _listing_gate(evidence, row):
     return None
 
 
-def _attempt(view, order, held, terms, ordinary, limits, returns, retain):
+def _attempt(view, order, held, terms, ordinary, limits, returns, retain, quantity_check):
     base, gross, risk = limits
     sectors = Counter()
     slots = [(item["ticker"], item["issuer"]) for item in held]
@@ -127,6 +127,13 @@ def _attempt(view, order, held, terms, ordinary, limits, returns, retain):
                 if projected <= 0:
                     reason = "cost_hurdle"
                 else:
+                    if quantity_check is not None:
+                        approved = quantity_check(view.as_of, ticker, plan["quantity"], row["close"])
+                        _require(type(approved) is bool, "Quantity check must return a boolean")
+                        if not approved:
+                            plans[row["rank"]] = {"ticker": ticker, "quantity": 0, "reason": "quantity_veto",
+                                                  "proposed_quantity": plan["quantity"], "allocation_rank": rank}
+                            continue
                     if not retain:
                         slots.append((ticker, issuer))
                     tickers.add(ticker)
@@ -147,12 +154,14 @@ def _amount(value):
 
 @research_arithmetic()
 def allocate(view: EvidenceMarket, offers, held, terms, cash, equity, peak, initial, *,
-             allocation="rank", returns_cache=None) -> list[dict]:
+             allocation="rank", returns_cache=None, quantity_check=None) -> list[dict]:
     """Return one plan per original offer. The caller supplies dated holdings.
 
     Pass the same initially empty returns_cache only within a single signal
     view. The optional optimizer compares at most six original orderings on
     their total projected local gains, without observing any later prices.
+    A quantity check receives the signal date, ticker, proposed shares and
+    close for each otherwise admissible proposal. It must return a boolean.
     """
     _require(isinstance(view, EvidenceMarket) and view.as_of == view.sessions[-1] == view.evidence.as_of
              and view.sessions == view.evidence.sessions
@@ -164,6 +173,7 @@ def allocate(view: EvidenceMarket, offers, held, terms, cash, equity, peak, init
     _require(all(_amount(item.get("risk")) and _amount(item.get("exposure"))
                  and item.get("ticker") and item.get("issuer") for item in held), "Invalid standing position")
     _require(allocation in ("rank", "skip", "optimize"), "Unknown allocation policy")
+    _require(quantity_check is None or callable(quantity_check), "Invalid quantity check")
     previous = 0
     for row in offers:
         rank, move = row.get("rank"), row.get("expected_gross")
@@ -187,6 +197,6 @@ def allocate(view: EvidenceMarket, offers, held, terms, cash, equity, peak, init
     # that lexicographic order and max keeps the first exact tie.
     orders = permutations(offers) if allocation == "optimize" else (offers,)
     results = (_attempt(view, order, held, terms, ordinary, (base, gross, risk), returns,
-                        allocation == "rank") for order in orders)
+                        allocation == "rank", quantity_check) for order in orders)
     _, best = max(results, key=lambda result: result[0])
     return [best[row["rank"]] for row in offers]

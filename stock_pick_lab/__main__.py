@@ -29,6 +29,7 @@ from .picks import (
     UPDATES,
     pick_stocks,
 )
+from .quantity_picks import QuantityIndex
 from .quotes import attach_quotes, review_quotes
 from .replay import backtest
 from .research import Market
@@ -200,6 +201,8 @@ def parser():
                              help="Compare completed sales before a later price gap on a separate historical sample")
             sub.add_argument("--positive-feedback", action="store_true",
                              help="Test earlier positive calls against the unmodified score refit")
+            sub.add_argument("--quantity-model", action="store_true",
+                             help="Price a proposed quantity using earlier years of protected sales")
             sub.add_argument("--peer-momentum", action="store_true",
                              help="Compare frozen forecasts with prior market and peer momentum corrections")
             sub.add_argument("--rsi-momentum", action="store_true",
@@ -220,7 +223,9 @@ def parser():
             sub.add_argument("--study-id", help="Pinned SHA-256 of the forecast plan")
         if name == "pick-stocks":
             sub.add_argument("--retry-after-receipt", action="store_true",
-                             help="Use receipt-based retries in the positive feedback comparison")
+                             help="Use receipt-based retries in the horizon comparisons")
+            sub.add_argument("--order-size", type=int,
+                             help="Compare net profit estimates for this many shares at both decisions")
             sub.add_argument("--ticker", help="Inspect one EXCHANGE:SYMBOL, including excluded stocks")
             sub.add_argument("--limit", type=int, default=5)
             sub.add_argument("--basis", choices=BASES, default="combined")
@@ -508,14 +513,18 @@ def run(args):
                 raise ValueError("Use --funded-horizons with shared account options")
         comparison = None
         feedback_index = None
+        quantity_index = None
         if args.command == "replay-horizons" or args.command == "serve" and args.horizon_replay:
             from .horizon_replay import replay_horizons
             if args.command == "serve" and args.positive_feedback:
                 feedback_index = FeedbackIndex()
+            if args.command == "serve" and args.quantity_model:
+                quantity_index = QuantityIndex()
             comparison = replay_horizons(market, history, reservation_set_id=args.reservation_set_id,
                                          funding=funding, peer_momentum=args.peer_momentum,
                                          recover_sales=args.recover_sales, rsi_momentum=args.rsi_momentum,
                                          positive_feedback=args.positive_feedback, _feedback_index=feedback_index,
+                                         quantity_model=args.quantity_model, _quantity_index=quantity_index,
                                          retry_after_receipt=args.retry_after_receipt,
                                          detail_limit=args.detail_limit if args.detail_limit is not None else 20)
             if args.command == "replay-horizons":
@@ -527,11 +536,11 @@ def run(args):
                 raise ValueError("Use --retry-after-receipt with --horizon-replay or --minute-panel")
             if comparison is None and (args.detail_limit is not None or args.reservation_set_id is not None
                                        or args.peer_momentum or args.recover_sales or args.rsi_momentum
-                                       or args.positive_feedback):
+                                       or args.positive_feedback or args.quantity_model):
                 raise ValueError("Specify --horizon-replay with historical replay settings")
             return serve(market, evaluate(market, args.snapshot) if args.snapshot else None,
                          history=history, quotes=quotes, horizon_replay=comparison, reactions=reactions, sales=sales,
-                         minute_replay=_minutes(args), feedback_index=feedback_index)
+                         minute_replay=_minutes(args), feedback_index=feedback_index, quantity_index=quantity_index)
         result = pick_stocks(market, history=history, ticker=args.ticker, limit=args.limit,
                              basis=args.basis, direction=args.direction, change=args.change, updated=args.updated,
                              previous_direction=args.previous_direction, compare_sessions=args.compare_sessions,
@@ -540,6 +549,7 @@ def run(args):
                              prior_profit_accuracy=args.prior_profit_accuracy,
                              horizon=args.horizon, horizon_filter=args.horizon_filter,
                              feedback_filter=args.feedback_filter, retry_after_receipt=args.retry_after_receipt,
+                             order_size=args.order_size,
                              sector_review=args.sector_review, call_filter=args.call_filter, rsi_trend=args.rsi_trend,
                              profit_filter=args.profit_filter, min_profit_probability=args.min_profit_probability,
                              max_stop_sigma=args.max_stop_sigma,

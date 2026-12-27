@@ -29,6 +29,8 @@ Try asking the agent to look for **contradictory signals** before summarizing a 
 | Did a higher sale price cover costs? | [Review simulated sales](docs/sales.md) after fees. Compare the result with settled income and reconcile previous receipts. |
 | Can I trust a reported sale? | [Match positions, executions and signed returns](docs/sale_chain.md). Keep disputed and missing receipts visible. |
 | Did earlier positive calls help? | [Compare the next forecast with and without feedback](docs/feedback_review.md). Trace the same purchases through [shared accounts](docs/funded_matches.md) and stress the costs. |
+| Would fees erase a gain on a smaller order? | [Test a proposed share count](docs/order_size.md) at two decisions. Separate the effect of higher costs from changes in order size or selection. |
+| Could a gap change which stock was selected? | [Follow the reservation timeline](docs/signal_budget.md). Check when cash becomes available and why an opening gap can prevent a fill. |
 | Do related stocks improve a forecast? | [Test market and peer momentum](docs/horizons.md#test-market-and-peer-momentum) using previous closes. Compare later errors and changes in portfolio results against the original selections. |
 | Does the outlook change with the holding period? | Compare recorded [15- and 90-session forecasts](docs/horizons.md) for the same ranked stocks. Check what changed since the last forecast. |
 | Would the targets have held up? | [Replay the original ranked stocks](docs/horizons.md#replay-the-original-ranked-stocks) through gaps, blocked sales and price corrections. Compare net wins and benchmark returns under normal and doubled costs. |

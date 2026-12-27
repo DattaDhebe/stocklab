@@ -203,7 +203,7 @@ def _benchmark_terms(model, capital):
     return replace(model, benchmark_gross=_decimal(capital)) if model.charges else model
 
 
-def _observe(market, i, name, audit, ranked, terms, history, batches, context, indicators=None):
+def _observe(market, i, name, audit, ranked, terms, history, batches, context, indicators=None, orders=None, pools=None):
     audit.reservations += len(ranked)
     if i + audit.length >= history._schedule[0] + history.horizon_calendar_sessions:
         audit.outside_calendar += len(ranked)
@@ -230,6 +230,9 @@ def _observe(market, i, name, audit, ranked, terms, history, batches, context, i
                 judgments["rsi"] = audit.recovery.rsi.judgment(rank)
             if audit.recovery.feedback and batches is not None:
                 judgments.update(audit.recovery.feedback.funding(rank))
+            if orders is not None:
+                judgments["quantity_inputs"] = orders.record(name, rank, row, dict(prediction.horizons[name]),
+                                                            refit, pools, terms["normal"])
         if audit.peer_walk:
             decision, report = audit.project_context(row, rank, dict(prediction.horizons[name]), context)
             peer_decisions[rank] = decision, report
@@ -294,7 +297,8 @@ def _observe(market, i, name, audit, ranked, terms, history, batches, context, i
 def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_limit: int = 20,
                     reservation_set_id: str | None = None, funding: FundingOptions | None = None,
                     peer_momentum: bool = False, recover_sales: bool = False, rsi_momentum: bool = False,
-                    retry_after_receipt: bool = False, positive_feedback: bool = False, _feedback_index=None) -> dict:
+                    retry_after_receipt: bool = False, positive_feedback: bool = False, _feedback_index=None,
+                    quantity_model: bool = False, _quantity_index=None) -> dict:
     """Check original ranked names on two historical evidence vintages. No change to forward grades."""
     _require(isinstance(market, EvidenceMarket) and isinstance(history, ForecastHistory)
              and history.horizon_models_id, "Supply a dated book with frozen horizon forecasts")
@@ -304,7 +308,9 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
     _require(type(rsi_momentum) is bool, "Expected an explicit RSI momentum flag")
     _require(type(retry_after_receipt) is bool, "Expected an explicit target retry timing flag")
     _require(type(positive_feedback) is bool, "Expected an explicit positive feedback flag")
-    recover_sales = recover_sales or rsi_momentum or positive_feedback
+    _require(type(quantity_model) is bool and (quantity_model or _quantity_index is None),
+             "Expected an explicit quantity model flag")
+    recover_sales = recover_sales or rsi_momentum or positive_feedback or quantity_model
     market = market.reproject()
     history.check_horizon_calendar(market)
     dates = market.sessions
@@ -313,7 +319,18 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
     _require(reservation_set_id is None or reservation_set_id == inventory, "Changed reservation set")
     capital = history.study_capital
     terms = {name: _terms(market, None, capital, j) for j, name in enumerate(_COSTS, 1)}
-    feedback_year = tuple(market.evidence._source.calendar)[history.planned_indexes[0]].year if positive_feedback else None
+    orders = pools = None
+    if quantity_model:
+        from .quantity_fits import build_pools
+        from .quantity_picks import QuantityIndex
+
+        orders = _quantity_index if _quantity_index is not None else QuantityIndex()
+        pools = build_pools(market, history, retry_after_receipt=retry_after_receipt)
+    plan = ()
+    if positive_feedback or quantity_model:
+        calendar = tuple(market.evidence._source.calendar)
+        plan = tuple(calendar[i] for i in history.planned_indexes)
+    feedback_year = plan[0].year if positive_feedback else None
     periods = {name: _Period(length, detail_limit, peer_momentum, recover_sales, rsi_momentum, retry_after_receipt,
                              feedback_year)
                for name, length in _PERIODS.items()}
@@ -338,7 +355,7 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
         if peer_momentum and ranked:
             panel = peer_context(market, i, {row["ticker"]: row["issuer"] for _, row, _, _ in ranked})
         for name, audit in periods.items():
-            _observe(market, i, name, audit, ranked, terms, history, batches.get(name), panel, indicators)
+            _observe(market, i, name, audit, ranked, terms, history, batches.get(name), panel, indicators, orders, pools)
             if positive_feedback and _feedback_index is not None:
                 _feedback_index.record(name, day, audit.recovery.feedback.projections())
     for model in terms.values():
@@ -363,6 +380,12 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
     if positive_feedback:
         identifier = _digest([identifier, "positive_feedback",
                               {name: r["positive_feedback"]["projection_digest"] for name, r in reports.items()}])
+    if orders is not None:
+        pool_report = {**pools.report(), "projection_id": orders.digest(), "warmup_year": plan[0].year}
+        overlap = orders.overlap(detail_limit)
+        identifier = _digest([identifier, "annual-order-costs-v1", pool_report,
+                              {name: data["digest"] for name, data in overlap.items()}])
+        pool_report["overlap"] = overlap
     report = {
         "kind": "historical_horizon_replay", "context": context, "implementation": pin,
         "study_id": history.study_id, "horizon_models_id": history.horizon_models_id,
@@ -412,8 +435,17 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
                                              original_span=history.horizon_calendar_sessions,
                                              replay_id=identifier, peer_momentum=peer_momentum,
                                              recover_sales=recover_sales, rsi_momentum=rsi_momentum,
-                                             positive_feedback=positive_feedback)
+                                             positive_feedback=positive_feedback, quantity_pools=pools)
+    if orders is not None:
+        from .quantity_review import review_quantity
+
+        report["quantity_model"] = pool_report
+        report["quantity_review"] = review_quantity(report, schedule=plan)
+        report["limitations"].append(
+            "The order-size estimate uses earlier calendar years and price rises. Cash results may include income. "
+            "The original ranking and recorded estimates stay unchanged. Unsupported comparisons remain unknown.")
+        orders.bind(pools, report)
     if positive_feedback:
         from .feedback_review import decision_review
-        report["feedback_review"] = decision_review(report)
+        report["feedback_review"] = decision_review(report, schedule=plan)
     return report

@@ -113,13 +113,3 @@ class FeedbackIndex:
                 delta = 100 * (current["models"]["feedback"][target] - prior["models"]["feedback"][target])
             result[target + "_change_pp"] = delta
         return result
-
-
-def prepare_feedback(market, history, retry_after_receipt=False):
-    from .horizon_replay import replay_horizons
-
-    index = FeedbackIndex()
-    replay = replay_horizons(market, history, positive_feedback=True, detail_limit=0, _feedback_index=index,
-                             retry_after_receipt=retry_after_receipt)
-    index.bind(replay)
-    return index

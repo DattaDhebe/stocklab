@@ -46,6 +46,7 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
                             "prior_accuracy": "any", "prior_result": "any",
                             "prior_sale": "any", "prior_sale_accuracy": "any", "prior_profit_accuracy": "any",
                             "horizon": "any", "horizon_filter": "any", "feedback_filter": "any",
+                            "order_size": None,
                             "sector_review": "any", "call_filter": "any", "rsi_trend": "any",
                             "profit_filter": "any", "min_profit_probability": None, "max_stop_sigma": 4.0,
                             "news_days": 7, "report_days": 90, "compare_sessions": 5, "gross_move_pct": .4,
@@ -68,6 +69,7 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
             ("pick_stocks", {"rsi_trend": "buy"}),
             ("pick_stocks", {"feedback_filter": "trade"}),
             ("pick_stocks", {"feedback_filter": "reviewed", "horizon": "swing"}),
+            ("pick_stocks", {"order_size": 10, "horizon": "swing"}),
             ("pick_stocks", {"prior_sale": "rise_no_win"}),
             ("pick_stocks", {"horizon": "swing"}),
             ("pick_stocks", {"sector_review": "approved"}),
@@ -319,19 +321,26 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
         demo = await cli("demo", "--format", "horizon-replay", "--market", "uk", "--output", str(folder))
         args = ["--evidence", demo["evidence"], "--as-of", demo["last_signal"], "--selector", "full",
                 "--book", demo["book"], "--study-id", demo["study_id"]]
-        expected = await cli("pick-stocks", *args, "--horizon", "swing", "--feedback-filter", "reviewed")
+        expected = await cli("pick-stocks", *args, "--horizon", "swing", "--feedback-filter", "reviewed",
+                             "--order-size", "100")
         params = StdioServerParameters(command=CLI[0], args=[*CLI[1:], "serve", *args, "--horizon-replay",
-                                                           "--positive-feedback", "--detail-limit", "0"])
+                                                           "--positive-feedback", "--quantity-model", "--detail-limit", "0"])
         async with stdio_client(params) as streams, ClientSession(*streams) as client:
             await client.initialize()
             Path(demo["evidence"]).write_text("{}")
             (Path(demo["book"]) / "plan.study.json").write_text("{}")
-            response = await client.call_tool("pick_stocks", {"horizon": "swing", "feedback_filter": "reviewed"})
+            request = {"horizon": "swing", "feedback_filter": "reviewed", "order_size": 100}
+            response = await client.call_tool("pick_stocks", request)
             self.assertFalse(response.isError)
             self.assertEqual(response.structuredContent, expected)
             self.assertGreater(expected["matched"], 0)
             report = (await client.call_tool("replay_horizons", {})).structuredContent
             self.assertEqual(report["evidence_id"], expected["feedback_replay_id"])
+            self.assertEqual(report["evidence_id"], expected["quantity_replay_id"])
+            self.assertEqual(report["quantity_review"]["unknown"], 11)
+            for invalid in (False, -10, 0, 2**31, 1.5):
+                rejected = await client.call_tool("pick_stocks", dict(request, order_size=invalid))
+                self.assertTrue(rejected.isError)
             self.assertEqual(report["swing"]["positive_feedback"]["last_projections"], [])
 
     async def test_linked_sales_keep_the_startup_forecasts_and_receipts(self):
@@ -368,7 +377,7 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 "--book", demo["book"], "--study-id", demo["study_id"], "--detail-limit", "1"]
         reports = await cli("review-reactions", *args[:6], "--reaction-limit", "1")
         args.extend(["--funded-horizons", "--peer-momentum", "--recover-sales", "--rsi-momentum",
-                     "--retry-after-receipt", "--positive-feedback"])
+                     "--retry-after-receipt", "--positive-feedback", "--quantity-model"])
         expected = await cli("replay-horizons", *args)
         params = StdioServerParameters(command=CLI[0], args=[*CLI[1:], "serve", *args, "--horizon-replay",
                                                            "--reactions", "--reaction-limit", "1"])
@@ -385,6 +394,8 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("rsi_momentum", expected["swing"])
             self.assertIn("positive_feedback", expected["swing"])
             self.assertIn("feedback_review", expected)
+            self.assertIn("quantity_audit", expected["funded"]["scenarios"][0])
+            self.assertIn("quantity_review", expected)
             self.assertIn("funded_matches", expected["funded"]["scenarios"][0])
             self.assertTrue(expected["retry_after_receipt"])
             self.assertIn("rsi_vs_refit", expected["funded"]["scenarios"][0])

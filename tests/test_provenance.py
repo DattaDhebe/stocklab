@@ -35,7 +35,8 @@ class ImplementationTests(unittest.TestCase):
                     "funding", "history", "profit_metrics", "profit_reference", "ranking", "replay",
                     "research", "validation", "rsi_metrics", "rsi_momentum", "intraday", "minute_account",
                     "minute_panel", "minute_replay", "feedback_picks", "feedback_review", "funded_matches",
-                    "positive_feedback", "positive_metrics", "sale_chain"}
+                    "positive_feedback", "positive_metrics", "sale_chain", "quantity_accounts", "quantity_fits",
+                    "quantity_metrics", "quantity_overlap", "quantity_picks", "quantity_review"}
         self.assertTrue(expected <= names)
         for changed in names.copy():
             with self.subTest(module=changed):

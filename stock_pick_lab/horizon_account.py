@@ -11,6 +11,7 @@ from .horizon_account_metrics import concentration, sales_summary
 from .horizon_allocation import allocate
 from .horizon_metrics import _check_exit
 from .horizon_position import HorizonPosition
+from .quantity_metrics import reprice
 from .sale_labels import _same, sale_labels
 from .snapshot import _encode
 
@@ -56,11 +57,13 @@ class _Lot:
 class Account:
     """Simultaneous reservations use only the cash available at the signal close."""
 
-    def __init__(self, initial, terms, allocation, adverse, notices, method, detail, *, track=False):
+    def __init__(self, initial, terms, allocation, adverse, notices, method, detail, *, track=False, quantity_audit=None):
         self.initial = self.cash = self.equity = self.peak = initial
         self.terms, self.allocation = terms, allocation
         self.adverse, self.notices = adverse, notices
-        self.confirmation = {"confirmed": "score", "refit": "refit", "rsi": "rsi", "feedback": "feedback"}.get(method)
+        self.confirmation = {"confirmed": "score", "refit": "refit", "rsi": "rsi", "feedback": "feedback",
+                             "quantity": "refit"}.get(method)
+        self.quantity_audit = quantity_audit
         self.selection = "original" if self.confirmation else method
         self.lots, self.sales = [], []
         self.halt = self.last = None
@@ -69,7 +72,7 @@ class Account:
         self.days = self.considered = self.reserved = self.unfilled = 0
         self.reasons = Counter()
         self.events = deque(maxlen=detail)
-        self.trail = {} if track else None
+        self.trail = {} if track or quantity_audit is not None else None
         self._digest = sha256()
 
     def _event(self, day, row, reason, **data):
@@ -128,6 +131,8 @@ class Account:
                                 quantity=result["quantity"], debit=float(position.cost))
                 if status == "completed":
                     sale = lot.sale(result)
+                    if self.quantity_audit is not None and self.terms.multiple == 1:
+                        sale["repriced"] = reprice(position, result, self.terms)
                     self.sales.append(sale)
                     self.cash += position.proceeds
                     self.turnover += position.sale_gross
@@ -173,15 +178,18 @@ class Account:
                 continue
             self.reasons[reason] += 1
             self._event(day, row, reason, status="skipped")
+        check = self.quantity_audit.begin(day, passed) if self.quantity_audit is not None else None
         if not passed:
             return
 
         held = [lot.exposure() for lot in self.lots]
         plans = allocate(view, passed, held, self.terms, self.cash, self.equity, self.peak, self.initial,
-                         allocation=self.allocation, returns_cache=returns_cache)
+                         allocation=self.allocation, returns_cache=returns_cache, quantity_check=check)
         commitment = _ZERO
         for row, plan in zip(passed, plans, strict=True):
             _require(row["ticker"] == plan["ticker"], "Reservation order changed")
+            if self.quantity_audit is not None:
+                self.quantity_audit.register(row, plan)
             if not plan["quantity"]:
                 self.reasons[plan["reason"]] += 1
                 self._event(day, row, plan["reason"], status="skipped")

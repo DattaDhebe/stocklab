@@ -226,6 +226,11 @@ Add `--peer-momentum` to compare [market and peer adjustments](horizons.md#test-
 Add `--recover-sales` for [exits before a price interruption](recovery.md).
 Add `--positive-feedback` to enable [earlier positive call comparisons](feedback_review.md)
 in both the replay and stock picker. This includes sale recovery.
+Add `--quantity-model` to test a [hypothetical order size](order_size.md).
+Use `pick_stocks(horizon="swing", order_size=100)` to compare both dates.
+[Check the result in four languages](order_size.md#check-the-agents-answer)
+against the fictional amounts and missing forecasts.
+The optional `--funded-horizons` flag also shows [shared cash effects](quantity_accounts.md).
 These options work together and alongside `--reactions` and `--paper-sales`.
 
 > Use pick_stocks with horizon swing and feedback_filter reviewed. Which stocks

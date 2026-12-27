@@ -3,6 +3,19 @@
 from copy import deepcopy
 
 
+def _annual_funding(report, first, schedule):
+    """Both cohorts must agree with the same planned boundary, even during a partial follow-up."""
+    funded = report.get("funded", {})
+    split = funded.get("split_on")
+    if not split or not first:
+        return {}
+    if schedule is None:
+        return funded if split == f"{first + 3:04}-01-01" else {}
+    if any((day.isoformat() < split) != (day.year < first + 3) for day in schedule):
+        return {}
+    return funded
+
+
 def _sample(period):
     return period.get("normal", {}).get("annual_positive", {})
 
@@ -45,11 +58,11 @@ def _both(left, right):
     return True if left is True and right is True else None
 
 
-def decision_review(report):
+def decision_review(report, *, schedule=None):
     """Read full-precision verdicts, never re-grade differences rounded for display."""
     data = report["swing"]["positive_feedback"]
     first, last = data["warmup_year"], data["follow_up_year"]
-    comparison, funding = data["comparison"], report.get("funded", {})
+    comparison, funding = data["comparison"], _annual_funding(report, first, schedule)
     isolated, accounts, checks = {}, {}, {}
     for name, years in (("main", data["main_years"]), ("follow_up", [last])):
         isolated[name], delta = _isolated(comparison, name, years)

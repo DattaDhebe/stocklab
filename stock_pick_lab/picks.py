@@ -11,16 +11,12 @@ from .arithmetic import research_arithmetic
 from .coverage import _DECISION_GAPS, decision_gap
 from .economics import _terms
 from .evidence import EvidenceMarket, _clock, _require
-from .feedback_picks import (
-    FEEDBACK_FILTERS,
-    FeedbackFilter,
-    FeedbackIndex,
-    prepare_feedback,
-)
+from .feedback_picks import FEEDBACK_FILTERS, FeedbackFilter, FeedbackIndex
 from .forecast_calendar import forecast_calendar
 from .history import ForecastHistory
 from .levels import _levels
 from .provenance import implementation_pin
+from .quantity_picks import QuantityIndex, prepare_indexes
 from .research import Market, stop_distance, trend_relation
 from .rsi_momentum import feature as rsi_feature
 from .updates import disclosure_updates
@@ -256,6 +252,7 @@ def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticke
                 prior_profit_accuracy: PriorAccuracy = "any",
                 horizon: Horizon = "any", horizon_filter: HorizonFilter = "any",
                 feedback_filter: FeedbackFilter = "any", _feedback_index: FeedbackIndex | None = None,
+                order_size: int | None = None, _quantity_index: QuantityIndex | None = None,
                 retry_after_receipt: bool = False,
                 sector_review: SectorReview = "any", call_filter: CallFilter = "any",
                 rsi_trend: RsiTrend = "any",
@@ -281,9 +278,13 @@ def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticke
     _require(rsi_trend in RSI_TRENDS, "Unknown RSI trend")
     _require(call_filter == "any" or history is not None, "Call filters require a forecast book and study ID")
     _require(feedback_filter in FEEDBACK_FILTERS, "Unknown positive feedback filter")
-    _require(type(retry_after_receipt) is bool and (not retry_after_receipt or feedback_filter != "any"),
-             "Use --retry-after-receipt with a feedback filter")
-    if horizon_filter != "any" or horizon != "any" or feedback_filter != "any":
+    _require(order_size is None or type(order_size) is int and 1 <= order_size < 2**31,
+             "Use a positive whole-share order size below 2^31")
+    _require(order_size is None or cost_bps is None, "Use the original venue costs for an order size comparison")
+    _require(type(retry_after_receipt) is bool
+             and (not retry_after_receipt or feedback_filter != "any" or order_size is not None),
+             "Use --retry-after-receipt with a feedback filter or order size")
+    if horizon_filter != "any" or horizon != "any" or feedback_filter != "any" or order_size is not None:
         _require(horizon != "any" and history is not None and history.horizon_models_id,
                  "Select swing or positional and use a book prepared with horizon models")
     _require(max_stop_sigma is None or type(max_stop_sigma) in (float, int)
@@ -330,10 +331,17 @@ def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticke
     previous_cutoff = market.at(prior).cutoff if isinstance(market, EvidenceMarket) and prior is not None else None
     current, gap = _view(market, latest, *args)
     _require(key is None or key in current, "Unknown stock for this snapshot. Use EXCHANGE:SYMBOL.")
-    feedback = None
-    if feedback_filter != "any":
-        feedback = _feedback_index or prepare_feedback(market, history, retry_after_receipt)
+    feedback = _feedback_index if feedback_filter != "any" else None
+    orders = _quantity_index if order_size is not None else None
+    if (feedback_filter != "any" and feedback is None) or (order_size is not None and orders is None):
+        feedback, orders = prepare_indexes(market, history, feedback_filter != "any", order_size is not None,
+                                           retry_after_receipt)
+    if feedback:
         feedback.verify(market, history)
+    if orders:
+        orders.verify(market, history)
+        order_terms = _terms(market, None, history.study_capital)
+        _require(not feedback or feedback.evidence_id == orders.evidence_id, "Different comparison replays")
     matches, groups = [], Counter()
     for symbol, (row, now) in current.items():
         groups[now["direction"]] += 1
@@ -361,6 +369,10 @@ def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticke
         if feedback:
             pair = feedback.compare(horizon, feedback_filter, symbol, now, before)
             if pair is None:
+                continue
+        if orders:
+            size_pair = orders.compare(market, horizon, order_size, order_terms, capital, row, now, old, before)
+            if size_pair["current"] is None:
                 continue
         if sector_review != "any" and sector_review != now["sector_review"]:
             continue
@@ -397,6 +409,7 @@ def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticke
             "last_mature": last, "call_change": call_change,
             "horizon_changes": _horizon_changes(now, before),
             **({"feedback": pair} if feedback else {}),
+            **({"order_analysis": size_pair} if orders else {}),
             "change": movement, "changed_signals": changed, "forecast_change_pp": delta,
             "stop_distance_change_sigma": (distance["sigma"] - prior_distance["sigma"]
                                            if distance and prior_distance else None),
@@ -436,6 +449,7 @@ def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticke
                     "prior_profit_accuracy": prior_profit_accuracy,
                     "horizon": horizon, "horizon_filter": horizon_filter,
                     **({"feedback_filter": feedback_filter} if feedback else {}),
+                    **({"order_size": order_size} if orders else {}),
                     "sector_review": sector_review, "call_filter": call_filter, "rsi_trend": rsi_trend,
                     "previous_direction": previous_direction, "min_rise_probability": min_rise_probability,
                     "profit_filter": profit_filter, "min_profit_probability": min_profit_probability,
@@ -448,6 +462,8 @@ def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticke
         "horizon_models_id": history.horizon_models_id if history else None,
         **({"feedback_replay_id": feedback.evidence_id,
             "feedback_retry_after_receipt": feedback.retry_after_receipt} if feedback else {}),
+        **({"quantity_replay_id": orders.evidence_id,
+            "quantity_retry_after_receipt": orders.retry_after_receipt} if orders else {}),
         "forecast_implementation": implementation_pin() if history else None,
         "forecast_window_at_load": dict(history.current_signal) if history and history.current_signal else None,
         "forecast_calendar": calendar,
@@ -464,6 +480,9 @@ def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticke
             "Targets illustrate risk multiples. The five-session economic simulation has no profit target.",
             "Compare original signals and known-at dates. A changed signal cannot establish improved accuracy.",
             "Check added and lost signals. An expired or missing input can change the balance.",
+            *([("Order-size estimates are historical scenarios at the requested quantity. Independent sizing "
+                "omits existing holdings and shared cash. Check both limits and support before interpreting them.")]
+              if orders else []),
             *(["Feedback estimates are historical diagnostics. They cannot replace issued forecasts or add votes."]
               if feedback else []),
             *(["Longer sale forecasts are ungraded and independent of the direction vote and five-session outcomes."]
