@@ -22,6 +22,7 @@ from .picks import (
     PRIOR_SALES,
     PROFIT_FILTERS,
     RESULTS,
+    SECTOR_REVIEWS,
     UPDATES,
     pick_stocks,
 )
@@ -146,6 +147,8 @@ def parser():
             sub.add_argument("--basis", choices=BASES, default="combined")
             sub.add_argument("--horizon", choices=HORIZON_CHOICES, default="any",
                              help="View recorded 15- or 90-session estimates in direction model rank order")
+            sub.add_argument("--sector-review", choices=SECTOR_REVIEWS, default="any",
+                             help="Filter by the sector classification review at the signal cutoff")
             sub.add_argument("--horizon-filter", choices=HORIZON_FILTERS, default="any",
                              help="Filter judgments for the selected horizon without changing the rank")
             sub.add_argument("--direction", choices=DIRECTIONS, default="any")
@@ -365,6 +368,7 @@ def run(args):
                              prior_sale=args.prior_sale, prior_sale_accuracy=args.prior_sale_accuracy,
                              prior_profit_accuracy=args.prior_profit_accuracy,
                              horizon=args.horizon, horizon_filter=args.horizon_filter,
+                             sector_review=args.sector_review,
                              profit_filter=args.profit_filter, min_profit_probability=args.min_profit_probability,
                              max_stop_sigma=args.max_stop_sigma,
                              report_days=args.report_days,

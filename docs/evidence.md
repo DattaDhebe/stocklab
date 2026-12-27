@@ -183,6 +183,9 @@ after the requested date.
   inventory for the venue and session became available, even on a day with
   no actions. Omit it when unknown. A missing or late review within the
   lookback prevents ranking. A review must be at or after the session open.
+  Include `actions_received_at` with the review if you also have the inventory
+  document receipt. It cannot follow the review. Both clocks enter the
+  evidence identifier when the review is available.
 * **Listings.** Supply an issuer identifier for every listing, a first
   effective date, optional inclusive `through`, optional `lot_size` override
   and the first time the mapping and eligibility were known. Multiple
@@ -190,6 +193,8 @@ after the requested date.
   upstream using separate histories. For multiple passing share classes of
   one issuer the first ticker in lexical order remains eligible. Other
   classes receive `duplicate_issuer` before final ranking.
+  Use [dated sector reviews](#update-a-sector-classification) for a change
+  in classification while the issuer stays the same.
 * **Reassigned symbols in historical outcomes.** A later assignment can
   leave an earlier five-session result intact when the original listing
   has an explicit `through` and the new listing starts strictly after both
@@ -233,7 +238,7 @@ publication, receipt and any required review for `known_at`.
 | Array | Additional fields | Effect |
 | --- | --- | --- |
 | `actions` for a split | `kind` of `split`, `ex_date`, `known_at`, positive integer `numerator` and `denominator` | A 2 for 1 split divides earlier signal prices by two and doubles historical shares. |
-| `actions` for cash | `kind` of `dividend`, `ex_date`, `known_at`, positive `amount` per share in quote units | Earlier signal prices scale by (previous close − amount) / previous close. To recognize payment supply `pay_date` and an actual `settled_at` receipt on or after that local date. |
+| `actions` for cash | `kind` of `dividend`, `ex_date`, `known_at`, positive `amount` per share in quote units | Earlier signal prices scale by (previous close − amount) / previous close. To recognize payment supply `pay_date` and an actual `settled_at` receipt on or after that local date. Include `settlement_reviewed_at` if a separate review is required. Cash stays unresolved through the instant before that review. |
 | `filings` | `period_end`, `period` of `annual`, `half_year` or `quarter`, `scope`, `currency`, `basis`, `published_at`, `received_at`, `reviewed_at` | The latest reviewed period supplies financial ratios. Conflicting or stale results remain unknown. |
 | `sentiment` | Event `id`, `published_at`, `received_at`, numeric `score` from −1 to 1 | Mean and count of distinct supplied scores published in the trailing 168 hours. Missing evidence yields null. |
 
@@ -309,3 +314,73 @@ inspect a different same-day clock after the close. Historical sessions
 still use their configured clocks. The loader works in memory. For large
 archives, export a bounded research period with its full warmup and
 retain delisted and rejected listings.
+
+## Update a sector classification
+
+Give a sector change its own record in the optional `sector_reviews`
+array. Another listing row could make the issuer ambiguous and prevent
+the valuation of an open position. This example builds an independent
+fictional input in a new directory.
+
+```python
+import json
+import subprocess
+from datetime import datetime, timedelta
+from pathlib import Path
+
+def lab(*args):
+    return json.loads(subprocess.check_output(["stock-pick-lab", *args]))
+
+path = Path("original.evidence.json")
+lab("demo", "--format", "evidence", "--market", "uk", "--output", path)
+data = json.loads(path.read_bytes())
+listing = next(r for r in data["listings"] if r["ticker"] == "XLON:SPL_WAVE")
+earlier, latest = data["sessions"][-2:]
+expiry = datetime.fromisoformat(latest["decision"]) + timedelta(days=7)
+data["sector_reviews"] = [{
+    "ticker": listing["ticker"], "issuer": listing["issuer"], "sector": "transport",
+    "received_at": earlier["decision"], "reviewed_at": latest["decision"],
+    "expires_at": expiry.isoformat(),
+}]
+example = Path("sectors.evidence.json")
+with example.open("x", encoding="utf-8") as stream:
+    json.dump(data, stream)
+result = lab("pick-stocks", "--evidence", example, "--as-of", latest["date"],
+             "--sector-review", "current")
+for row in result["matches"]:
+    print(row["ticker"], row["previous"]["sector_review"],
+          row["current"]["sector_review"], row["current"]["sector"])
+```
+
+Expect `XLON:SPL_WAVE pending current transport`. Each review requires
+the six fields above and can include a `sector_index` such as `INDEX:TRANS`.
+The receipt must precede or equal the review, which must precede expiry.
+Use timestamps with seconds and explicit offsets. Fractional digits
+beyond the sixth must be zeros.
+
+| State | What the portfolio knows at the signal cutoff |
+| --- | --- |
+| `unreviewed` | No matching review receipt. Any original listing sector still applies. |
+| `pending` | A receipt arrived but the first review is unfinished. Withhold the sector and index. |
+| `current` | The latest completed review for this ticker and issuer is still valid. A pending replacement leaves it in force. |
+| `expired` | The last review reached its expiry. Older classifications stay retired. |
+| `conflict` | Reviews at the latest review time disagree about sector, index or expiry. Resolve the conflict with a later review. |
+
+`data-health` shows state counts under `evidence.sector_reviews` for
+listings with matching receipts. Pending, expired and conflicting states
+block new shared portfolio allocations. An independent price signal may
+still be visible. Check both dates using [stock picks](picks.md).
+
+## Preserve payment and action receipts
+
+An optional `settlement_reviewed_at` must be at or after the payment
+receipt. Provide it with the first settlement record when required.
+Adding it to a previously recognized settlement could rewrite the cash
+balance. The importer rejects that change. Keep both original inputs and
+start a separate study to investigate corrections.
+
+An action for another issuer can prevent valuation on its ex-date.
+The evidence identifier includes the rejected terms visible at the
+cutoff. The calculation never applies the other issuer's action to
+the stock. Unavailable payment details stay out of earlier identifiers.
+For a stored forecast or snapshot, keep the [original installer](replay.md).

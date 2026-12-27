@@ -33,6 +33,8 @@ HorizonFilter = Literal["any", "kept", "removed", "abstained", "profit_above_sal
                         "below_prior", "at_prior", "below_half", "disagree"]
 HORIZON_CHOICES = get_args(Horizon)
 HORIZON_FILTERS = get_args(HorizonFilter)
+SectorReview = Literal["any", "current", "pending", "expired", "conflict", "unreviewed"]
+SECTOR_REVIEWS = get_args(SectorReview)
 PriorSale = Literal["any", "rise_win", "rise_no_win", "no_rise_win", "no_rise_no_win",
                     "unfilled", "unresolved", "skipped", "unavailable"]
 PRIOR_SALES = get_args(PriorSale)
@@ -92,6 +94,8 @@ def _view(market, index, basis, history, report_days, news_days):
             "date": market.sessions[index].isoformat(), "close": r["close"],
             "direction": direction, "signals": selected, "screen_status": r["status"],
             "screen_score": r["score"], "reasons": r["reasons"],
+            "sector": r.get("sector"), "sector_index": r.get("sector_index"),
+            "sector_review": r.get("sector_review", "unreviewed"),
             "stop_distance": stop_distance(r) if not blocked else None,
             "features": {**{k: features.get(k) for k in _FIELDS},
                          "sma_relations": features.get("sma_relations", {})},
@@ -221,6 +225,7 @@ def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticke
                 prior_sale: PriorSale = "any", prior_sale_accuracy: PriorAccuracy = "any",
                 prior_profit_accuracy: PriorAccuracy = "any",
                 horizon: Horizon = "any", horizon_filter: HorizonFilter = "any",
+                sector_review: SectorReview = "any",
                 profit_filter: ProfitFilter = "any", min_profit_probability: float | None = None,
                 max_stop_sigma: float | None = None,
                 compare_sessions: int | None = None, report_days: int = 120,
@@ -238,6 +243,7 @@ def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticke
     sale_filter = any(value != "any" for value in (prior_sale, prior_sale_accuracy, prior_profit_accuracy))
     _require(profit_filter in PROFIT_FILTERS, "Unknown profit filter")
     _require(horizon in HORIZON_CHOICES and horizon_filter in HORIZON_FILTERS, "Unknown horizon or condition")
+    _require(sector_review in SECTOR_REVIEWS, "Unknown sector review state")
     if horizon_filter != "any" or horizon != "any":
         _require(horizon != "any" and history is not None and history.horizon_models_id,
                  "Select swing or positional and use a book prepared with horizon models")
@@ -293,6 +299,8 @@ def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticke
             continue
         if not _horizon_match(now, horizon, horizon_filter):
             continue
+        if sector_review != "any" and sector_review != now["sector_review"]:
+            continue
         distance = now["stop_distance"]
         if max_stop_sigma is not None and (distance is None or distance["sigma"] > max_stop_sigma):
             continue
@@ -308,9 +316,9 @@ def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticke
         news = before is not None and _arrived(now["reports"]["news"], previous_cutoff)
         if not {"any": True, "either": filing or news, "filing": filing, "news": news}[updated]:
             continue
-        # The default list is a watchlist. Explicit downside, lost and single-ticker
-        # queries can also surface non-tradable or excluded names for research.
-        if (key is None and horizon == "any" and not historical_filter
+        # Only the default list is confined to the watchlist. Explicit sector
+        # reviews can also explain exclusions without suggesting an entry.
+        if (key is None and horizon == sector_review == "any" and not historical_filter
                 and min_profit_probability is None and profit_filter == "any"
                 and direction == previous_direction == change == updated == "any"
                 and (row["status"] != "WATCH" or now["direction"] == "unavailable")):
@@ -360,6 +368,7 @@ def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticke
                     "prior_sale": prior_sale, "prior_sale_accuracy": prior_sale_accuracy,
                     "prior_profit_accuracy": prior_profit_accuracy,
                     "horizon": horizon, "horizon_filter": horizon_filter,
+                    "sector_review": sector_review,
                     "previous_direction": previous_direction, "min_rise_probability": min_rise_probability,
                     "profit_filter": profit_filter, "min_profit_probability": min_profit_probability,
                     "max_stop_sigma": max_stop_sigma,

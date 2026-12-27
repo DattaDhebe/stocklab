@@ -17,6 +17,7 @@ Stock Pick Lab reads local files. Use one exchange at a time to keep dates, quot
 | Research question | Start here |
 | --- | --- |
 | Is the market broad or concentrated? | Check [market breadth](docs/agents.md), benchmark strength and [issuer exposure](docs/exposure.md) across currencies. |
+| Can the portfolio add another stock in this sector? | Check the [dated sector classification](docs/evidence.md#update-a-sector-classification) and the [shared portfolio limits](docs/economics.md). |
 | Why did a pick change? | Compare [two decision dates](docs/picks.md), including rejected stocks, conflicting evidence and missing forecasts. |
 | Does the outlook change with the holding period? | Compare recorded [15- and 90-session forecasts](docs/horizons.md) for the same ranked stocks. Check what changed since the last forecast. |
 | Do two price sources agree? | [Cross-check local quotes](docs/quotes.md) for stale times, duplicate names, currency mismatches and price discrepancies. |

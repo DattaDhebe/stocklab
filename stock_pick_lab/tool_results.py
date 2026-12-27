@@ -61,6 +61,9 @@ class Screen(_Report):
 
 class Signal(_Fields):
     date: str
+    sector: str | None
+    sector_index: str | None
+    sector_review: Literal["current", "pending", "expired", "conflict", "unreviewed"]
     close: float | None
     direction: Literal["rise", "fall", "mixed", "non_rise", "unavailable"]
     screen_status: Literal["WATCH", "NO_TRADE"]

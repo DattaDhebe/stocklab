@@ -211,8 +211,12 @@ the calculation. Unpaid dividends cannot finance another purchase.
   the combined planned loss to the cash remaining above 90% of the previous
   peak. For example, with a 100,000 peak and 90,200 cash, all new stop risks
   together must fit within 200. A gap can lose more.
-- Allow one position per issuer and at most 10% per supplied sector. Missing
-  sector data disables the sector check for that listing. Use up to 126 aligned
+- Allow one position per issuer and at most 10% per supplied sector. A listing
+  without a sector or any dated review has no sector check. Once a matching
+  [sector review](evidence.md#update-a-sector-classification) arrives,
+  pending, expired or conflicting classifications skip new allocations with
+  `sector_unavailable`. The skip consumes no cash. Previous exits and
+  independent outcomes remain eligible for evaluation. Use up to 126 aligned
   prior returns and require at least 60. Reject a second exposure if correlation
   is unknown or exceeds 0.8.
 - Release proceeds at the fifth scheduled decision. Even a receipt arriving

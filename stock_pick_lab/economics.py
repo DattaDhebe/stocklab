@@ -561,7 +561,7 @@ def _fill(market, plan, signal, period, terms, *, vintage=None, notice_dates=Non
                         result.reason = "dividend_unresolved"
                         return result
                     if i and identity is not None:
-                        receipts.append(action["settled_at"])
+                        receipts.append(action.get("settlement_reviewed_at", action["settled_at"]))
                     # An ex-date buyer receives no distribution. Translate the opening reference.
                     price -= amount
                     paid += qty * amount * terms.scale
@@ -836,7 +836,11 @@ class _Portfolio:
             returns = _prior_returns(signals.get(ticker, {}), days, ticker)
             reason = self.block
             if not reason:
-                if issuer in issuers:
+                # Use only the original decision's classification. Later reviews
+                # cannot undo reservations or affect the settlement of a sale.
+                if "sector_review" in row and (row["sector_review"] != "current" or not sector):
+                    reason = "sector_unavailable"
+                elif issuer in issuers:
                     reason = "duplicate_issuer"
                 elif risk <= 0 or gross <= 0:
                     reason = "budget_limit"

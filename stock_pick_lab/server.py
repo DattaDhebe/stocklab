@@ -77,6 +77,7 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
                     prior_sale: picks.PriorSale = "any", prior_sale_accuracy: picks.PriorAccuracy = "any",
                     prior_profit_accuracy: picks.PriorAccuracy = "any",
                     horizon: picks.Horizon = "any", horizon_filter: picks.HorizonFilter = "any",
+                    sector_review: picks.SectorReview = "any",
                     profit_filter: picks.ProfitFilter = "any", min_profit_probability: StrictFloat | None = None,
                     max_stop_sigma: StrictFloat | None = None,
                     compare_sessions: StrictInt | None = None, report_days: StrictInt = 120, news_days: StrictInt = 7,
@@ -95,6 +96,7 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
         Use max_stop_sigma for a ceiling on the original stop distance in daily volatility units.
         Choose horizon swing or positional for recorded 15- or 90-session estimates in direction model rank order.
         Use horizon_filter disagree for different pass decisions. Neither longer forecast has an outcome grade.
+        Filter sector_review using current, pending, expired, conflict or unreviewed.
         Long setups include illustrative targets, stop-loss and alternative price and cost scenarios.
         Use gross_move_pct to test one assumed percentage move at fixed and resized quantities.
         """
@@ -104,6 +106,7 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
             prior_accuracy=prior_accuracy, prior_result=prior_result,
             prior_sale=prior_sale, prior_sale_accuracy=prior_sale_accuracy, prior_profit_accuracy=prior_profit_accuracy,
             horizon=horizon, horizon_filter=horizon_filter,
+            sector_review=sector_review,
             min_profit_probability=min_profit_probability, profit_filter=profit_filter,
             max_stop_sigma=max_stop_sigma,
             report_days=report_days, news_days=news_days,

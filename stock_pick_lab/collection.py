@@ -90,8 +90,12 @@ def _supplement(group, prior, row):
     """Only previously missing action reviews and dividend settlements may arrive later."""
     if group == "sessions":
         fields = {"actions_reviewed_at"}
+        if "actions_reviewed_at" not in prior or "actions_received_at" in prior:
+            fields.add("actions_received_at")
     elif group == "actions" and prior["kind"] == "dividend" and row["kind"] == "dividend":
         fields = {"pay_date", "settled_at"}
+        if "settled_at" not in prior or "settlement_reviewed_at" in prior:
+            fields.add("settlement_reviewed_at")
     else:
         fields = set()
     changed = prior.keys() ^ row.keys()
@@ -115,6 +119,8 @@ def _extend(data, batch, zone):
              "Ambiguous actions in the base history")
     for row in batch.get("actions", []):
         _require("settled_at" not in row or "pay_date" in row, "A settlement requires its payment date")
+        _require("settlement_reviewed_at" not in row or "settled_at" in row,
+                 "Supply the receipt with its dividend review")
     previous = None
     for row in batch.get("sessions", []):
         # Validate local clock offsets even if this row would collapse into an earlier one.

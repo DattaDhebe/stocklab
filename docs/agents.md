@@ -85,6 +85,7 @@ Start a fresh session and use `/mcp` in Codex or Claude Code to check the server
 | `market_overview()` | Snapshot date and market coverage |
 | `screen_stocks(limit=5)` | Ranked candidates and exclusions |
 | `pick_stocks(basis="technical", direction="rise", compare_sessions=5, limit=2)` | Changes from five sessions ago, conditional entry, stop, target and cost scenarios |
+| `pick_stocks(sector_review="expired")` | Stocks with an expired sector review. Explain why a shared portfolio would skip a new position even if the technical signal still looks favorable. |
 | `pick_stocks(direction="rise", max_stop_sigma=4, compare_sessions=5)` | Stocks whose planned stop lies within four units of recent daily volatility, plus the change since the earlier screen |
 | `analyze_stock(ticker="XNAS:ALPHA")` | Reasons and any hypothetical risk levels |
 | `backtest_picks(limit=3, horizon=5, cost_bps=20.0)` | Historical sample, costs and comparisons |

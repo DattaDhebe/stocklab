@@ -46,6 +46,7 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
                             "prior_accuracy": "any", "prior_result": "any",
                             "prior_sale": "any", "prior_sale_accuracy": "any", "prior_profit_accuracy": "any",
                             "horizon": "any", "horizon_filter": "any",
+                            "sector_review": "any",
                             "profit_filter": "any", "min_profit_probability": None, "max_stop_sigma": 4.0,
                             "news_days": 7, "report_days": 90, "compare_sessions": 5, "gross_move_pct": .4,
                             "min_rise_probability": 0.5, "reward_risk": 2, "cost_bps": 20, "capital": 100000},
@@ -65,6 +66,7 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
             ("pick_stocks", {"profit_filter": "kept"}),
             ("pick_stocks", {"prior_sale": "rise_no_win"}),
             ("pick_stocks", {"horizon": "swing"}),
+            ("pick_stocks", {"sector_review": "approved"}),
             ("pick_stocks", {"horizon_filter": "kept"}),
             ("pick_stocks", {"prior_profit_accuracy": "correct"}),
             ("pick_stocks", {"prior_sale_accuracy": "incorrect"}),
@@ -216,10 +218,20 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
         quotes = folder / "pair.quotes.json"
         await cli("demo", "--format", "quotes", "--market", "uk", "--output", str(quotes))
-        inputs = ["--evidence", demo["evidence"], "--selector", "full", "--quotes", str(quotes),
+        input_file = folder / "review.evidence.json"
+        data = json.loads(Path(demo["evidence"]).read_bytes())
+        listing = next(r for r in data["listings"] if r["ticker"] == "XLON:SPL_WAVE")
+        data["sector_reviews"] = [{
+            "ticker": listing["ticker"], "issuer": listing["issuer"], "sector": "transport",
+            "received_at": data["sessions"][-2]["decision"], "reviewed_at": data["sessions"][-1]["decision"],
+            "expires_at": "2026-01-31T12:00:00Z",
+        }]
+        input_file.write_text(json.dumps(data))
+        inputs = ["--evidence", str(input_file), "--selector", "full", "--quotes", str(quotes),
                   "--as-of", demo["as_of"]]
         expected = await cli("analyze", *inputs, "--ticker", "XLON:SPL_WAVE")
         health = await cli("data-health", *inputs)
+        reviewed = await cli("pick-stocks", *inputs, "--sector-review", "current")
         server = StdioServerParameters(command=CLI[0], args=[*CLI[1:], "serve", *inputs])
         async with stdio_client(server) as streams, ClientSession(*streams) as client:
             await client.initialize()
@@ -230,6 +242,12 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(expected["quote_observation"]["status"], "discrepancy")
             status = await client.call_tool("data_health", {})
             self.assertEqual(status.structuredContent, health)
+            picks = await client.call_tool("pick_stocks", {"sector_review": "current"})
+            self.assertEqual(picks.structuredContent, reviewed)
+            pick, = reviewed["matches"]
+            self.assertEqual(pick["current"]["sector"], "transport")
+            self.assertEqual(pick["previous"]["sector_review"], "pending")
+            self.assertEqual(pick["quote_observation"]["status"], "discrepancy")
 
     async def test_forward_is_bound_before_clients_connect(self):
         path = Path(self.snapshot[1]).with_suffix(".snapshot.json")

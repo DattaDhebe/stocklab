@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from copy import copy, deepcopy
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
@@ -151,6 +151,7 @@ class _Session:
     calendar_start: datetime | None
     calendar_end: datetime | None
     calendar_received: datetime | None
+    actions_received: datetime | None
 
     def valid_at(self, clock):
         return self.calendar_start is None or self.calendar_start <= clock < self.calendar_end
@@ -170,6 +171,9 @@ def _calendar(sessions, zone):
         review = _clock(row["actions_reviewed_at"]) if "actions_reviewed_at" in row else None
         _require(day not in calendar and (review is None or review >= opening),
                  "Duplicate session or premature action review")
+        inventory = _clock(row["actions_received_at"]) if "actions_received_at" in row else None
+        _require(inventory is None or review is not None and inventory <= review,
+                 "Action inventory receipt must precede or match its review")
         start = end = received = None
         if {"calendar_known_at", "calendar_expires_at", "calendar_received_at"}.intersection(row):
             _require("calendar_known_at" in row and "calendar_expires_at" in row,
@@ -179,7 +183,7 @@ def _calendar(sessions, zone):
             if "calendar_received_at" in row:
                 received = _clock(row["calendar_received_at"])
                 _require(received <= start, "Calendar receipt arrived after its recorded review")
-        calendar[day] = _Session(opening, close, decision, review, start, end, received)
+        calendar[day] = _Session(opening, close, decision, review, start, end, received, inventory)
         previous = decision
     return calendar
 
@@ -193,7 +197,7 @@ def _action(row, calendar, zone):
               "known_before_open": day in calendar and known < calendar[day].opening}
     if row["kind"] == "split":
         n, d = _lot(row["numerator"]), _lot(row["denominator"])
-        _require(n != d and not {"amount", "pay_date", "settled_at"}.intersection(row),
+        _require(n != d and not {"amount", "pay_date", "settled_at", "settlement_reviewed_at"}.intersection(row),
                  "Ambiguous split")
         result.update(numerator=n, denominator=d, factor=n / d)
     else:
@@ -206,6 +210,10 @@ def _action(row, calendar, zone):
                       and receipt >= known), "Invalid dividend settlement")
         result.update(amount=_number(row["amount"], 1e-12, 1e12),
                       pay_date=payment, settled_at=receipt)
+        if "settlement_reviewed_at" in row:
+            review = _clock(row["settlement_reviewed_at"])
+            _require(receipt and receipt <= review, "Review requires a prior dividend receipt")
+            result["settlement_reviewed_at"] = review
     return result
 
 
@@ -213,11 +221,13 @@ _MAX_AGE = {"annual": 550, "half_year": 380, "quarter": 200}
 _AMOUNTS = ("revenue", "net_profit", "operating_cash_flow", "total_debt",
             "cash_and_equivalents", "total_equity")
 _FIELDS = {
-    "sessions": ("date open close decision actions_reviewed_at calendar_known_at "
+    "sessions": ("date open close decision actions_reviewed_at actions_received_at calendar_known_at "
                  "calendar_expires_at calendar_received_at"),
     "listings": "ticker issuer from through known_at eligible lot_size sector sector_index",
+    "sector_reviews": "ticker issuer sector sector_index received_at reviewed_at expires_at",
     "bars": "ticker issuer date open high low close volume received_at revision limit_down limit_up withdrawn",
-    "actions": "ticker issuer kind ex_date known_at numerator denominator amount pay_date settled_at",
+    "actions": ("ticker issuer kind ex_date known_at numerator denominator amount pay_date settled_at "
+                "settlement_reviewed_at"),
     "filings": ("ticker issuer period_end published_at received_at verification_received_at reviewed_at "
                 "revision period scope "
                 "basis currency " + " ".join(_AMOUNTS)),
@@ -306,6 +316,9 @@ class _Manifest:
             self.listings.append((*self._key(row), _clock(row["known_at"]), start, end,
                                   row["eligible"], _lot(row.get("lot_size", self.profile["lot_size"])),
                                   _label(row["sector"]) if "sector" in row else None, index))
+        from .sectors import parse_reviews
+        self.sector_reviews = parse_reviews(data.get("sector_reviews", []), self.exchange)
+        self.indices.update(r.sector_index for r in self.sector_reviews)
         for row in data["bars"]:
             ticker, issuer = self._key(row, allow_index=True)
             _require(type(row["volume"]) is int, "Expected integer share volume")
@@ -443,6 +456,17 @@ class Evidence:
             if not eligible or end < as_of:
                 self.blocked[ticker].append("listing_ineligible")
         indices = {self.benchmark, *self.sector_indices.values()}
+        from .sectors import visible_reviews
+        states, self._sector_claims = visible_reviews(source.sector_reviews, self.cutoff, self.issuers)
+        self.sector_reviews = {}
+        for ticker, (status, sector, sector_index) in states.items():
+            self.sector_reviews[ticker] = status
+            self.sectors[ticker] = sector
+            self.sector_indices[ticker] = sector_index
+        # Retain observed prices for former indices so that an append cannot
+        # rewrite a prior decision after a classification changes or expires.
+        indices.update(r.sector_index for r in source.sector_reviews
+                       if r.reviewed_at <= self.cutoff and self.issuers.get(r.ticker) == r.issuer)
         self._observations = [row for row in source.observations if row[0] <= self.cutoff
                               and row[2][0].date <= as_of
                               and (row[2][0].exchange != "INDEX" or row[2][0].key in indices)]
@@ -450,6 +474,7 @@ class Evidence:
         self.raw_bars = self._resolve()
         self.synthetic = source.profile["synthetic"] or is_demo(self.raw_bars)
         self._unresolved_actions = set()
+        self._rejected_actions = []
         self.actions = self._visible_actions()
         self.bars = self._adjust()
         self._events = [e for e in source.disclosures if e[3] <= self.cutoff]
@@ -532,20 +557,24 @@ class Evidence:
                 continue
             _require((key, day) not in seen, "Multiple actions on one listing session")
             seen.add((key, day))
+            action = dict(item)
+            if action["kind"] == "dividend":
+                settled = action.get("settlement_reviewed_at", action.get("settled_at"))
+                action["settled"] = bool(settled and settled <= self.cutoff)
+                if not action["settled"]:
+                    action.pop("settlement_reviewed_at", None)
+                    action["settled_at"] = None
+                    action["pay_date"] = None
             if issuer != self.issuers.get(key) or not self.first[key] <= day <= self._end[key]:
                 self.blocked[key].append("action_identity_unknown")
                 self._unresolved_actions.add((key, day))
+                # A rejected action inside an exit window can prevent valuation.
+                # Bind its date and visible terms without applying it to prices.
+                self._rejected_actions.append((key, day, issuer, action))
                 continue
             if day in self._inventory and item["known_at"] > self._inventory[day]:
                 self.blocked[key].append("action_review_stale")
                 self._unresolved_actions.add((key, day))
-            action = dict(item)
-            settled = action.get("settled_at")
-            if action["kind"] == "dividend":
-                action["settled"] = bool(settled and settled <= self.cutoff)
-                if not action["settled"]:
-                    action["settled_at"] = None
-                    action["pay_date"] = None
             actions[key].append(action)
         for rows in actions.values():
             rows.sort(key=lambda r: r["ex_date"])
@@ -612,6 +641,14 @@ class Evidence:
                   claims, self.actions, self._events, dict(self.blocked)]
         if self._calendar_receipts:
             fields.append(self._calendar_receipts)
+        inventory = [(day, self._source.calendar[day].actions_received) for day in self._inventory
+                     if self._source.calendar[day].actions_received]
+        if inventory:
+            fields.append({"action_inventory_receipts": inventory})
+        if self._rejected_actions:
+            fields.append({"rejected_actions": sorted(self._rejected_actions)})
+        if self._sector_claims:
+            fields.append({"sector_reviews": self._sector_claims})
         encoded = json.dumps(fields, sort_keys=True, default=str, separators=(",", ":"))
         return hashlib.sha256(encoded.encode()).hexdigest()
 
@@ -631,6 +668,7 @@ class Evidence:
                 "rows": self.counts, "missing_sessions": missing,
                 "first_missing": first_missing,
                 "calendar_receipts": len(self._calendar_receipts),
+                "sector_reviews": dict(Counter(self.sector_reviews.values())),
                 "invalid_calendar_sessions": len(invalid),
                 "first_invalid_calendar_session": invalid[0].isoformat() if invalid else None,
                 "calendar_review_current": (self.calendar_current if self._source.calendar[
@@ -792,6 +830,8 @@ class EvidenceMarket(Market):
                        sector_index=prefix.sector_indices.get(key),
                        lot_size=prefix.lots.get(key), volume=bar.volume if bar else None,
                        facts=prefix.facts[key])
+            if key in prefix.sector_reviews:
+                row["sector_review"] = prefix.sector_reviews[key]
             blocked = set(prefix.blocked.get(key, ()))
             if not reviewed:
                 blocked.add("actions_unknown")

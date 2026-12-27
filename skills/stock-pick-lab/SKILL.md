@@ -18,6 +18,7 @@ Use the connected Stock Pick Lab tools for research only. Never place trades, re
 
 - With a book containing longer forecasts, use `horizon="swing"` for 15 sessions or `horizon="positional"` for 90. Use `horizon_filter="disagree"` to find opposite pass decisions. Preserve `model_rank`, including scores below 0.5. Compare `horizon_changes` only for the same issuer. Quote training and release dates. Never grade a longer forecast from a five-session result or use it to override a direction signal.
 - If `quote_check` is present, report its comparison time and limitations. Check `quote_observation` for a discrepancy or withheld row. A recent receipt cannot prove a recent price. Do not substitute either quote for the recorded daily close.
+- Compare `sector_review` at both signals. Use the same parameter to filter for `pending`, `expired` or `conflict`. These states prevent new shared portfolio allocations. Preserve earlier exits and independent outcomes. An unreviewed listing can still have a static sector.
 
 - For stop risk, compare both dates' `stop_distance.gap_pct`, `daily_log_volatility_pct` and `sigma`. Use `max_stop_sigma` only for a requested ceiling. A missing distance stays unknown. Explain whether the gap or recent volatility drove the change. Keep offline `review-stops` diagnostics separate from recorded forecasts and verified performance.
 

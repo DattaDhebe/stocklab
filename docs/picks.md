@@ -66,7 +66,7 @@ Use the CLI command `pick-stocks` with hyphens in place of underscores, for exam
 
 ## Interpret the comparison
 
-Use the decision dates, exchange, price units and data gaps first. The original [screen](method.md) still controls eligibility. Without direction, change, update or ticker filters, results contain only `WATCH` stocks with an available opinion. Explicit filters can surface `NO_TRADE` listings for diagnosis. A CSV supports the technical view. Use [dated evidence](evidence.md) for issuer identity and disclosures.
+Use the decision dates, exchange, price units and data gaps first. The original [screen](method.md) still controls eligibility. The default watchlist contains only `WATCH` stocks with an available opinion. Explicit sector review, direction, change, update and ticker filters can surface `NO_TRADE` listings for diagnosis. Check the rejection reasons. Those rows have no entry levels. A CSV supports the technical view. Use [dated evidence](evidence.md) for issuer identity and disclosures.
 
 Each known input contributes +1, 0 or −1. Missing inputs contribute no vote.
 
@@ -86,6 +86,7 @@ Check `direction_counts` for the full population and `matched` before the result
 | Parameter | Meaning and default |
 | --- | --- |
 | `ticker`, `limit` | Optional exchange-qualified symbol. Show 5 matches by default, from 1 to 50. |
+| `sector_review` | Filter the current [sector classification](evidence.md#update-a-sector-classification) by `current`, `pending`, `expired`, `conflict`, `unreviewed` or `any`. Compare `sector`, `sector_index` and `sector_review` on both dates. |
 | `basis` | `combined` uses all available inputs. Choose `technical`, `reports` for filing and news, or `forecast` for the recorded model alone. |
 | `direction`, `previous_direction` | `any`, `rise`, `fall`, `non_rise`, `mixed` or `unavailable`. A previous-direction filter requires a comparable previous row. |
 | `prior_accuracy` | `any`, `correct`, `incorrect` or `unknown` for the last fully elapsed forecast window at normal costs. Requires a book when filtering. |
