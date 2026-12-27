@@ -51,6 +51,8 @@ Try asking the agent to look for **contradictory signals** before summarizing a 
 | Did the model learn from the same price move twice? | [Space the training observations](docs/training_spacing.md) while scoring every original pick. Compare forecast errors, delayed learning and after-cost results. |
 | Why did the account stay in cash? | [Open the order dashboard](docs/order_review.md). Follow signals through sizing, fees and fills. Compare original returns with a correction learned from earlier sales. |
 | Did one stock or quarter drive the result? | [Replay the account without it](docs/account_dependence.md). See how many picks repeat across settings and how the remaining positions change. |
+| Which picks fit my budget? | [Compare whole lots before filling the shortlist](docs/picks.md#check-which-picks-fit-a-budget). See why the second stock can take the first slot. |
+| Did a better forecast earn more after costs? | [Compare three return estimates](docs/stop_correction.md) on the same sales, then check the effect on cash and drawdown. |
 | Did a higher sale price cover costs? | [Review simulated sales](docs/sales.md) after fees. Compare the result with settled income and reconcile previous receipts. |
 | Can I trust a reported sale? | [Match positions, executions and signed returns](docs/sale_chain.md). Keep disputed and missing receipts visible. |
 | Did earlier positive calls help? | [Compare the next forecast with and without feedback](docs/feedback_review.md). Trace the same purchases through [shared accounts](docs/funded_matches.md) and stress the costs. |

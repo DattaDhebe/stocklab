@@ -10,6 +10,62 @@ forecast calendar or rankings changed during the calculation, it stops.
 To use a newer report, load an updated snapshot and rerun the comparison.
 Each decision still uses only information available by its own cutoff.
 
+## Check which picks fit a budget
+
+Try a one-slot shortlist using the fictional US forecast book. Run
+this after [installation](../README.md) in an empty directory.
+
+```python
+import json
+import subprocess
+
+def lab(*args):
+    return json.loads(subprocess.check_output(["stocklab", *args]))
+
+demo = lab("demo", "--format", "horizon-replay", "--market", "us",
+           "--compress", "--output", "budget-demo")
+args = ["--evidence", demo["evidence"], "--as-of", demo["last_signal"],
+        "--book", demo["book"], "--study-id", demo["study_id"],
+        "--selector", "full", "--basis", "technical", "--direction", "rise",
+        "--limit", "1", "--affordable-first"]
+for cash in (1200, 1700, 10000):
+    result = lab("pick-stocks", *args, "--capital", str(cash))
+    review = result["affordability"]
+    print(cash, "slots assigned", review["selected"])
+    for row in review["reviews"]:
+        print(row["original_rank"], row["ticker"], row["quantity"],
+              row["net_at_target"], row["slot"], row["reason"])
+```
+
+The example limits each position to 10% of the starting budget. Stop
+risk, liquidity, local lot sizes and fees can reduce the quantity further.
+
+| Budget in USD | First candidate at 250.29 | Second candidate at 143.39 | Slot awarded to |
+| ---: | ---: | ---: | --- |
+| 1,200 | 0 shares | 0 shares | Neither |
+| 1,700 | 0 shares | 1 share | Second candidate |
+| 10,000 | 3 shares | 6 shares | First candidate |
+
+The optional `--affordable-first` flag reviews every filtered match in
+the original order. Only rising `WATCH` entries qualify for this long
+scenario. A candidate needs at least one whole lot and a strictly positive
+result at the illustrative target after normal costs. Where charges
+differ by sale timing, both timings must pass. A supplied `--order-size`
+must fit the lot and size limits. The budget uses local currency. Prices
+use the venue's quote units.
+
+If eligible candidates outnumber slots, feasible ones take priority.
+With no contest or no feasible alternatives, the original display remains
+available for diagnosis. **Check `slot` before counting a selection.**
+`original_rank` is the position after the user's filters. The recorded
+forecast and model rank stay intact. The review shows the first 50 rows
+and counts every reason. Each displayed match carries its own review.
+
+The reference close and a hypothetical sale at the target cannot
+establish an opening fill or its probability. Every candidate uses the
+same available budget independently. For shared cash and actual
+simulated positions, inspect the [funded account](order_review.md).
+
 ## Compare RSI at two decisions
 
 Ask for `pick_stocks(direction="rise", rsi_trend="fading", limit=5)`. To focus on new disclosures, add `updated="either"`. With a forecast book, add `call_filter="retained"` to look for weakening momentum in names that remained on both shortlists. The CLI uses `--rsi-trend fading`.

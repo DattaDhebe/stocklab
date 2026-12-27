@@ -15,6 +15,7 @@ from .feedback_picks import FEEDBACK_FILTERS, FeedbackFilter, FeedbackIndex
 from .forecast_calendar import forecast_calendar
 from .history import ForecastHistory
 from .levels import _levels
+from .pick_affordability import select_affordable
 from .provenance import implementation_pin
 from .quantity_picks import QuantityIndex, prepare_indexes
 from .research import Market, stop_distance, trend_relation
@@ -280,9 +281,10 @@ def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticke
                 compare_sessions: int | None = None, report_days: int = 120,
                 news_days: int = 7, min_rise_probability: float | None = None, reward_risk: float = 2.0,
                 capital: float = 100000.0, cost_bps: float | None = None,
-                gross_move_pct: float | None = None) -> dict:
+                gross_move_pct: float | None = None, affordable_first: bool = False) -> dict:
     """Research only. Compare the same issuer without retroactively changing either screen."""
     _require(type(limit) is int and 1 <= limit <= 50, "Choose a limit from 1 to 50")
+    _require(type(affordable_first) is bool, "Use a boolean affordable_first flag")
     _require(basis in BASES and direction in DIRECTIONS and change in CHANGES, "Unknown comparison filter")
     _require(updated in UPDATES, "Unknown report filter")
     _require(previous_direction in DIRECTIONS, "Unknown previous direction filter")
@@ -446,13 +448,20 @@ def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticke
         matches.sort(key=lambda item: _order(item, direction))
     else:
         matches.sort(key=lambda item: item["current"]["forecast"]["model_rank"])
-    shown = matches[:limit]
+
+    def levels_for(symbol, index=latest, table=current):
+        return _levels(market, table[symbol][0], index, reward_risk=reward_risk,
+                       capital=capital, cost_bps=cost_bps, gross_move_pct=gross_move_pct)
+
+    if affordable_first:
+        shown, affordability = select_affordable(matches, limit, terms, order_size, levels_for)
+    else:
+        shown = matches[:limit]
     for item in shown:
         symbol = item["ticker"]
         for index, table, view in ((latest, current, item["current"]), (prior, past, item["previous"])):
-            if view:
-                view["levels"] = (_levels(market, table[symbol][0], index, reward_risk=reward_risk,
-                                          capital=capital, cost_bps=cost_bps, gross_move_pct=gross_move_pct)
+            if view and not (affordable_first and index == latest):
+                view["levels"] = (levels_for(symbol, index, table)
                                   if view["direction"] == "rise" and view["screen_status"] == "WATCH" else None)
         # Scenario overrides must never rewrite the original historical comparison.
         if history and not historical_filter:
@@ -509,6 +518,12 @@ def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticke
               if history and history.horizon_models_id else []),
         ],
     }
+    if affordable_first:
+        report["filters"]["affordable_first"] = True
+        report["affordability"] = affordability
+        report["warnings"].append(
+            "Each affordability check uses the same unreserved capital and a hypothetical sale at the "
+            "illustrative target. A display slot confers no execution authority.")
     screens = ((prior, previous_cutoff, past, past_gap), (latest, None, current, gap))
     _check_publication(source, context, calendar, screens, args, terms, cost_bps, capital)
     return report

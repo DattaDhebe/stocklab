@@ -36,6 +36,7 @@ _DEVIATION = ("refit", "deviation")
 _SPACING = ("refit", "delayed", "spaced")
 _SPACING_PAIRS = (("refit", "delayed"), ("delayed", "spaced"), ("refit", "spaced"))
 _GROSS = ("spaced", "gross_fit")
+_STOP_PAIRS = (("spaced", "stop_fit"), ("gross_fit", "stop_fit"))
 _QUANTITY = ("refit", "quantity")
 _CAP = ("refit", "capped")
 _JUDGMENTS = {"kept", "abstained", "profit_above_sale_rise", "at_prior", "below_prior", "below_half"}
@@ -91,7 +92,8 @@ def _check_signals(view, rows):
 
 
 def _check_judgments(rows, peer_momentum, recover_sales, rsi_momentum, positive_feedback, period, quantity_model,
-                     opening_cap=False, forecast_deviation=False, training_spacing=False, gross_day=None):
+                     opening_cap=False, forecast_deviation=False, training_spacing=False, gross_day=None,
+                     stop_correction=False):
     """Validate the shared shortlist before any account can filter a rank away."""
     previous = 0
     seen = set()
@@ -120,7 +122,7 @@ def _check_judgments(rows, peer_momentum, recover_sales, rsi_momentum, positive_
                      "Expected explicit delayed and spaced judgments")
             spacing_metrics.check_vote(row)
             if gross_day is not None:
-                check_estimate(row, gross_day)
+                check_estimate(row, gross_day, stop=stop_correction)
         if positive_feedback:
             _require(type(row.get("feedback")) is str and row["feedback"] in _JUDGMENTS,
                      "Expected an explicit feedback judgment")
@@ -166,7 +168,7 @@ class _Pair:
         self.due = days[self.end] if self.end < len(days) else None
         self.benchmark = replace(terms, benchmark_gross=capital) if terms.charges else terms
         self.index_open = self.index_close = self.common = self.through = None
-        pairs = (_REFIT, _RSI, _FEEDBACK, _DEVIATION, _QUANTITY, _CAP, *_SPACING_PAIRS, _GROSS)
+        pairs = (_REFIT, _RSI, _FEEDBACK, _DEVIATION, _QUANTITY, _CAP, *_SPACING_PAIRS, _GROSS, *_STOP_PAIRS)
         self.common_by_pair = {p: None for p in pairs if p[1] in methods}
         self.forecasts = {} if "deviation" in methods or "spaced" in methods else None
         self.index_gap = False
@@ -229,22 +231,24 @@ class _Pair:
                 key = str(day), row["ticker"], row["issuer"]
                 _require(key not in self.forecasts, "Duplicate funded forecast")
                 self.forecasts[key] = row
-        revised = None
+        revised = {}
         if "feedback" in self.books or self.forecasts is not None:
             # The book sees frozen votes only. Even the allocator for a
             # different control must never receive a later isolated outcome.
             excluded = {"feedback_models", "isolated", "deviation_models", "deviation_adjusted",
-                        "spacing_models", "spacing_active", "refit_active", "gross_estimate", "gross_fit"}
-            if "gross_fit" in self.books:
-                revised = [row["gross_estimate"].corrected for row in rows]
+                        "spacing_models", "spacing_active", "refit_active", "gross_estimate", "gross_fit",
+                        "stop_estimate", "stop_fit"}
+            for name, key in (("gross_fit", "gross_estimate"), ("stop_fit", "stop_estimate")):
+                if name in self.books:
+                    revised[name] = [row[key].corrected for row in rows]
             rows = [{k: v for k, v in row.items() if k not in excluded} for row in rows]
         for name, book in self.books.items():
             if gap:
                 book.stop(day, gap)
-            elif name == "gross_fit":
+            elif name in revised:
                 # Never share mutable proposals or later outcomes with the other books.
-                adjusted = [dict(row, expected_gross=value, gross_fit=row["spaced"])
-                            for row, value in zip(rows, revised, strict=True)]
+                adjusted = [{**row, "expected_gross": value, name: row["spaced"]}
+                            for row, value in zip(rows, revised[name], strict=True)]
                 book.reserve(view, adjusted, period, cache)
             else:
                 book.reserve(view, rows, period, cache)
@@ -282,11 +286,11 @@ class _Pair:
                     change["checks"] = _account_checks(before, after, require_sales=new != "rsi")
                 if new == "quantity":
                     change["checks"]["at_least_control_net"] = after.cash >= before.cash if after.sales else None
-                if new == "capped":
+                if new in ("capped", "stop_fit"):
                     change["checks"] = _account_checks(before, after)
             if new == "capped":
                 extra["opening_audit"] = compare_openings(self.books[old], self.books[new], change, self.detail)
-            label = "spaced_vs_refit" if (old, new) == ("refit", "spaced") else new
+            label = f"{new}_vs_{old}" if (old, new) == ("refit", "spaced") or new == "stop_fit" else new
             extra[label + "_last_common_close"] = common
             extra[f"{new}_vs_{old}"] = change
         if self.samples is not None:
@@ -298,6 +302,8 @@ class _Pair:
             extra["spacing_attribution"] = _spacing_attribution(self.books, accounts)
         if "gross_fit" in self.books:
             extra["gross_matches"] = match_returns(self.forecasts, self.books)
+        if "stop_fit" in self.books:
+            extra["stop_matches"] = match_returns(self.forecasts, self.books, stop=True)
         if self.order_review:
             extra["order_review"] = {name: book.order_report() for name, book in self.books.items()}
         if self.quantity:
@@ -322,7 +328,7 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
                      *, original_span=None, replay_id=None, peer_momentum=False, recover_sales=False,
                      rsi_momentum=False, positive_feedback=False, quantity_pools=None, opening_cap=False,
                      forecast_deviation=False, training_spacing=False, gross_correction=False, order_review=False,
-                     account_dependence=False):
+                     account_dependence=False, stop_correction=False):
     """Replay original and confirmed batches with optional alternative accounts."""
     _require(isinstance(options, FundingOptions) and schedule, "Expected a planned funded comparison")
     _require(type(peer_momentum) is bool, "Expected an explicit peer momentum flag")
@@ -334,6 +340,8 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
     _require(type(gross_correction) is bool and type(order_review) is bool,
              "Use explicit gross correction and order review flags")
     _require(type(account_dependence) is bool, "Expected an explicit account dependence flag")
+    _require(type(stop_correction) is bool, "Expected an explicit stop correction flag")
+    gross_correction = gross_correction or stop_correction
     training_spacing = training_spacing or gross_correction or account_dependence
     _require(type(opening_cap) is bool, "Expected an explicit opening price flag")
     quantity_model = quantity_pools is not None
@@ -356,6 +364,8 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
         methods += ("delayed", "spaced")
     if gross_correction:
         methods += ("gross_fit",)
+    if stop_correction:
+        methods += ("stop_fit",)
     if quantity_model:
         methods += ("quantity",)
     if opening_cap:
@@ -406,7 +416,7 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
                     _check_judgments(offers[name][i], peer_momentum, recover_sales, rsi_momentum,
                                      positive_feedback, periods[name] if i + lengths[name] < mature else None,
                                      quantity_model, opening_cap, forecast_deviation, training_spacing,
-                                     days[i] if gross_correction else None)
+                                     days[i] if gross_correction else None, stop_correction)
         cache = {}
         for pair in runs:
             if pair.first <= i <= pair.end:
@@ -495,6 +505,14 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
         report["limitations"].append(
             "gross_matches compares both prior estimates on each named account's actual simulated sales. "
             "These price changes exclude distributions. Settled account profit includes paid income.")
+    if stop_correction:
+        report["stop_correction"] = True
+        report["limitations"][1] = (
+            "Spaced, gross_fit and stop_fit share probability votes, original stops and ordinary cost hurdles. "
+            "Only the return estimates used for costs and allocation differ. Actual costs affect sizing.")
+        report["limitations"].append(
+            "stop_matches compares all three forecasts on each account's own settled sales. "
+            "Use both paired account comparisons to see the effect on cash and drawdown.")
     if order_review:
         report["order_review"] = True
         report["limitations"].append(

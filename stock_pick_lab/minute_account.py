@@ -2,13 +2,14 @@
 
 import json
 from copy import deepcopy
-from dataclasses import dataclass
-from datetime import datetime, timedelta
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from fractions import Fraction
 from math import isfinite
 
 from .evidence import _lot, _require
 from .intraday import _SCALE, _within_stop_limit
+from .minute_panel import _closing_delay, _opening_delay
 
 _DECISION = timedelta(seconds=10)
 _SIZING_WAIT = 5
@@ -42,6 +43,13 @@ class _Order:
     cost_test: dict | None
 
 
+@dataclass(frozen=True, slots=True)
+class _Refusal:
+    trigger: str
+    minute: int
+    known: datetime
+
+
 @dataclass
 class _Holding:
     candidate: object
@@ -49,20 +57,39 @@ class _Holding:
     price: int
     cost: int
     available: datetime
-    retry: str | None = None
-    triggered: int | None = None
-    protection_receipt: datetime | None = None
-    liquidation_receipt: datetime | None = None
-    liquidation_minute: int | None = None
+    entered: int
+    next_minute: int
+    protection: _Refusal | None = None
+    liquidation: _Refusal | None = None
+    receipts: list[tuple[int, str]] = field(default_factory=list)
 
-    def retry_clock(self, trigger):
-        if trigger == "liquidation":
-            return self.liquidation_receipt
-        if self.retry is None:
-            return None  # Standing protection still applies, even after a failed liquidation.
-        if self.liquidation_receipt is not None and self.protection_receipt is not None:
-            return max(self.protection_receipt, self.liquidation_receipt)
-        return self.protection_receipt
+    def remember(self, events):
+        # Keep the exact purchase and refusal sequence for this open lot only.
+        self.receipts.append((len(events) - 1, json.dumps(events[-1], allow_nan=False)))
+
+    def check(self, events, cash):
+        # A missing or backdated receipt must not let a rebound authorize a
+        # different exit. Check once at settlement, or when reporting a gap.
+        start = self.receipts[0][0]
+        seen = [(i, json.dumps(events[i], allow_nan=False)) for i in range(start, len(events))
+                if events[i].get("kind") in ("buy", "sell")]
+        _require(seen == self.receipts, "Changed intraday purchase or rejected exit")
+        buy = events[start]
+        _require(buy["minute"] == self.entered and buy["cash"] == cash
+                 and buy["ticker"] == self.candidate.ticker and buy["signal"] == self.candidate.signal
+                 and buy["pattern"] == self.candidate.pattern and buy["quantity"] == self.quantity
+                 and buy["price"] == self.price and self.cost == self.quantity * self.price + buy["fee"],
+                 "Changed intraday purchase or rejected exit")
+        first = {}
+        for index, _ in seen[1:]:
+            event = events[index]
+            for trigger in (event["trigger"], event.get("blocked_protection")):
+                if trigger:
+                    name = "liquidation" if trigger == "liquidation" else "protection"
+                    first.setdefault(name, (trigger, event["minute"], event["available_at"]))
+        for name, refusal in (("liquidation", self.liquidation), ("protection", self.protection)):
+            expected = (refusal.trigger, refusal.minute, refusal.known.isoformat()) if refusal else None
+            _require(first.get(name) == expected, "Disputed first intraday refusal")
 
 
 def fee(panel, price, quantity, *, stress=1, sale=False):
@@ -78,7 +105,7 @@ def fee(panel, price, quantity, *, stress=1, sale=False):
 
 def _size(panel, cash, row, price, stress, cap=None):
     """Require a funded whole lot, bounded loss and at least equal reward after charges."""
-    _require(type(cash) is int and cash >= 0 and (cap is None or type(cap) is int and cap >= 0)
+    _require(type(cash) is int and cash >= 0 and (cap is None or (type(cap) is int and cap >= 0))
              and all(type(n) is int and n > 0 for n in (price, row.close, row.stop, row.target)),
              "Expected integer cash, protection and price ticks and a whole-share limit")
     if not _within_stop_limit(row.close, row.close - row.stop):
@@ -117,6 +144,8 @@ def _checked_bar(bar):
     _traded(bar)
     _require(all(type(n) is int and n > 0 for n in (bar.open, bar.low, bar.high, bar.close)),
              "Expected positive integer quote ticks")
+    _require(bar.low <= bar.open <= bar.high and bar.low <= bar.close <= bar.high,
+             "Invalid minute price range")
     return bar
 
 
@@ -143,14 +172,19 @@ class _Account:
         self.buys = 0
         self.events, self.sales = [], []
         self.pending = self.order = self.held = None
-        self.free = session.start
+        _require(type(session.start) is datetime and session.start.utcoffset() is not None,
+                 "Missing intraday opening clock")
+        self.start = session.start.astimezone(UTC)
+        _require(not self.start.second and not self.start.microsecond, "Expected a whole-minute opening")
+        self.free = self.start
         self.available = None
 
     def at(self, i):
-        return self.session.start + timedelta(minutes=i)
+        return self.start + timedelta(minutes=i)
 
     def receipt(self, i, minute):
-        return self.at(i + 1) + timedelta(microseconds=minute.close_us)
+        _opening_delay(minute.bar.volume, minute.open_us)
+        return self.at(i + 1) + timedelta(microseconds=_closing_delay(minute.close_us))
 
     def record_time(self, available):
         self.available = max(self.available, available) if self.available else available
@@ -207,6 +241,7 @@ class _Account:
         price = cost_test = None
         quantity = 0
         if not reason:
+            _opening_delay(minute.bar.volume, minute.open_us)
             if minute.open_us is None or not _traded(minute.bar):
                 reason = "sizing_unobserved"
             elif self.at(i) + timedelta(microseconds=minute.open_us) > boundary:
@@ -218,7 +253,7 @@ class _Account:
         if not reason and self.veto is not None:
             cost_test = deepcopy(self.veto(row.ticker, execution, price, quantity))
             _require(isinstance(cost_test, dict) and "reason" in cost_test
-                     and (cost_test["reason"] is None or type(cost_test["reason"]) is str and cost_test["reason"]),
+                     and (cost_test["reason"] is None or (type(cost_test["reason"]) is str and cost_test["reason"])),
                      "Expected a cost review with an explicit reason or null")
             json.dumps(cost_test, allow_nan=False)
             reason = cost_test["reason"]
@@ -253,15 +288,21 @@ class _Account:
             debit = price * qty + charge
             self.cash -= debit
             self.buys += 1
-            self.held = _Holding(row, qty, price, debit, available)
+            self.held = _Holding(row, qty, price, debit, available, i, i)
         self.events.append(_event(row, i, "buy", "rejected" if reason else "filled", reason,
                                   quantity=qty, price=price, fee=charge, capacity=capacity, cash=self.cash,
                                   sizing_price=order.sizing_price, cost_test=order.cost_test,
                                   available_at=available.isoformat()))
+        if not reason:
+            self.held.remember(self.events)
         return qty if reason is None else 0
 
     def sell(self, i, used):
         held = self.held
+        _require(i == held.next_minute and i >= held.entered
+                 and used == (held.quantity if i == held.entered else 0),
+                 "Missing or out-of-order intraday holding observation")
+        held.next_minute += 1
         row = held.candidate
         minute = self.session.rows[row.ticker][i]
         received = self.receipt(i, minute)
@@ -274,8 +315,8 @@ class _Account:
             protection = "stop", row.stop, "low"
         elif bar.volume and bar.high >= row.target:
             protection = "target", bar.high, "high"
-        if held.retry:
-            attempt = held.retry, bar.open, "open"
+        if held.protection:
+            attempt = held.protection.trigger, bar.open, "open"
         elif bar.volume and bar.open <= row.stop:
             attempt = "stop", bar.open, "open"
         elif bar.volume and bar.open >= row.target:
@@ -286,19 +327,14 @@ class _Account:
             attempt = protection
         else:
             return
-        reason = self._sale_attempt(i, used, bar, received, *attempt)
-        if attempt[0] == "liquidation" and protection:
-            if reason == "liquidation_retry_not_yet_known":
-                # No eligible opening order. An independent standing stop or
-                # target can still trade within the minute at its own price.
-                self._sale_attempt(i, used, bar, received, *protection)
-            elif reason:
-                # The full minute lacks capacity even for standing protection.
-                held.retry, held.triggered = protection[0], i
-                if self.retry_after_receipt:
-                    held.protection_receipt = received
+        concurrent = protection if attempt[0] == "liquidation" else None
+        reason = self._sale_attempt(i, used, bar, received, *attempt, concurrent=concurrent)
+        if concurrent and reason == "liquidation_retry_not_yet_known":
+            # No eligible opening order. An independent standing stop or
+            # target can still trade within the minute at its own price.
+            self._sale_attempt(i, used, bar, received, *protection)
 
-    def _sale_attempt(self, i, used, bar, received, trigger, price, source):
+    def _sale_attempt(self, i, used, bar, received, trigger, price, source, *, concurrent=None):
         held = self.held
         row, qty = held.candidate, held.quantity
         capacity = bar.volume // 1000 - used
@@ -310,10 +346,9 @@ class _Account:
             detail = {"target": row.target, "observed_price": price if bar.volume else None,
                       "price_source": source if bar.volume else None}
             price = min(price, row.target)
-        attempted = held.triggered if held.retry else i
-        after = held.retry_clock(trigger)
-        if trigger == "liquidation" and held.liquidation_minute is not None:
-            attempted = held.liquidation_minute
+        first = held.liquidation if trigger == "liquidation" else held.protection
+        attempted = first.minute if first and (self.retry_after_receipt or trigger != "liquidation") else i
+        after = first.known if first and self.retry_after_receipt else None
         if not bar.volume:
             price, reason = None, "execution_unobserved"
         elif capacity < qty:
@@ -321,15 +356,19 @@ class _Account:
         elif after is not None and self.at(i) <= after:
             reason = trigger + "_retry_not_yet_known"
         if reason:
-            # Freeze each trigger's first refusal. The cumulative availability of
-            # the eventual outcome is a separate clock and can only move later.
-            if trigger != "liquidation":
-                held.retry, held.triggered = trigger, attempted
-                if self.retry_after_receipt and held.protection_receipt is None:
-                    held.protection_receipt = received
-            elif self.retry_after_receipt and held.liquidation_receipt is None:
-                held.liquidation_receipt, held.liquidation_minute = received, i
+            # A refusal needs the purchase and all preceding marks to identify
+            # the first trigger. Later failed retries only delay final settlement.
+            if trigger == "liquidation":
+                if not first:
+                    held.liquidation = _Refusal(trigger, i, held.available)
+                if concurrent and reason == "participation":
+                    # A single exhausted volume allowance blocked both exits.
+                    detail["blocked_protection"] = concurrent[0]
+                    held.protection = _Refusal(concurrent[0], i, held.available)
+            elif not first:
+                held.protection = _Refusal(trigger, i, held.available)
         else:
+            held.check(self.events, self.cash)
             charge = fee(self.panel, price, qty, stress=self.stress, sale=True)
             proceeds = price * qty - charge
             self.cash += proceeds
@@ -345,6 +384,8 @@ class _Account:
                                   quantity=qty, price=price, fee=charge, capacity=capacity, cash=self.cash,
                                   trigger=trigger, trigger_minute=attempted, available_at=held.available.isoformat(),
                                   **detail))
+        if reason:
+            held.remember(self.events)
         return reason
 
     def run(self):
@@ -356,6 +397,8 @@ class _Account:
             used = self.buy(i) if self.order and self.order.minute == i else 0
             if self.held:
                 self.sell(i, used)
+        if self.held:
+            self.held.check(self.events, self.cash)
         unresolved = [self.held.candidate.ticker] if self.held else []
         return Day(self.cash, unresolved, self.events, self.sales, self.available)
 
@@ -368,7 +411,7 @@ def simulate_day(panel, session, cash: int, *, ranking, stress, delay, reserve, 
              and type(reserve) is int and reserve in (10, 30) and (veto is None or callable(veto))
              and type(retry_after_receipt) is bool,
              "Invalid minute account settings")
-    _require(means is None or isinstance(means, dict) and all(
-        type(x) in (int, Fraction) or type(x) is float and isfinite(x) for x in means.values()),
+    _require(means is None or (isinstance(means, dict) and all(
+        type(x) in (int, Fraction) or (type(x) is float and isfinite(x)) for x in means.values())),
         "Supply finite training means or omit the filter")
     return _Account(panel, session, cash, ranking, stress, delay, reserve, means, veto, retry_after_receipt).run()

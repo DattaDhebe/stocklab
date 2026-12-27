@@ -275,6 +275,17 @@ compare `spaced` and `gross_fit` at both costs. Have it state how many
 sales received an active correction. The server reads the result at
 startup. Only the CLI can write the optional dashboard.
 
+For the [three return estimates](stop_correction.md), add
+`--stop-correction` to a horizon replay. Ask the agent to compare
+active sales, forecast errors and account outcomes. It should explain
+why a missing or inactive estimate limits the comparison.
+
+For a [budget review](picks.md#check-which-picks-fit-a-budget), ask
+for `pick_stocks(affordable_first=True, capital=1700, limit=1, basis="technical", direction="rise")`.
+Have the agent give the original rank, affordable quantity, target
+after fees and each rejection reason. Each candidate uses the full
+test budget independently.
+
 To check [dependence on an issuer or quarter](account_dependence.md),
 start `serve` with `--horizon-replay --funded-horizons --account-dependence`
 and the same evidence and forecast book. Ask the agent to use

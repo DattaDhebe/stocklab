@@ -62,14 +62,15 @@ class Account:
                  quantity_audit=None, openings=None, order_review=False, omission=None):
         _require(type(order_review) is bool, "Invalid order review flag")
         self._orders = OrderReview(detail) if order_review else None
-        self._gross_fit = method == "gross_fit"
+        self._gross_fit = method in ("gross_fit", "stop_fit")
+        self._return_method = method if self._gross_fit else None
         self.omission = omission
         self.price_returns = []
         self.initial = self.cash = self.equity = self.peak = initial
         self.terms, self.allocation = terms, allocation
         self.adverse, self.notices = adverse, notices
         self.confirmation = {"confirmed": "score", "refit": "refit", "rsi": "rsi", "feedback": "feedback",
-                             "delayed": "delayed", "spaced": "spaced", "gross_fit": "spaced",
+                             "delayed": "delayed", "spaced": "spaced", "gross_fit": "spaced", "stop_fit": "spaced",
                              "deviation": "deviation", "quantity": "refit", "capped": "refit"}.get(method)
         self.openings = openings
         self.capped = method == "capped"
@@ -202,7 +203,7 @@ class Account:
         if self._orders is not None or self._gross_fit:
             offers = tuple(offers)
         if self._gross_fit:
-            _require(all(isinstance(row.get("spaced"), str) and row["spaced"] == row.get("gross_fit")
+            _require(all(isinstance(row.get("spaced"), str) and row["spaced"] == row.get(self._return_method)
                          for row in offers), "Gross fit changed a selection vote")
         for row in offers:
             self.considered += 1

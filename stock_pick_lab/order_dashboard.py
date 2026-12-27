@@ -20,7 +20,7 @@ _LABELS = {
     "swing": "Swing · 15 sessions", "positional": "Positional · 90 sessions",
     "all": "All dates", "none": "No notices", "normal": "Normal costs", "doubled": "Doubled costs",
     "rank": "Rank order", "rsi": "RSI", "gross_fit": "Gross correction", "cost_hurdle": "Cost test",
-    "standard": "Standard stop", "adverse": "Adverse stop",
+    "standard": "Standard stop", "adverse": "Adverse stop", "stop_fit": "Stop distance",
     "quantity_veto": "Quantity veto", "size_below_lot": "Size below lot",
 }
 
@@ -266,7 +266,7 @@ _DEPENDENCE_STYLE = """
 
 def _count(n, maximum=None):
     if type(n) is not int or n < 0 or maximum is not None and n > maximum:
-        raise ValueError("Invalid dependence count")
+        raise ValueError("Invalid dashboard count")
     return n
 
 
@@ -374,6 +374,90 @@ An issuer on one signal date can appear in several scenarios. Repeats add no ind
 {note}{groups}</section>"""
 
 
+_STOP_STYLE = """
+.stops{margin:22px 0}
+.stop-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin:15px 0}
+.stop-card{background:#f4f7fc;border-radius:12px;padding:16px}
+.stop-card .track{background:#d8e2ee;height:7px;margin:8px 0 14px}
+.stop-card .track i{display:block;height:100%;background:#375ee6}
+.stop-card table{border-collapse:collapse;width:100%;text-align:right;font-size:14px}
+.stop-card th,.stop-card td{padding:7px 4px;border-bottom:1px solid #d8e2ee}
+.stop-card th{font-size:13px;color:#354c69}
+.stop-card th:first-child{text-align:left}
+.stop-card th span{display:block;font-size:12px;font-weight:400}
+.stop-card td:last-child{font-weight:650;color:#183e94}
+@media(max-width:930px){.stop-grid{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:480px){.stop-card{padding:12px 8px}.stop-card th,.stop-card td{font-size:12px;padding:6px 2px}}
+"""
+
+
+def _stop_error(value, paired):
+    if value is None and not paired:
+        return "—"
+    if not paired or type(value) not in (int, float) or not isfinite(value) or value < 0:
+        raise ValueError("Invalid paired mean squared error")
+    # Fractional returns become percentage points before squaring.
+    return _number(value * 10_000)
+
+
+def _stop_card(horizon, sample):
+    total = _count(sample["all"]["completed"])
+    active = _count(sample["active"]["completed"], total)
+    if active != _count(sample["all"]["adjusted"], total) or _count(sample["active"]["adjusted"]) != active:
+        raise ValueError("Different counts of active forecasts")
+    title = _name(horizon)
+    n = f"{total:,} paired sale{'' if total == 1 else 's'}" if total else "No paired sales"
+    bar = (f'<div class="track" aria-hidden="true"><i style="width:{100*active/total:.5f}%"></i></div>'
+           if total else "")
+    rows = []
+    for key, label in (("all", "All forecasts"), ("annual_positive", "Annual positive"),
+                       ("joint_positive", "Joint positive"), ("active", "Active only")):
+        group = sample[key]
+        limit = sample["annual_positive"]["completed"] if key == "joint_positive" else total
+        size = _count(group["completed"], limit)
+        _count(group["adjusted"], min(size, active))
+        errors = "".join(f'<td>{_stop_error(group[name]["mse"], size)}</td>'
+                         for name in ("original", "percentage", "corrected"))
+        pairs = f"{size:,} pair{'' if size == 1 else 's'}"
+        rows.append(f'<tr><th scope="row">{label}<span>{pairs}</span></th>{errors}</tr>')
+    return f"""<div class="stop-card"><h3>{title}</h3>
+<p>{n} · <b>{active:,} active</b></p>{bar}
+<table><caption class="sr">{title} · Mean squared error in squared percentage points</caption>
+<thead><tr><th scope="col">Group</th><th scope="col">Original</th><th scope="col">Percentage</th>
+<th scope="col">Stop distance</th></tr></thead><tbody>{''.join(rows)}</tbody></table></div>"""
+
+
+def _stop_comparison(report):
+    review = report["stop_review"]
+    passed, failed, unknown = (_count(review[key], 16) for key in ("passed", "failed", "unknown"))
+    status, label = (("failed", "Failed") if failed else ("insufficient_evidence", "Insufficient evidence")
+                     if unknown else ("met_in_sample", "Met in sample"))
+    checks = tuple(review["checks"].values())
+    if (review["status"] != status or review["horizon"] != "swing" or len(checks) != 16
+            or (passed, failed, unknown) != tuple(sum(item is flag for item in checks)
+                                                 for flag in (True, False, None))):
+        raise ValueError("Inconsistent stop review checks")
+    samples = {k: report[k]["stop_correction"]["comparison"]["overall"]["normal"] for k in ("swing", "positional")}
+    cards = "".join(_stop_card(name, sample) for name, sample in samples.items())
+    note = ""
+    if any(not sample["active"]["completed"] for sample in samples.values()):
+        note = """<p class="warning">Without active pairs, the effect of the correction cannot be measured.
+The forecasts stay unchanged during the warmup year and until training covers at least 300 sales
+across 120 signal dates.</p>"""
+    return f"""<section class="stops"><div class="line"><h2>Stop distance correction</h2>
+<span class="pill">{label}</span></div>
+<p><b>16 historical swing checks</b> · {passed} passed · {failed} failed · {unknown} unknown.
+These forecast and account checks do not measure accuracy or establish future performance.</p>
+<p><b>Normal costs · All dates.</b> Each row compares gross return forecasts on the same completed sales,
+independent of the account selected above. Percentage applies the correction directly. Stop distance
+scales it by the original distance to the stop.</p>
+<p>Lower mean squared error is better. Values use squared percentage points. A dash means no paired sales.</p>
+<div class="stop-grid">{cards}</div>{note}
+<p class="hint">The bar shows the share of paired sales with an active correction.
+The groups overlap. Annual positive uses the original annual decision. Joint positive also requires
+the spaced model to agree. Rounded errors do not decide the checks.</p></section>"""
+
+
 def _page(report):
     funded, context = report["funded"], report["context"]
     cases = funded["scenarios"]
@@ -393,6 +477,9 @@ def _page(report):
     if study is not None:
         panels += _dependence(study, currency)
     style = _STYLE + (_DEPENDENCE_STYLE if study is not None else "")
+    if report.get("stop_review") is not None:
+        panels += _stop_comparison(report)
+        style += _STOP_STYLE
     token = b64encode(sha256(_SCRIPT.encode()).digest()).decode()
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">

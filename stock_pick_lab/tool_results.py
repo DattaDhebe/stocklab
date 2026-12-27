@@ -147,7 +147,28 @@ class ForecastCalendar(_Fields):
     trading_authority: Literal[False]
 
 
+class Affordability(_Fields):
+    method: Literal["reference-close-v1"]
+    contested: bool
+    reviewed: int
+    eligible: int
+    feasible: int
+    selected: int
+    reasons: dict[str, int]
+    reviews: list[dict]
+    reviews_omitted: int
+    shared_capital: Literal[False]
+    trading_authority: Literal[False]
+
+
+def _pick_schema(schema):
+    # Advertise the optional extension without adding a null field to
+    # existing responses on clients that serialize every model default.
+    schema["properties"]["affordability"] = Affordability.model_json_schema()
+
+
 class Picks(_Report):
+    model_config = ConfigDict(json_schema_extra=_pick_schema)
     signal_date: str
     previous_date: str | None
     matched: int
@@ -390,6 +411,31 @@ class DependenceStudy(FundedStudy):
 
 
 class DependenceReplay(FundedHorizonReplay):
+    funded: DependenceStudy
+
+
+class StopReturnReview(_Fields):
+    status: Literal["failed", "insufficient_evidence", "met_in_sample"]
+    horizon: Literal["swing"]
+    checks: dict[str, bool | None]
+    passed: int
+    failed: int
+    unknown: int
+    blocked_by: list[str]
+    verified_accuracy: Literal[False]
+    automatic_promotion: Literal[False]
+    trading_authority: Literal[False]
+
+
+class StopReturnReplay(HorizonReplay):
+    stop_review: StopReturnReview
+
+
+class StopFundedReplay(StopReturnReplay):
+    funded: FundedStudy
+
+
+class StopDependenceReplay(StopReturnReplay):
     funded: DependenceStudy
 
 

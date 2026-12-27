@@ -15,12 +15,15 @@ from .spacing_metrics import SpacingSample, check_vote
 class TrainingSpacing(_MatchedStudy):
     """A separate reservation calendar for each horizon, independent of outcomes."""
 
-    def __init__(self, limit, first_year, *, gross_correction=False):
-        super().__init__(limit, first_year, PriorSales(), SpacingSample, "issuer-training-spacing-v1")
-        self.gross = None
-        if gross_correction:
+    def __init__(self, limit, first_year, *, gross_correction=False, stop_correction=False):
+        super().__init__(limit, first_year, PriorSales(scaled_return=stop_correction),
+                         SpacingSample, "issuer-training-spacing-v1")
+        self.gross = self.stop = None
+        if gross_correction or stop_correction:
             from .gross_correction import GrossCorrection
             self.gross = GrossCorrection(limit, first_year)
+            if stop_correction:
+                self.stop = GrossCorrection(limit, first_year, stop=True)
         self._reserved = {}
         self._count = 0
         self._first_refit = self._first_spaced = self._deadline = None
@@ -29,9 +32,11 @@ class TrainingSpacing(_MatchedStudy):
         super().begin(day)
         if self.gross:
             self.gross.begin(day)
+        if self.stop:
+            self.stop.begin(day)
 
     @research_arithmetic()
-    def project(self, rank, row, forecast, refit, end):
+    def project(self, rank, row, forecast, refit, end, *, levels=None):
         day = self._day
         _require(isinstance(day, date) and refit.day == day and type(end) is date and end > day
                  and type(rank) is int and 1 <= rank <= 3 and not self._seen
@@ -39,6 +44,10 @@ class TrainingSpacing(_MatchedStudy):
         _require(self._deadline is None or (end == self._deadline if self._offers else end > self._deadline),
                  "Expected one increasing training deadline per signal")
         issuer = _label(row["issuer"])
+        plan = None
+        if self.stop:
+            from .gross_correction import StopPlan
+            plan = StopPlan.from_offer(row, levels)
         prior_deadline = self._reserved.get(issuer)
         reserve = prior_deadline is None or day > prior_deadline
         baseline = refit.status == "adjusted"
@@ -83,17 +92,26 @@ class TrainingSpacing(_MatchedStudy):
         }
         if self.gross:
             self.gross.project(item, models, fit["score"][0] if active else Decimal(0))
-        self._remember(rank, item, models, (refit.feature,))
+        if self.stop:
+            self.stop.project(item, models, fit["scaled_return"] if active else Decimal(0),
+                              plan=plan, percentage=self.gross.estimate(rank))
+        self._remember(rank, item, models, (refit.feature, plan))
 
     def _training_inputs(self, inputs, base, normal):
-        # Use exactly the same reserved date batches for all three targets.
-        # The extra residual never enters the two probability corrections.
-        return (*inputs, normal[0] - base["gross"] if self.gross else Decimal(0))
+        # Attach the training signal's own width, even after several more
+        # batches have arrived. The extra target never enters either vote.
+        feature, plan = inputs
+        error = normal[0] - base["gross"] if self.gross else Decimal(0)
+        if plan is not None:
+            return feature, plan.scale(error, to_units=True), error
+        return feature, error
 
     def observe(self, rank, end, outcomes, interrupted):
         results = super().observe(rank, end, outcomes, interrupted)
         if self.gross:
             self.gross.observe(rank, results)
+        if self.stop:
+            self.stop.observe(rank, results)
 
     def funding(self, rank):
         item, models, _ = self._offers[rank]
@@ -103,6 +121,8 @@ class TrainingSpacing(_MatchedStudy):
                 "spacing_models": models}
         if self.gross:
             vote.update(gross_fit=vote["spaced"], gross_estimate=self.gross.estimate(rank))
+        if self.stop:
+            vote.update(stop_fit=vote["spaced"], stop_estimate=self.stop.estimate(rank))
         return vote
 
     def report(self):

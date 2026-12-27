@@ -46,7 +46,7 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
                             "prior_accuracy": "any", "prior_result": "any",
                             "prior_sale": "any", "prior_sale_accuracy": "any", "prior_profit_accuracy": "any",
                             "horizon": "any", "horizon_filter": "any", "feedback_filter": "any",
-                            "order_size": None,
+                            "order_size": None, "affordable_first": True,
                             "sector_review": "any", "call_filter": "any", "rsi_trend": "any",
                             "profit_filter": "any", "min_profit_probability": None, "max_stop_sigma": 4.0,
                             "news_days": 7, "report_days": 90, "compare_sessions": 5, "gross_move_pct": .4,
@@ -67,6 +67,7 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
             ("pick_stocks", {"profit_filter": "kept"}),
             ("pick_stocks", {"call_filter": "called"}),
             ("pick_stocks", {"rsi_trend": "buy"}),
+            ("pick_stocks", {"affordable_first": 1}),
             ("pick_stocks", {"feedback_filter": "trade"}),
             ("pick_stocks", {"feedback_filter": "reviewed", "horizon": "swing"}),
             ("pick_stocks", {"order_size": 10, "horizon": "swing"}),
@@ -112,6 +113,7 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(payload, reply.structuredContent)
             decoded[name] = payload
         self.assertEqual(decoded["screen_stocks"], self.expected)
+        self.assertFalse(decoded["pick_stocks"]["affordability"]["shared_capital"])
         self.assertEqual(decoded["evaluate_forward"]["status"], "unavailable")
         self.assertFalse(decoded["evaluate_forward"]["verified_accuracy"])
         self.assertEqual(decoded["evaluate_forward"]["diagnostic_status"], "unavailable")
@@ -123,7 +125,12 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(decoded["data_health"]["feed_verified"])
         for name, args in valid.items():
             if name in {"compare_strategies", "paper_plan", "data_health", "explain_rejection", "pick_stocks"}:
-                flags = [x for k, v in args.items() if v is not None for x in (f"--{k.replace('_', '-')}", str(v))]
+                flags = []
+                for k, v in args.items():
+                    if v is not None:
+                        flags.append(f"--{k.replace('_', '-')}")
+                        if v is not True:
+                            flags.append(str(v))
                 cli = [*CLI, name.replace("_", "-"), *self.snapshot, *flags]
                 raw = await asyncio.to_thread(subprocess.check_output, cli, timeout=30)
                 self.assertEqual(decoded[name], json.loads(raw))
@@ -438,7 +445,7 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
         args.extend(["--funded-horizons", "--peer-momentum", "--recover-sales", "--rsi-momentum",
                      "--retry-after-receipt", "--positive-feedback", "--quantity-model", "--opening-cap",
                      "--forecast-deviation", "--training-spacing", "--gross-correction", "--order-review",
-                     "--account-dependence"])
+                     "--account-dependence", "--stop-correction"])
         expected = await cli("replay-horizons", *args)
         params = StdioServerParameters(command=CLI[0], args=[*CLI[1:], "serve", *args, "--horizon-replay",
                                                            "--reactions", "--reaction-limit", "1"])
@@ -460,6 +467,7 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("deviation_matches", expected["funded"]["scenarios"][0])
             self.assertEqual(expected["spacing_review"]["unknown"], 12)
             self.assertEqual(expected["gross_review"]["unknown"], 10)
+            self.assertEqual(expected["stop_review"]["unknown"], 16)
             self.assertIn("gross_correction", expected["swing"])
             self.assertTrue(all(s["order_review"]["gross_fit"]["reconciled"]
                                 for s in expected["funded"]["scenarios"]))
@@ -479,6 +487,7 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
             tool = next(t for t in tools if t.name == "replay_horizons")
             self.assertIn("funded", tool.outputSchema["required"])
             self.assertIn("account_dependence", json.dumps(tool.outputSchema))
+            self.assertIn("stop_review", tool.outputSchema["required"])
             self.assertEqual(expected["funded"]["account_dependence"]["controls_verified"], 8)
             self.assertEqual(len(expected["funded"]["scenarios"]), 4)
             self.assertTrue(tool.annotations.readOnlyHint)

@@ -111,6 +111,9 @@ visible for error measurement and cannot fund a purchase.
 
 ## Test a change to the return estimate
 
+For a third estimate, [test the distance to the original stop](stop_correction.md)
+with `--stop-correction`. It includes the percentage comparison below.
+
 `--gross-correction` includes [training spacing](training_spacing.md).
 It compares the annual gross price return with a corrected estimate
 on the same isolated sales. Only released, completed ordinary sales

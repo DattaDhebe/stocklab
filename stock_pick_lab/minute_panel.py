@@ -122,11 +122,21 @@ def _listings(data):
     return issuers, lots
 
 
+def _opening_delay(volume, open_us):
+    _require(open_us is None if not volume else type(open_us) is int and 0 <= open_us < _MINUTE_US,
+             "Invalid opening receipt delay")
+
+
+def _closing_delay(close_us):
+    # timedelta would otherwise silently round fractional microseconds.
+    _require(type(close_us) is int and 0 <= close_us <= 1440 * _MINUTE_US, "Invalid closing receipt delay")
+    return close_us
+
+
 def _minute(opening, high, low, close, volume, open_us, close_us):
     _require(type(volume) is int and 0 <= volume < 10**18, "Expected whole share volume")
-    _require((open_us is None if not volume else type(open_us) is int and 0 <= open_us < _MINUTE_US)
-             and type(close_us) is int and 0 <= close_us <= 1440 * _MINUTE_US,
-             "Invalid opening or closing receipt delay")
+    _opening_delay(volume, open_us)
+    _closing_delay(close_us)
     bar = _Bar(_ticks(opening), _ticks(high), _ticks(low), _ticks(close), volume)
     _require(bar.low <= bar.open <= bar.high and bar.low <= bar.close <= bar.high, "Invalid minute price range")
     return Minute(bar, open_us, close_us)

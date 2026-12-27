@@ -110,7 +110,10 @@ report is still in transit. To measure sensitivity, repeat the same call
 with `retry_after_receipt=True`. Keep the two runs separate.
 
 In the stricter replay, the retry minute must **start strictly after**
-receipt of the first failed minute. A report arriving at 09:56:00 UTC
+the last report needed to establish the first refusal. This includes
+the original purchase and every intervening minute through the refusal.
+A delayed purchase report can therefore set the boundary, even when
+the refusal itself arrived earlier. A report arriving at 09:56:00 UTC
 rules out the 09:56 open even if its print reaches the observer later.
 For a protective sale the next possible opening is 09:57. A scheduled
 liquidation still waits for a five-minute liquidation slot. Both cases
@@ -123,6 +126,12 @@ remains active after a failed liquidation, including during a minute
 whose scheduled retry was premature. A new level touch cannot replace a
 pending protective trigger. An ineligible retry leaves cash and fees
 unchanged and cannot close a lot or produce a return.
+
+If limited volume blocked a scheduled liquidation and a protective
+sale in the same minute, the rejection records `blocked_protection`.
+The next eligible attempt retains that stop or target, even after
+a rebound. The replay checks the purchase and each refusal in order
+before reporting settlement. Keep exact integer microsecond delays.
 
 Strict sell events give the UTC minute start in `opening_at`, that minute's
 report time in `received_at`, the applicable time boundary in `retry_after`

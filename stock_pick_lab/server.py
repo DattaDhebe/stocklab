@@ -15,7 +15,7 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
     try:
         from mcp.server.fastmcp import FastMCP
         from mcp.types import ToolAnnotations
-        from pydantic import StrictFloat, StrictInt
+        from pydantic import StrictBool, StrictFloat, StrictInt
 
         from . import tool_results as schema
     except ImportError as error:
@@ -209,6 +209,12 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
         replay_schema = schema.FundedHorizonReplay if "funded" in horizon_replay else schema.HorizonReplay
         if "account_dependence" in horizon_replay.get("funded", {}):
             replay_schema = schema.DependenceReplay
+        if "stop_review" in horizon_replay:
+            replay_schema = {
+                schema.HorizonReplay: schema.StopReturnReplay,
+                schema.FundedHorizonReplay: schema.StopFundedReplay,
+                schema.DependenceReplay: schema.StopDependenceReplay,
+            }[replay_schema]
         saved_replay = replay_schema.model_validate(horizon_replay)
 
         @server.tool(annotations=readonly)
@@ -226,6 +232,8 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
             on identical purchases and spacing_attribution for the separate effects on account cash.
             For gross_correction, check gross_review and compare gross_fit against spaced. Inspect
             order_review for proposed shares, costs and refusals before explaining an idle account.
+            For stop_review compare stop_fit with both spaced and gross_fit. Report adjusted sales,
+            paired errors and after-cost changes separately. The stop and target rules stay fixed.
             Check account_dependence for repeated issuer dates and the effect of omitting an issuer or a
             signal quarter. Compare subtraction with full replay. Avoid pooling repeated settings as new evidence.
             Inspect false negatives, calibration and sale outcomes before interpreting accuracy.
@@ -262,7 +270,7 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
                     feedback_filter: picks.FeedbackFilter = "any",
                     order_size: StrictInt | None = None,
                     sector_review: picks.SectorReview = "any", call_filter: picks.CallFilter = "any",
-                    rsi_trend: picks.RsiTrend = "any",
+                    rsi_trend: picks.RsiTrend = "any", affordable_first: StrictBool = False,
                     profit_filter: picks.ProfitFilter = "any", min_profit_probability: StrictFloat | None = None,
                     max_stop_sigma: StrictFloat | None = None,
                     compare_sessions: StrictInt | None = None, report_days: StrictInt = 120, news_days: StrictInt = 7,
@@ -274,6 +282,8 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
         Use updated for events since the comparison date. Only recorded forecasts have probabilities.
         Use call_filter for original rise calls or stocks added, retained or removed between recorded dates.
         Use rsi_trend for five-session changes in 14-change RSI. The filter adds no vote or probability.
+        Use affordable_first to check individual lot, cost and net target constraints before assigning
+        contested slots. Report original ranks and reasons. The reference close cannot establish a fill.
         Prior accuracy and result filter the most recent fully elapsed study window, including missing dates.
         Correct direction and profitable fills are different outcomes.
         Use prior_sale, prior_sale_accuracy and prior_profit_accuracy to inspect the last mature
@@ -307,12 +317,15 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
             feedback_filter=feedback_filter, _feedback_index=feedback_index,
             order_size=order_size, _quantity_index=quantity_index,
             sector_review=sector_review, call_filter=call_filter, rsi_trend=rsi_trend,
+            affordable_first=affordable_first,
             min_profit_probability=min_profit_probability, profit_filter=profit_filter,
             max_stop_sigma=max_stop_sigma,
             report_days=report_days, news_days=news_days,
             min_rise_probability=min_rise_probability, reward_risk=reward_risk, capital=capital, cost_bps=cost_bps,
             gross_move_pct=gross_move_pct,
         )
+        if affordable_first:
+            schema.Affordability.model_validate(result["affordability"])
         return schema.Picks.model_validate(attach_quotes(result, quotes))
 
     @server.tool(annotations=readonly)

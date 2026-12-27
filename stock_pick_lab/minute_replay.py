@@ -8,7 +8,7 @@ from hashlib import sha256
 from .evidence import _require
 from .intraday import _MINUTE, _SCALE, _zone
 from .minute_account import _SIZING_WAIT, fee, simulate_day
-from .minute_panel import parse_panel
+from .minute_panel import _closing_delay, parse_panel
 from .provenance import implementation_pin, require_implementation
 from .replay import _wilson
 from .validation import _digest, _encode
@@ -43,7 +43,7 @@ def _prior_test(panel, index, stress, mode):
             window = previous.rows[ticker][execution:]
             if not window or not window[0].bar.volume:
                 continue
-            if any(previous.start + j * _MINUTE + timedelta(microseconds=m.close_us) > decision
+            if any(previous.start + j * _MINUTE + timedelta(microseconds=_closing_delay(m.close_us)) > decision
                    for j, m in enumerate(window, execution + 1)):
                 continue
             high = max(m.bar.high for m in window if m.bar.volume)
@@ -283,7 +283,8 @@ def replay_intraday(data: dict, *, policy="delayed", controls=False, detail_limi
             "Opportunity counts precede cash, entry deadlines and ranking. Accounts overlap and cannot be pooled.",
             "Only closed sales enter win rates. Dependence can narrow Wilson intervals. Check halted accounts.",
             "The same-print immediate case and volume cap are hypothetical. Intraminute ordering is unknown.",
-            ("Retry openings must strictly follow the first rejection receipt." if retry_after_receipt else
+            ("Retry openings must strictly follow all receipts through the first rejection, including the purchase."
+             if retry_after_receipt else
              "Protective exits and retries are assumed to be standing instructions before any rejection report."),
         ],
     }

@@ -103,7 +103,9 @@ available volume nor the ability to exit at that price.
   The default assumes standing protective exits and retries are in place
   at entry, so they can operate before the agent receives a rejection.
   Add `--retry-after-receipt` to require a later opening strictly after
-  the refusal is known. Equality is too early. Compare both reports
+  the purchase and all minute reports through the first refusal are
+  known. Equality is too early. See [retry timing](minute_account.md#compare-retry-timing)
+  for a delayed receipt or a simultaneous blocked exit. Compare both reports
   separately and keep the same timing flag when checking a saved file.
   A new discretionary purchase must wait for available cash.
 - Report strictly positive net wins over completed sales, the Wilson
