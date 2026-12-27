@@ -41,6 +41,20 @@ class PickTests(unittest.TestCase):
         self.file.write_text(json.dumps(data))
         return load_evidence(self.file, date.fromisoformat(data["sessions"][-1]["date"])).market()
 
+    def test_secondary_receipt_controls_changed_news_filter_and_explanation(self):
+        data = fixture(count=205)
+        initial, latest = data["sessions"][-2:]
+        data["sentiment"] = [{
+            "issuer": "CITY", "ticker": data["listings"][0]["ticker"], "id": "synthetic", "score": -.6,
+            "published_at": initial["open"], "received_at": initial["close"],
+            "verification_received_at": latest["close"],
+        }]
+        match, = pick_stocks(self.load(data), basis="reports", updated="news", direction="fall")["matches"]
+        self.assertIsNone(match["previous"]["reports"]["news"])
+        self.assertEqual(match["current"]["reports"]["news"]["with_secondary_receipt"], 1)
+        self.assertTrue(match["news_updated"])
+        self.assertIsNone(match["current"]["levels"])
+
     def test_current_and_previous_rise_forecast_and_fall_in_score(self):
         info = write_forecast_demo(self.root / "demo", "us")
         day = date(2025, 12, 24)

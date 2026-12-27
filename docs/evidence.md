@@ -242,6 +242,29 @@ denominator. Maximum period ages are 550, 380 and 200 days respectively
 for annual, half-year and quarterly filings. The same contiguous `revision`
 rule applies by filing period end and by sentiment event ID.
 
+### Reports with two sources
+
+For a filing or news score that requires a second source, include
+`verification_received_at` alongside `received_at`. Use an ISO timestamp
+with seconds and an explicit offset for each receipt. Both must be at or
+after publication. News becomes available at the later receipt. Filing
+review must finish at or after both receipts. The original publication
+time still determines whether news belongs in a given lookback window.
+
+For example, a news item published at 13:00 UTC with receipts at 13:05
+and 13:20 is unavailable to a 13:15 decision. To supply that second
+receipt, set `"verification_received_at": "2025-12-24T13:20:00Z"` on
+the original dated item when it becomes available. Keep the real receipt
+times even if the collection batch arrives later.
+
+Keep source roles consistent within a filing period or event ID. For a
+revision, either receipt can stay the same or move forward. A later
+review cannot hide a backward receipt. Once a second source is supplied,
+dropping it from a revision also creates a conflict. The affected
+comparison remains unknown. A corrected publication date can still
+move a story out of the news window. The lab cannot confirm source
+independence or authenticate local timestamps.
+
 ## Reproducibility
 
 `data-health` counts complete histories per listing. At least one listing

@@ -78,6 +78,8 @@ Each known input contributes +1, 0 or −1. Missing inputs contribute no vote.
 
 A positive balance gives `rise`. A negative balance gives `fall` only when the votes excluding the forecast are negative in total. Otherwise the negative result is `non_rise`. A tie is `mixed`. Missing inputs or blocked history can produce `unavailable`. These are descriptive rules with equal weights. They have no verified predictive accuracy.
 
+For [two-source reports](evidence.md#reports-with-two-sources), inspect the filing's two receipt times and the news count `with_secondary_receipt` when available. A second receipt can make an earlier story newly available. A backward receipt can result in `filing_conflict` or `news_conflict`. Keep that uncertainty separate from negative news.
+
 Check `direction_counts` for the full population and `matched` before the result limit. Available signals come first. The usual sort favors eligible names and higher balances. Downside queries prioritize lower balances across eligibility groups. Ties use evidence count, the selected forecast probability when available, screen score and ticker. Read `screen_status` and `reasons` on every row.
 
 | Parameter | Meaning and default |

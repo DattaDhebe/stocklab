@@ -55,6 +55,27 @@ class CollectionTests(unittest.TestCase):
                 self.assertEqual(self.dest.stat().st_mtime_ns, original)
                 self.assertEqual(extend_evidence(self.dest, self.batch, self.dest)["added"], 0)
 
+    def test_second_news_receipt_is_reused_across_time_zones(self):
+        source = fixture("NSE", "Asia/Kolkata", "INR", count=4)
+        first = source["sessions"][0]
+        self.prepare(source)
+        item = {"issuer": "CITY", "ticker": "NSE:007.A", "score": .4, "id": "demo",
+                "published_at": first["open"], "received_at": first["close"],
+                "verification_received_at": first["decision"]}
+        source["sentiment"] = [item]
+        with self.assertRaisesRegex(ValueError, "earlier decision"):
+            self.append(source)
+        receipt = source["sessions"][-1]["decision"]
+        item["verification_received_at"] = receipt
+        self.assertEqual(self.append(source)["groups"]["sentiment"]["new"], 1)
+        item["verification_received_at"] = datetime.fromisoformat(receipt).astimezone(UTC).isoformat()
+        self.batch.write_text(json.dumps(source))
+        self.assertEqual(extend_evidence(self.dest, self.batch, self.dest)["added"], 0)
+        item["verification_received_at"] = "2025-01-05T12:00:00+01:60"
+        self.batch.write_text(json.dumps(source))
+        with self.assertRaises(ValueError):
+            extend_evidence(self.dest, self.batch, self.dest)
+
     def test_equivalent_receipts_are_retries_and_never_rewrite_old_rows(self):
         source = fixture("NSE", "Asia/Kolkata", "INR", count=4)
         first = source["sessions"][0]

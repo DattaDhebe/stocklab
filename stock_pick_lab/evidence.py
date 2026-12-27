@@ -79,7 +79,7 @@ def _revision(row):
     return revision
 
 
-def _latest(records):
+def _revisions(records):
     """Keep the first receipt of each identical claim. Never break a conflict by row order."""
     versions = {}
     for when, revision, terms in sorted(records, key=lambda x: x[0]):
@@ -90,6 +90,29 @@ def _latest(records):
         return None
     if len({when for when, _ in versions.values()}) != len(versions):
         return None
+    return versions
+
+
+def _latest(records):
+    versions = _revisions(records)
+    return versions[len(versions) - 1] if versions else None
+
+
+def _latest_disclosure(records):
+    """A later review or second receipt must not mask a stale source."""
+    versions = _revisions(records)
+    if not versions:
+        return None
+    primary = secondary = None
+    for known, terms in versions.values():
+        # Single-source news uses its first receipt as the availability time.
+        first = terms.get("received_at", known)
+        second = terms.get("verification_received_at")
+        if primary is not None and first < primary:
+            return None
+        if secondary is not None and (second is None or second < secondary):
+            return None
+        primary, secondary = first, second
     return versions[len(versions) - 1]
 
 
@@ -173,9 +196,10 @@ _FIELDS = {
     "listings": "ticker issuer from through known_at eligible lot_size sector sector_index",
     "bars": "ticker issuer date open high low close volume received_at revision limit_down limit_up withdrawn",
     "actions": "ticker issuer kind ex_date known_at numerator denominator amount pay_date settled_at",
-    "filings": ("ticker issuer period_end published_at received_at reviewed_at revision period scope "
+    "filings": ("ticker issuer period_end published_at received_at verification_received_at reviewed_at "
+                "revision period scope "
                 "basis currency " + " ".join(_AMOUNTS)),
-    "sentiment": "ticker issuer published_at received_at id score revision",
+    "sentiment": "ticker issuer published_at received_at verification_received_at id score revision",
 }
 
 
@@ -195,17 +219,25 @@ def _validate_structure(data):
 def _disclosure(row, kind, zone):
     published, received = _clock(row["published_at"]), _clock(row["received_at"])
     _require(published <= received, "Receipt predates publication")
+    available = received
+    receipts = {}
+    if "verification_received_at" in row:
+        second = _clock(row["verification_received_at"])
+        _require(published <= second, "Verification receipt predates publication")
+        available = max(received, second)
+        receipts = {"received_at": received, "verification_received_at": second}
     if kind == "sentiment":
-        return received, _label(row["id"]), _revision(row), {
-            "published_at": published, "score": _number(row["score"], -1, 1)}
+        return available, _label(row["id"]), _revision(row), {
+            "published_at": published, "score": _number(row["score"], -1, 1), **receipts}
     reviewed = _clock(row["reviewed_at"])
     end = _day(row["period_end"])
-    _require(end <= published.astimezone(zone).date() and received <= reviewed
+    _require(end <= published.astimezone(zone).date() and available <= reviewed
              and row["period"] in _MAX_AGE and re.fullmatch("[A-Z]{3}", row["currency"]),
              "Invalid filing basis or clock")
     values = {field: _number(row[field]) for field in _AMOUNTS if field in row}
     values.update({key: _label(row[key]) for key in ("scope", "basis", "currency", "period")})
     values.update(published_at=published, received_at=received)
+    values.update(receipts)
     return reviewed, end, _revision(row), values
 
 
@@ -283,7 +315,7 @@ class _Manifest:
 
 def _ratios(reports, day):
     end = max(reports)
-    latest = _latest(reports[end])
+    latest = _latest_disclosure(reports[end])
     if latest is None:
         return None
     reviewed, row = latest
@@ -301,7 +333,7 @@ def _ratios(reports, day):
         prior_end = end.replace(year=end.year - 1)
     except ValueError:  # February 29 has no exact prior-year anniversary.
         prior_end = None
-    if (prior_end in reports and (prior := _latest(reports[prior_end]))
+    if (prior_end in reports and (prior := _latest_disclosure(reports[prior_end]))
             and all(prior[1][key] == value for key, value in result.items())):
         past = prior[1]
     revenue_change = profit_change = net_debt = None
@@ -317,6 +349,8 @@ def _ratios(reports, day):
                   cash_conversion=ratio("operating_cash_flow", "net_profit"),
                   revenue_growth_yoy=revenue_change, net_profit_change_yoy=profit_change,
                   net_debt_to_equity=net_debt)
+    if "verification_received_at" in row:
+        result.update({key: row[key].isoformat() for key in ("received_at", "verification_received_at")})
     return result
 
 
@@ -325,7 +359,7 @@ def _facts(events, day, cutoff):
     reports = events.get("filings", {})
     if reports:
         result["filing"] = _ratios(reports, day)
-    items = [_latest(records) for records in events.get("sentiment", {}).values()]
+    items = [_latest_disclosure(records) for records in events.get("sentiment", {}).values()]
     if None not in items:
         scores = [terms["score"] for when, terms in items
                   if cutoff - timedelta(days=7) < terms["published_at"] <= cutoff]

@@ -4,7 +4,7 @@ from collections import defaultdict
 from datetime import timedelta
 from statistics import fmean
 
-from .evidence import EvidenceMarket, _latest, _require
+from .evidence import EvidenceMarket, _latest_disclosure, _require
 from .research import Market
 
 
@@ -25,7 +25,7 @@ def _filing(result, reports, facts, day, zone, report_days):
         reasons.append("filing_absent")
         return
     end = max(reports)
-    current = _latest(reports[end])
+    current = _latest_disclosure(reports[end])
     if current is None:
         reasons.append("filing_conflict")
         return
@@ -42,7 +42,7 @@ def _filing(result, reports, facts, day, zone, report_days):
     except ValueError:
         prior_end = None
     if prior_end in reports:
-        prior = _latest(reports[prior_end])
+        prior = _latest_disclosure(reports[prior_end])
         if prior is None:
             reasons.append("filing_prior_conflict")
             return
@@ -60,10 +60,11 @@ def _filing(result, reports, facts, day, zone, report_days):
 def _news(result, events, cutoff, news_days):
     window = timedelta(days=news_days)
     scores = []
+    secondary = 0
     for history in events.values():
         # Resolve the whole chain. Filtering revisions first could resurrect a
         # re-dated story or make a correction appear to be its initial version.
-        latest = _latest(history)
+        latest = _latest_disclosure(history)
         if latest is None:
             if any(cutoff - terms["published_at"] < window for _, _, terms in history):
                 result["reasons"].append("news_conflict")
@@ -72,12 +73,15 @@ def _news(result, events, cutoff, news_days):
         known, terms = latest
         if cutoff - terms["published_at"] < window:
             scores.append((known, terms["score"]))
+            secondary += "verification_received_at" in terms
     if not scores:
         result["reasons"].append("news_absent")
         return
     mean = fmean(score for _, score in scores)
     result["news"] = {"count": len(scores), "mean": mean,
                       "known_at": max(known for known, _ in scores).isoformat()}
+    if secondary:
+        result["news"]["with_secondary_receipt"] = secondary
     result["news_signal"] = _sign(mean)
 
 
@@ -99,7 +103,7 @@ def disclosure_updates(market: Market, index: int, *, report_days: int, news_day
     filings, news = defaultdict(lambda: defaultdict(list)), defaultdict(lambda: defaultdict(list))
     mismatches = set()
     # The manifest validates publication <= receipt <= review (filings).
-    # The projection includes only reviews and news receipts through its cutoff.
+    # The projection waits for both receipts whenever a second source was supplied.
     for ticker, issuer, kind, known, identity, revision, terms in view._events:
         if view.issuers.get(ticker) != issuer:
             mismatches.add(ticker)

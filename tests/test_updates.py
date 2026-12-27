@@ -160,6 +160,65 @@ class DisclosureUpdatesTests(unittest.TestCase):
         self.data["sentiment"].append(dict(self.item, revision=3, received_at=self.days[2]["open"]))
         self.assertIn("news_conflict", self.updates(2)["reasons"])
 
+    def test_later_review_cannot_hide_an_earlier_filing_receipt(self):
+        self.filing.update(received_at=self.days[0]["decision"], reviewed_at=self.days[0]["decision"])
+        original = self.updates()
+        self.data["filings"].append(dict(self.filing, revision=1, received_at=self.days[0]["close"],
+                                         reviewed_at=self.days[1]["decision"], revenue=70, net_profit=-30))
+        self.assertEqual(self.updates(), original)
+        result = self.updates(1)
+        self.assertIn("filing_conflict", result["reasons"])
+        self.assertIsNone(result["filing_signal"])
+        self.assertIsNone(self.market().at(1).facts[self.ticker]["filing"])
+        self.data["filings"].reverse()
+        self.assertEqual(self.updates(1), result)
+
+    def test_either_receipt_may_arrive_last_but_neither_may_regress(self):
+        for role in ("received_at", "verification_received_at"):
+            for group, reason in (("filings", "filing_conflict"), ("sentiment", "news_conflict")):
+                with self.subTest(role=role, group=group):
+                    self.prepare()
+                    first, second = self.days[0]["decision"], self.days[1]["close"]
+                    self.filing.update(received_at=first, verification_received_at=first, reviewed_at=first)
+                    self.item.update(received_at=first, verification_received_at=first)
+                    original = self.filing if group == "filings" else self.item
+                    update = dict(original, revision=1, received_at=second, verification_received_at=second)
+                    if group == "filings":
+                        update["reviewed_at"] = self.days[1]["decision"]
+                    self.data[group].append(update)
+                    update[role] = self.days[0]["close"]
+                    self.assertNotIn(reason, self.updates()["reasons"])
+                    self.assertIn(reason, self.updates(1)["reasons"])
+                    update[role] = first
+                    self.assertNotIn(reason, self.updates(1)["reasons"])
+                    update.pop("verification_received_at")
+                    self.assertIn(reason, self.updates(1)["reasons"])
+
+    def test_dual_receipts_defer_news_and_require_review_of_both_filing_inputs(self):
+        for zone in (("NSE", "Asia/Kolkata", "INR"), ("XTKS", "Asia/Tokyo", "JPY"),
+                     ("XLON", "Europe/London", "GBP"), ("XNAS", "America/New_York", "USD")):
+            with self.subTest(zone=zone):
+                self.prepare(*zone)
+                self.data["sentiment"].clear()
+                digest = self.market().at(0).input_id
+                second = self.days[1]["decision"]
+                self.item.update(verification_received_at=second)
+                self.data["sentiment"].append(self.item)
+                self.assertEqual(self.market().at(0).input_id, digest)
+                self.assertIsNone(self.updates()["news"])
+                news = self.updates(1)["news"]
+                self.assertEqual(news["known_at"], datetime.fromisoformat(second).astimezone(UTC).isoformat())
+                self.assertEqual(news["with_secondary_receipt"], 1)
+                self.filing.update(verification_received_at=second)
+                with self.assertRaises(ValueError):
+                    self.market()
+                self.filing["reviewed_at"] = second
+                self.assertIsNone(self.updates()["filing"])
+                self.assertEqual(self.updates(1)["filing"]["verification_received_at"], news["known_at"])
+                self.item["verification_received_at"] = self.days[0]["open"]
+                with self.assertRaises(ValueError):
+                    self.market()
+
     def test_unrelated_historical_revisions_do_not_change_today_or_another_listing(self):
         current = self.updates()
         historic = dict(self.filing, period_end="2022-12-31", reviewed_at=self.days[1]["decision"])
