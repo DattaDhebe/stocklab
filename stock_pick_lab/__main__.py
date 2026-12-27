@@ -10,13 +10,20 @@ from . import __version__
 from .data import collect, read_bars
 from .demo import DEMO_MARKETS, write_demo
 from .economics import compare_strategies, paper_plan
-from .evidence import load_evidence
+from .evidence import _day, load_evidence
 from .picks import ACCURACIES, BASES, CHANGES, DIRECTIONS, RESULTS, UPDATES, pick_stocks
 from .replay import backtest
 from .research import Market
 from .server import serve
 from .setup import AGENTS, setup, setup_skill
 from .snapshot import capture, evaluate
+
+
+def _session_date(value: str) -> date:
+    try:
+        return _day(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError("Use a valid exchange-local date in YYYY-MM-DD format") from None
 
 
 def parser():
@@ -36,6 +43,9 @@ def parser():
     extend.add_argument("--base", type=Path, required=True)
     extend.add_argument("--batch", type=Path, required=True)
     extend.add_argument("--output", type=Path, required=True)
+    release = commands.add_parser("verify-release", help="Compare an economic record with a retained wheel offline")
+    release.add_argument("--record", required=True, type=Path, help="Economic snapshot, study or forecast plan")
+    release.add_argument("--wheel", required=True, type=Path, help="Local Stock Pick Lab wheel")
     exposure = commands.add_parser("exposure", help="Value issuer exposure across venues at one cutoff")
     exposure.add_argument("--manifest", required=True, type=Path)
     exposure.add_argument("--evidence", required=True, type=Path, nargs="+")
@@ -83,7 +93,7 @@ def parser():
             source.add_argument("--data", type=Path, help="Local daily OHLCV CSV")
         source.add_argument("--evidence", type=Path, help="Versioned local evidence JSON")
         sub.add_argument("--selector", choices=("legacy", "full"), default="legacy")
-        sub.add_argument("--as-of", required=True, type=date.fromisoformat,
+        sub.add_argument("--as-of", required=True, type=_session_date,
                          help="Completed session date YYYY-MM-DD in exchange time")
         sub.add_argument("--exchange", help="One venue, required for mixed files")
         sub.add_argument("--benchmark", help="Optional INDEX:SYMBOL in the same CSV")
@@ -124,7 +134,7 @@ def parser():
             sub.add_argument("--book", required=True, type=Path, help="Private forecast directory")
             if name == "prepare-forecasts":
                 sub.add_argument("--model-id", required=True, help="SHA-256 of the frozen model")
-                sub.add_argument("--trained-through", type=date.fromisoformat, required=True)
+                sub.add_argument("--trained-through", type=_session_date, required=True)
                 sub.add_argument("--rise-prior", type=float, required=True)
                 sub.add_argument("--cadence", type=int, choices=(1, 5), default=5)
             else:
@@ -174,6 +184,9 @@ def run(args):
     if args.command == "extend-evidence":
         from .collection import extend_evidence
         return extend_evidence(args.base, args.batch, args.output)
+    if args.command == "verify-release":
+        from .release import verify_release
+        return verify_release(args.record, args.wheel)
     if args.command == "exposure":
         from .exposure import portfolio_exposure
         return portfolio_exposure(args.manifest, args.evidence, args.as_of)

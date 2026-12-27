@@ -24,6 +24,12 @@ To try another region, generate a separate file and change the server arguments 
 
 For real research, keep each exchange with its own calendar, quote units and benchmark. Use the last completed local session as the cutoff. A shared date can cover different trading hours. Set realistic costs for each market. The example 20 basis points is a test input.
 
+Use `YYYY-MM-DD` for session dates. If an economic record requires a different
+release, compare the record with the [retained wheel](snapshots.md#keep-a-replayable-build)
+from the CLI. Do not let an agent modify the record or choose an executable.
+With a version 2 fee profile, ask for both an entry-day stop and a later sale
+at the same price. The fee can change even if the quantity stays fixed.
+
 Check `context.charges` before discussing costs. A zero percentage can coexist
 with fixed commissions or per-side taxes. Leave the optional fee override
 unset when using an itemized schedule. For multi-venue issuer concentration,

@@ -11,9 +11,11 @@ from types import MappingProxyType
 from typing import NamedTuple
 
 from . import forecasts
+from .arithmetic import research_arithmetic
 from .data import _identity
 from .economics import HORIZON, _decimal, _fill, _size, _terms
 from .evidence import EvidenceMarket, _require
+from .provenance import ReplayVersionError
 from .shortlist import _direction, _Directions, _Ledger
 from .validation import _digest
 
@@ -103,6 +105,7 @@ class ForecastHistory:
                          "model_id": self.model_id, "reservation_id": reservation_id}
                 for ticker, row in rows.items()}
 
+    @research_arithmetic()
     def last_mature(self, market: EvidenceMarket, ticker: str) -> dict:
         """Latest elapsed scheduled window, including overlaps. Never skip an inconvenient outcome."""
         latest = len(market.sessions) - 1
@@ -138,6 +141,7 @@ class ForecastHistory:
         normal.check(market, None, self.study_capital)
         return result
 
+    @research_arithmetic()
     def track_record(self, market: EvidenceMarket, ticker: str, *, capital=None, cost_bps=None) -> dict:
         """Monitor one issuer's past scores and positive calls without changing its forecasts."""
         self._check(market, len(market.sessions) - 1)
@@ -278,5 +282,7 @@ def load_forecast_history(market: EvidenceMarket, book: Path, study_id: str) -> 
                  "Forecast history changed during startup")
         return ForecastHistory(study_id, plan["model_id"], plan["rise_prior"], plan["settings"]["capital"],
                                stamp, schedule, MappingProxyType(records))
+    except ReplayVersionError:
+        raise
     except (*forecasts._BAD_INPUT, ValueError, OSError):
         raise ValueError("Cannot verify forecast history for the supplied market and study") from None

@@ -10,8 +10,8 @@ from pathlib import Path
 from .coverage import decision_coverage, decision_gap
 from .economics import HORIZON
 from .evidence import EvidenceMarket, _clock, _day, _require
-from .snapshot import _encode, _record
-from .study import _hex, _load, _plan, _verify
+from .snapshot import _check_economic_record, _encode, _record
+from .study import _hex, _load, _load_plan, _plan, _verify
 from .validation import _digest, _read
 
 _PLAN = "plan.study.json"
@@ -68,7 +68,7 @@ def _open_study(market, book, study_id, now):
     _require(book.is_dir() and not book.is_symlink(), "Choose an existing private forecast directory")
     market = market.reproject()
     _require((book / _PLAN).is_file() and not (book / _PLAN).is_symlink(), "Missing original forecast plan")
-    plan, digest = _load(book / _PLAN)
+    plan, digest = _load_plan(book / _PLAN)
     _require(digest == study_id, "Study ID differs from the pinned plan")
     base = market.sessions.index(_day(plan["through"]))
     prefix = market.at(base).market(market.min_turnover, selector=market.selector)
@@ -93,6 +93,7 @@ def _open_study(market, book, study_id, now):
 def _reservation(market, plan, study_id, index, snapshot, request, started):
     from .shortlist import freeze_shortlists
 
+    _check_economic_record(snapshot)
     day = market.sessions[index]
     session = market.evidence._source.calendar[day]
     stamp = snapshot["captured_utc"]
@@ -143,6 +144,7 @@ def _marker(market, days, index, record, clock):
 
 def _checked(market, plan, study_id, days, index, paths, now):
     record, receipt = map(_read, paths)
+    _check_economic_record(record["snapshot"])
     completed = _clock(receipt["completed_utc"])
     _require(completed <= now, "Forecast completion is in the future")
     expected = _marker(market, days, index, record, completed)
@@ -285,6 +287,7 @@ def review_forecasts(market: EvidenceMarket, book: Path, study_id: str, *,
         limits.append("incomplete_decision_coverage")
     return {
         **results, **proof, "kind": "reserved_forecast_audit", "context": market.context(),
+        "implementation": plan["implementation"],
         "study_id": study_id, "model_id": plan["model_id"], "cadence": plan["cadence"],
         "evidence_id": _digest([study_id, market.evidence.input_id, history, proof, results]),
         "primary": "disjoint.calls", "registration_witnessed": bool(proof),

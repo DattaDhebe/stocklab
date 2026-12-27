@@ -7,6 +7,7 @@ from decimal import Decimal
 from math import exp, fsum, sqrt
 from random import Random
 
+from .arithmetic import research_arithmetic
 from .data import Bar
 from .economics import HORIZON, POLICY, _fill, _size, _terms
 from .research import Market
@@ -60,6 +61,7 @@ def _sigmoid(score):
     return 1 / (1 + exp(-score))
 
 
+@research_arithmetic()
 def run() -> dict:
     """No arguments, external data, persistent weights or serving interface."""
     trial, features = _fixture()

@@ -72,6 +72,44 @@ class Tape:
 
 
 class FillTest(unittest.TestCase):
+    def test_prior_entry_limit_and_same_session_sale_capacity_are_separate(self):
+        for lot in (1, 10, 100):
+            with self.subTest(lot=lot):
+                tape = Tape()
+                tape.lot_size = lot
+                tape.edit(0, volume=lot * 100 - 1)
+                plan = tape.capture(capital=300000)["choices"][0]
+                self.assertEqual(plan["prior_volume_cap"], 0)
+                missed = tape.outcome(capital=300000)
+                self.assertEqual(missed["entry_blocker"], "prior_volume")
+                self.assertEqual(missed["status"], "unfilled")
+                tape.edit(0, volume=lot * 100)
+                tape.edit(1, volume=lot * 200 - 1, low=94)
+                blocked = tape.outcome(capital=300000)
+                self.assertEqual(blocked["exit_capacity"]["earlier_shares"], lot)
+                self.assertEqual(blocked["exit_capacity"]["available_shares"], lot - 1)
+                self.assertEqual(blocked["exit_capacity"]["blocked_by"], "volume")
+                self.assertIsNone(blocked["net_pct"])
+                tape.edit(1, volume=lot * 200, low=94)
+                filled = tape.outcome(capital=300000)
+                self.assertEqual(filled["reason"], "stop")
+                self.assertIsNone(filled["exit_capacity"]["blocked_by"])
+
+    def test_a_thin_intervening_day_cannot_override_the_actual_sale_capacity(self):
+        tape = Tape()
+        tape.edit(0, volume=500)
+        tape.edit(2, volume=1)
+        tape.edit(3, low=90, volume=500)
+        exit_info = tape.outcome()["exit_capacity"]
+        self.assertEqual(exit_info["required_shares"], 5)
+        self.assertEqual(exit_info["earlier_shares"], 0)
+        self.assertIsNone(exit_info["blocked_by"])
+        tape.edit(3, volume=499)
+        blocked = tape.outcome()
+        self.assertEqual(blocked["status"], "unresolved")
+        self.assertEqual(blocked["exit_capacity"]["blocked_by"], "volume")
+        self.assertIsNone(blocked["net_pct"])
+
     def test_opening_proxy_is_invariant_to_full_session_volume_range_and_limits(self):
         tape = Tape()
         tape.edit(0, volume=1550)

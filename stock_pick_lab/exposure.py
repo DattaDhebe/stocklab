@@ -7,10 +7,11 @@ import json
 import re
 from collections import Counter, defaultdict
 from datetime import timedelta
-from decimal import Decimal, localcontext
+from decimal import Decimal
 from pathlib import Path
 from zoneinfo import ZoneInfoNotFoundError
 
+from .arithmetic import research_arithmetic
 from .collection import _canonical, _read
 from .data import _identity
 from .evidence import (
@@ -212,8 +213,7 @@ def portfolio_exposure(manifest: Path, evidence: list[Path], as_of: str) -> dict
                   "venues": provenance}
         input_id = hashlib.sha256(_canonical(inputs)).hexdigest()
         identity = defaultdict(set)
-        with localcontext() as context:
-            context.prec = 80
+        with research_arithmetic():
             for row in rows:
                 venue = row["ticker"].split(":")[0]
                 if counts[row["ticker"]] > 1:

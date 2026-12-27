@@ -6,9 +6,10 @@ import json
 from bisect import bisect_left, bisect_right
 from collections import Counter
 from datetime import date
+from decimal import Decimal
 from hashlib import sha256
 from itertools import pairwise
-from math import isfinite, log, sqrt
+from math import isfinite, lcm, log, sqrt, ulp
 from statistics import fmean, pstdev
 
 from .data import Bar
@@ -17,6 +18,71 @@ from .demo import is_demo
 LOOKBACK = 200
 POLICY = "trend-momentum-relative-volume-v1"
 FULL_POLICY = "full-pool-risk-trend-v1"
+
+
+def _ticks(prices):
+    """Put the decimal quotes represented by the bars on an exact common scale."""
+    ratios = [Decimal(str(price)).as_integer_ratio() for price in prices]
+    scale = lcm(*(d for _, d in ratios))
+    return [n * (scale // d) for n, d in ratios]
+
+
+def _compare(a, b):
+    return (a > b) - (a < b)
+
+
+def _mean_order(prices, fast, slow, a, b):
+    # All quotes are positive. Decimal conversion, fsum and division can
+    # each move a mean by a few floating-point steps. Near that boundary
+    # compare the sums, never treating a tolerance as an equality rule.
+    if abs(a - b) > 16 * ulp(max(a, b)):
+        return _compare(a, b)
+    values = prices[-slow:]
+    if values.count(values[-1]) == slow:
+        return 0
+    units = _ticks(values)
+    return _compare(sum(units[-fast:]) * slow, sum(units) * fast)
+
+
+def _record_order(prices, f, fast, slow):
+    a = prices[-1] if fast == 1 else f[f"sma_{fast}"]
+    b = f[f"sma_{slow}"]
+    order = _mean_order(prices, fast, slow, a, b)
+    # Keep ordinary screen records byte-compatible. Preserve a correction
+    # wherever the displayed values alone would imply a different relation.
+    if order != _compare(a, b):
+        name = "close" if fast == 1 else f"sma_{fast}"
+        f.setdefault("sma_relations", {})[f"{name}_vs_sma_{slow}"] = order
+    return order
+
+
+def _close_order(close, features, period):
+    return features.get("sma_relations", {}).get(
+        f"close_vs_sma_{period}", _compare(close, features[f"sma_{period}"]))
+
+
+def _trend_parts(close, features):
+    fast = _close_order(close, features, 50)
+    slow = features.get("sma_relations", {}).get(
+        "sma_50_vs_sma_200", _compare(features["sma_50"], features["sma_200"]))
+    return fast, slow
+
+
+def trend_relation(close: float, features: dict) -> int:
+    """Return 1 for close > SMA50 > SMA200, -1 for the reverse and 0 otherwise."""
+    fast, slow = _trend_parts(close, features)
+    return fast if fast == slow else 0
+
+
+def _below_lower_band(closes, mean, sd):
+    last, band = closes[-1], mean - 2 * sd
+    if abs(last - band) > 16 * ulp(max(last, mean)):
+        return last < band
+    # Compare squared distances in integer units, without a rounded square root.
+    units = _ticks(closes[-20:])
+    total = sum(units)
+    distance = total - 20 * units[-1]
+    return distance > 0 and distance**2 > 4 * (20 * sum(x * x for x in units) - total**2)
 
 
 def _daily_rules(window: list[Bar], f: dict) -> None:
@@ -33,16 +99,19 @@ def _daily_rules(window: list[Bar], f: dict) -> None:
         moves = [b - a for a, b in pairwise(closes[-n - 1:])]
         total = fmean(map(abs, moves))
         f[f"rsi_{n}"] = 100 * fmean(max(m, 0) for m in moves) / total if total else None
-    trend = last > f["sma_50"] > f["sma_200"]
+    fast, slow = _trend_parts(last, f)
+    trend = fast > 0 and slow > 0
+    short_order = _record_order(closes, f, 1, 20)
+    long_order = _close_order(last, f, 200)
     positive = last > max(closes[-127], closes[-253])
     volume = (f["relative_volume"] or 0) >= 1
     f["daily_rules"] = {
-        "trend": {"entry": trend, "exit": last < f["sma_50"] or f["sma_50"] < f["sma_200"]},
-        "swing_breakout": {"entry": trend and volume and last > prior_high, "exit": last < mean},
-        "positional_momentum": {"entry": positive and last > f["sma_200"],
-                                "exit": not positive or last < f["sma_200"]},
-        "mean_reversion": {"entry": f["sma_200"] < last < mean - 2 * sd,
-                           "exit": last >= mean or last < f["sma_200"]},
+        "trend": {"entry": trend, "exit": fast < 0 or slow < 0},
+        "swing_breakout": {"entry": trend and volume and last > prior_high, "exit": short_order < 0},
+        "positional_momentum": {"entry": positive and long_order > 0,
+                                "exit": not positive or long_order < 0},
+        "mean_reversion": {"entry": long_order > 0 and _below_lower_band(closes, mean, sd),
+                           "exit": short_order >= 0 or long_order < 0},
     }
 
 
@@ -60,7 +129,7 @@ def _features(bars: list[Bar], index: list[Bar] | None) -> dict:
     relative = None
     if index:
         relative = (1 + momentum) / (index[-1].close / index[0].close) - 1
-    return {
+    features = {
         "sma_50": fmean(prices[-50:]),
         "sma_200": fmean(prices[-200:]),
         "momentum_63_pct": momentum * 100,
@@ -72,6 +141,10 @@ def _features(bars: list[Bar], index: list[Bar] | None) -> dict:
         "mean_traded_value_20_proxy": fmean(b.close * b.volume for b in bars[-20:]),
         "relative_strength_63_pct": relative * 100 if relative is not None else None,
     }
+    _record_order(prices, features, 1, 50)
+    _record_order(prices, features, 1, 200)
+    _record_order(prices, features, 50, 200)
+    return features
 
 
 def _rank(watch: list[dict], selector: str = "legacy") -> None:
@@ -232,7 +305,7 @@ class Market:
                     reasons.append("below_average_volume")
             if self.benchmark and not aligned:
                 reasons.append("benchmark_gap")
-            if not bar.close > f["sma_50"] > f["sma_200"]:
+            if trend_relation(bar.close, f) != 1:
                 reasons.append("trend_filter")
             if not full and f["momentum_63_pct"] <= 0:
                 reasons.append("nonpositive_momentum")
@@ -269,7 +342,7 @@ class Market:
         covered = [r for r in population.values() if r["features"]]
         def breadth(period):
             n = len(covered)
-            above = sum(r["close"] > r["features"][f"sma_{period}"] for r in covered)
+            above = sum(_close_order(r["close"], r["features"], period) > 0 for r in covered)
             return {"above": above, "measured": n,
                     "pct": round(100 * above / n, 2) if n else None}
         return {
@@ -287,7 +360,7 @@ class Market:
 
     def _regime(self, known: list[dict], count: int) -> dict:
         unknown = count - len(known)
-        above = sum(r["close"] > r["features"]["sma_200"] for r in known)
+        above = sum(_close_order(r["close"], r["features"], 200) > 0 for r in known)
         bounds = [round(100 * x / count, 4) for x in (above, above + unknown)] if count else None
         result = {"version": 1, "population": count, "unknown": unknown,
                   "sma200_bounds_pct": bounds, "diagnostic": "unavailable",
@@ -301,7 +374,7 @@ class Market:
         closes = [index[d].close for d in days]
         vol = pstdev(log(b / a) for a, b in pairwise(closes[-21:]))
         sma = fmean(closes[-200:])
-        if closes[-1] <= sma or vol > 0.02:
+        if _mean_order(closes, 1, 200, closes[-1], sma) <= 0 or vol > 0.02:
             diagnostic, multiplier = "cash", 0.0
         elif above / count < 0.5 or vol > 0.015:
             diagnostic, multiplier = "reduced", 0.5

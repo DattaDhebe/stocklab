@@ -1,6 +1,8 @@
 """No confidential data or client accounts required."""
 import json
 import unittest
+from contextlib import redirect_stderr
+from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -9,6 +11,24 @@ from tests.test_evidence import fixture
 
 
 class WorkflowTest(unittest.TestCase):
+    def test_cli_calendar_and_model_dates_require_unambiguous_local_days(self):
+        cli = parser()
+        base = ["prepare-forecasts", "--book", "book", "--model-id", "ab" * 32,
+                "--evidence", "test.json", "--rise-prior", ".5", "--windows", "1"]
+        for invalid in ("20250105", "2025-W01-7", "2025W017", "2025-02-29"):
+            for flag in ("--as-of", "--trained-through"):
+                dates = {"--as-of": "2025-01-05", "--trained-through": "2025-01-05"}
+                dates[flag] = invalid
+                with self.subTest(day=invalid, field=flag), redirect_stderr(StringIO()), self.assertRaises(SystemExit):
+                    cli.parse_args(base + [part for pair in dates.items() for part in pair])
+
+    def test_inspect_a_retained_wheel_uses_only_the_supplied_record_and_artifact(self):
+        command = parser().parse_args(["verify-release", "--record", "example.snapshot.json",
+                                       "--wheel", "example.whl"])
+        self.assertEqual((command.record, command.wheel), (Path("example.snapshot.json"), Path("example.whl")))
+        with self.assertRaises((OSError, ValueError)):
+            run(command)
+
     def setUp(self):
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)

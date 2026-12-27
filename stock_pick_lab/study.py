@@ -12,6 +12,7 @@ from pathlib import Path
 from .archive import review_archive
 from .economics import FUNDED_POLICY, HORIZON, POLICY, _terms
 from .evidence import EvidenceMarket, _require
+from .provenance import implementation_pin, require_implementation
 from .snapshot import _encode, _unique
 
 
@@ -41,6 +42,7 @@ def _plan(market, windows, capital, *, cadence=HORIZON):
     _require(len(schedule) == count, "Study requires a prospective calendar through the final exit")
     return {
         "format": 1, "through": market.as_of.isoformat(), "base_input_id": evidence.input_id,
+        "implementation": implementation_pin(),
         "calendar_sha256": hashlib.sha256(_encode(schedule)).hexdigest(),
         "first_signal": schedule[0][0], "last_exit": schedule[-1][0], "windows": windows,
         "selection": market.policy, "execution": POLICY, "funding": FUNDED_POLICY, "primary": "top_3",
@@ -68,6 +70,15 @@ def _load(path):
     _require(isinstance(data, dict) and type(data.get("format")) is int and data["format"] == 1,
              "Expected a version 1 study file")
     return data, hashlib.sha256(raw).hexdigest()
+
+
+def _load_plan(path):
+    try:
+        plan, digest = _load(path)
+    except RecursionError:
+        raise ValueError("Malformed study plan") from None
+    require_implementation(plan)
+    return plan, digest
 
 
 def _hex(text, length):
@@ -125,6 +136,8 @@ def _check_receipts(key, study_id, receipts, report, market, indexes):
 def review_study(market: EvidenceMarket, study: Path, receipts: Path, snapshots: list[Path],
                  study_id: str, witness_key: str) -> dict:
     """Validate a completed schedule. Neither data custody nor trusted time is inferred."""
+    plan, digest = _load_plan(study)
+    _require(digest == study_id, "Pinned study ID differs from supplied study")
     try:
         from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
     except ImportError:
@@ -133,8 +146,6 @@ def review_study(market: EvidenceMarket, study: Path, receipts: Path, snapshots:
         key = Ed25519PublicKey.from_public_bytes(_hex(witness_key, 64))
         _require(isinstance(market, EvidenceMarket), "Supply a dated evidence file")
         market = market.reproject()
-        plan, digest = _load(study)
-        _require(digest == study_id, "Pinned study ID differs from supplied study")
         start = market.sessions.index(date.fromisoformat(plan["through"]))
         base = market.at(start).market(market.min_turnover, selector=market.selector)
         expected = _plan(base, plan["windows"], plan["settings"]["capital"])

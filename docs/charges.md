@@ -28,16 +28,16 @@ to zero. A nonzero `--cost-bps` override is also rejected.
 ```
 
 Both `buy` and `sell` lists are required. Each permits up to 16 lines. An empty
-list means zero charges on that side. Supply at least one line overall.
+list means no side-specific charges. Supply at least one line overall.
 
 | Field | Meaning |
 | --- | --- |
 | `name` | Unique on that side. Start with an ASCII letter and use up to 32 letters, digits or underscores. |
 | `increment` | Positive local currency step with at most eight decimal places. Use 1 for whole units or 0.05 for multiples of five hundredths. |
 | `bps` | Rate in basis points, from 0 to 10,000. The default is zero. |
-| `fixed` | Amount added once per executed side of one position. The default is zero. Supply a positive rate or fixed amount. |
+| `fixed` | Amount added once per billed side or session of one position. The default is zero. Supply a positive rate or fixed amount. |
 | `minimum`, `maximum` | Optional lower and upper bounds on the line. Each must be a multiple of the increment. |
-| `on` | Optional list of distinct earlier direct lines on the same side. The rate applies to their rounded sum. Requires a positive rate. |
+| `on` | Optional list of distinct earlier direct lines in the same group. The rate applies to their rounded sum. Requires a positive rate. |
 
 Use finite JSON numbers. Currency inputs accept values from zero through
 10¹⁵ with the positive step rule above. Use generic names because outputs
@@ -69,6 +69,47 @@ profile = json.loads(Path("manifest.json").read_text(encoding="utf-8"))["charges
 print(estimate_charges(profile, "buy", 100))
 print(estimate_charges(profile, "sell", 100, doubled=True))
 ```
+
+## Combine charges for an entry and sale on the same day
+
+Version 1 bills each fill separately. Use version 2 when a fee applies once
+to the combined purchase and sale value of **one position on one exchange
+session**. Keep per-fill fees in `buy` and `sell`. Add 1–16 `session` lines
+with names distinct from both side lists. Each group computes its own
+dependent taxes. This example uses fictional local currency amounts.
+
+```python
+from stock_pick_lab.charges import estimate_round_trip
+
+profile = {
+    "version": 2, "buy": [], "sell": [],
+    "session": [
+        {"name": "clearing", "bps": 10, "increment": 0.01},
+        {"name": "processing", "fixed": 1, "increment": 0.01}
+    ]
+}
+for same_day in (True, False):
+    print(estimate_round_trip(profile, 4, 4, same_session=same_day))
+```
+
+On the same day, the purchase costs 1.00. Combining both values gives a
+clearing charge of 0.008 rounded to 0.01. The fixed line has already been
+paid, so the sale adds only 0.01. The total is **1.01**. With separate
+sessions, each clearing line rounds to zero and the fixed line applies
+twice, giving **2.00**. Use `doubled=True` for a stress comparison. The
+multiplier applies once to each rounded amount.
+
+In an [economic replay](economics.md), the exchange session determines
+which calculation applies. Read `charge_timing`, `buy_charges` and
+`sell_charges`. Buying power uses the purchase invoice alone. A funded
+reservation allows for the larger planned stop loss across both sale
+timings because rounding can move the cost either way. Unit conversion
+and adverse slippage precede fee calculation.
+
+For a hypothetical move, compare the ordinary separate-session result
+with the nested `same_session` result. The same dates and quantities
+are assumed for each matched cost comparison. A blocked sale produces
+no realized profit estimate. See [stock scenarios](picks.md).
 
 ## Would an assumed move cover expenses?
 
@@ -135,6 +176,6 @@ or authorize a trade. It leaves rankings and simulated outcomes unchanged.
 This is a constant, user-supplied assumption for one research period.
 Separate periods with different tariffs and check the effective dates and
 rounding rules against your own records. The model cannot validate billing
-evidence or reproduce daily aggregation, account tiers, grouped debits,
+evidence or reproduce aggregation across positions, account tiers, grouped debits,
 settlement adjustments, rebates or personal taxes. Treat comparisons as
 hypothetical when those differences matter.

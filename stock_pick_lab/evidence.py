@@ -509,24 +509,30 @@ class Evidence:
                     continue
                 if action["kind"] == "split":
                     shares = Fraction(action["numerator"], action["denominator"])
-                    changes[key, day] = (1 / float(shares), shares)
+                    changes[key, day] = (1 / shares, shares)
                 else:
                     bar = history.get(key, {}).get(prior[day])
                     if not bar or bar.close <= action["amount"]:
                         self.blocked[key].append("dividend_reference_missing")
                         continue
-                    changes[key, day] = (1 - action["amount"] / bar.close, 1)
+                    discount = Fraction(str(action["amount"])) / Fraction(str(bar.close))
+                    changes[key, day] = (1 - discount, 1)
         adjusted = [bar for bar in self.raw_bars if bar.key not in self.actions]
-        multipliers = defaultdict(lambda: (1., Fraction(1)))
+        multipliers = defaultdict(lambda: (Fraction(1), Fraction(1)))
+        minimum = Fraction(1, 10**20)
         for day in reversed(self.sessions):
             for key in self.actions:
                 price, shares = multipliers[key]
                 if bar := history.get(key, {}).get(day):
                     volume = shares * bar.volume
-                    _require(1e-20 <= bar.low * price <= bar.high * price <= 1e24 and volume <= 1e30,
+                    # Compose action ratios before converting adjusted decimal prices back to floats.
+                    # A three-for-one split must leave 0.30 exactly tied with a later 0.10.
+                    opening, high, low, close = (Fraction(str(p)) * price
+                                                 for p in (bar.open, bar.high, bar.low, bar.close))
+                    _require(minimum <= low <= high <= 10**24 and volume <= 10**30,
                              "Excessive corporate action adjustment")
-                    adjusted.append(replace(bar, open=price * bar.open, close=price * bar.close,
-                                            low=price * bar.low, high=price * bar.high,
+                    adjusted.append(replace(bar, open=float(opening), close=float(close),
+                                            low=float(low), high=float(high),
                                             volume=int(volume) if volume.denominator == 1 else float(volume)))
                 if (key, day) in changes:
                     p, s = changes[key, day]

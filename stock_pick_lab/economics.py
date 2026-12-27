@@ -10,8 +10,10 @@ from hashlib import sha256
 from itertools import pairwise
 from statistics import StatisticsError, correlation, fmean
 
+from .arithmetic import research_arithmetic
 from .charges import ChargeBill, ChargeSchedule
 from .coverage import decision_coverage, decision_gap
+from .provenance import implementation_pin, require_implementation
 from .replay import _matched, _path, _pct, _wilson
 from .research import LOOKBACK, Market
 from .validation import paired_uncertainty
@@ -63,6 +65,8 @@ class _Terms:
         if self.charges:
             report.update(charges=self.charges.profile(), charge_multiplier=self.multiple,
                           benchmark_gross_notional=float(self.benchmark_gross))
+            if self.charges.session:
+                report["billing_scope"] = "Per position and exchange session. No cross-position aggregation."
         return report
 
     def benchmark_return(self, market, period) -> float | None:
@@ -97,6 +101,7 @@ def _lot(value):
     return value
 
 
+@research_arithmetic()
 def _terms(market, cost_bps, capital, multiple=1):
     if type(capital) not in (int, float) or not .01 <= capital <= 1e15:
         raise ValueError("capital must be between 0.01 and 1e15 in local currency")
@@ -129,7 +134,7 @@ def _terms(market, cost_bps, capital, multiple=1):
 
 
 def _charged_lots(terms, price, budget, capacity, lot, stop=None, risk_limit=None):
-    """Find the largest affordable lot count under nondecreasing per-fill charges."""
+    """Budget the purchase alone. Reserve for the costlier of the two possible stop dates."""
     low, high = 0, min(capacity, 2**31 - 1) // lot
     best = (0, Decimal(0), Decimal(0))
     while low < high:
@@ -140,7 +145,12 @@ def _charged_lots(terms, price, budget, capacity, lot, stop=None, risk_limit=Non
         risk = Decimal(0)
         if stop is not None:
             sale = stop * (1 - terms.slip) * qty * terms.scale
-            risk = debit - sale + terms.charges.assess("sell", sale, terms.multiple).total
+            exit_fees = terms.charges.assess("sell", sale, terms.multiple).total
+            if terms.charges.session:
+                # Rounding can make one combined invoice larger than two separate invoices.
+                combined = terms.charges.sale_after_buy(gross, sale, terms.multiple)
+                exit_fees = max(exit_fees, combined.total)
+            risk = debit - sale + exit_fees
         if debit <= budget and (risk_limit is None or risk <= risk_limit):
             low = mid
             best = qty, debit, risk
@@ -157,7 +167,8 @@ def _size(market, row, day, terms, budget, risk_limit=None):
         volume = market.series[ticker][day].volume
     lot = _lot(row.get("lot_size", terms.lot_size))
     plan = {"ticker": ticker, "issuer": row.get("issuer"), "close": row["close"], "stop": row["stop"],
-            "lot_size": lot, "volume": volume, "quantity": 0, "status": "NO_TRADE"}
+              "lot_size": lot, "volume": volume, "prior_volume_cap": volume // (100 * lot) * lot,
+              "quantity": 0, "status": "NO_TRADE"}
     if terms.bps is None:
         return dict(plan, reason="costs_unknown")
     price, stop = _decimal(row["close"]), _decimal(row["stop"])
@@ -197,7 +208,7 @@ def _sensitivity_bill(terms, side, gross):
     return ChargeBill((("fee", fee), ("tax", total - fee)), total)
 
 
-def _sensitivity_case(terms, plan, opening, sale):
+def _sensitivity_case(terms, plan, opening, sale, *, same_session=False):
     qty = plan.get("quantity", 0)
     result = {
         "status": "unresolved" if plan["reason"] == "costs_unknown" else "refused",
@@ -214,7 +225,8 @@ def _sensitivity_case(terms, plan, opening, sale):
     exit_price = sale * (1 - terms.slip)
     buy, sell = entry * qty * terms.scale, exit_price * qty * terms.scale
     purchase = _sensitivity_bill(terms, "buy", buy)
-    disposal = _sensitivity_bill(terms, "sell", sell)
+    disposal = (terms.charges.sale_after_buy(buy, sell, terms.multiple) if same_session and terms.charges
+                else _sensitivity_bill(terms, "sell", sell))
     outlay, proceeds = buy + purchase.total, sell - disposal.total
     result.update(quantity=qty, entry=float(entry), exit=float(exit_price),
                   buy_charges=purchase.report(), sell_charges=disposal.report(), outlay=float(outlay))
@@ -226,18 +238,24 @@ def _sensitivity_case(terms, plan, opening, sale):
                 positive_after_costs=net > 0)
 
 
-def _compare_costs(terms, plan, stress, resized, opening, sale):
+def _compare_costs(terms, plan, stress, resized, opening, sale, *, same_session=False):
     """Measure cost sensitivity before and after reapplying the risk and cash limits."""
-    original = _sensitivity_case(terms, plan, opening, sale)
-    held = _sensitivity_case(stress, plan, opening, sale)
+    original = _sensitivity_case(terms, plan, opening, sale, same_session=same_session)
+    held = _sensitivity_case(stress, plan, opening, sale, same_session=same_session)
     flags = original["positive_after_costs"], held["positive_after_costs"]
-    return {
+    comparison = {
         "normal": original, "doubled_same_quantity": held,
-        "doubled_resized": _sensitivity_case(stress, resized, opening, sale),
+        "doubled_resized": _sensitivity_case(stress, resized, opening, sale, same_session=same_session),
         "positive_under_both_at_original_size": all(flags) if None not in flags else None,
         "scope": "Hold the original quantity to isolate cost effects. It may exceed the stressed "
                  "budget or risk cap. Only the resized case reapplies both limits.",
     }
+    if terms.charges and terms.charges.session:
+        comparison["charge_timing"] = "same_session" if same_session else "separate_sessions"
+        if not same_session:
+            comparison["same_session"] = _compare_costs(terms, plan, stress, resized, opening, sale,
+                                                        same_session=True)
+    return comparison
 
 
 def _cost_sensitivity(market, plan, terms, cash, move):
@@ -256,6 +274,9 @@ def _cost_sensitivity(market, plan, terms, cash, move):
         comparison = _compare_costs(terms, plan, stress, stressed_plan, opening, sale)
         # Retain the original paper-plan name for the independently resized case.
         comparison["doubled"] = comparison.pop("doubled_resized")
+        if "same_session" in comparison:
+            same = comparison["same_session"]
+            same["doubled"] = same.pop("doubled_resized")
         return {
             "kind": "hypothetical_cost_sensitivity", "gross_move_pct": move,
             "raw_open": float(opening) if opening is not None else None,
@@ -266,6 +287,7 @@ def _cost_sensitivity(market, plan, terms, cash, move):
         }
 
 
+@research_arithmetic()
 def paper_plan(market: Market, ticker: str, cost_bps: float | None = None,
                capital: float = 100000.0, *, gross_move_pct: float | None = None) -> dict:
     """Size a single hypothetical listing subject to a 0.5% stop-risk budget."""
@@ -297,6 +319,7 @@ def paper_plan(market: Market, ticker: str, cost_bps: float | None = None,
     return {**result, **_public_plan(plan)}
 
 
+@research_arithmetic()
 def capture_choices(market: Market, limit: int = 3, cost_bps: float | None = None,
                     capital: float = 100000.0, *, index: int | None = None) -> dict:
     """Freeze each reference budget, volume and stop. Quantity is an opening preview."""
@@ -318,7 +341,8 @@ def capture_choices(market: Market, limit: int = 3, cost_bps: float | None = Non
                for r in watch[:limit]]
     terms.check(market, cost_bps, capital)
     return {
-        "policy": POLICY, "signal_date": day.isoformat(), "exchange": market.exchange,
+        "policy": POLICY, "implementation": implementation_pin(),
+        "signal_date": day.isoformat(), "exchange": market.exchange,
         "capital": capital, "cost_bps": terms.bps, "limit": limit, **taxes,
         **({"charges": terms.charges.profile()} if terms.charges else {}),
         "unit_scale": float(terms.scale), "eligible": len(watch), "excluded": len(rows) - len(watch),
@@ -341,6 +365,8 @@ class _Fill:
     label_available_at: datetime | None = None
     buy_charges: ChargeBill | None = None
     sell_charges: ChargeBill | None = None
+    charge_timing: str | None = None
+    exit_capacity: dict | None = None
     proxy_quantity: int | None = None
     entry_blocker: str | None = None
     notice_reviewed_on: date | None = None
@@ -355,11 +381,13 @@ class _Fill:
                 "opening_proxy": {"eligible": None if self.proxy_quantity is None else self.proxy_quantity > 0,
                                   "quantity": self.proxy_quantity, "receipt_verified": False},
                 "entry_blocker": self.entry_blocker,
+                **({"exit_capacity": self.exit_capacity} if self.exit_capacity is not None else {}),
                 "entry": float(self.entry) if self.entry is not None else None,
                 "exit": float(self.exit) if self.exit is not None else None,
                 "net_pct": _pct(self.net),
                 **({"buy_charges": self.buy_charges.report()} if self.buy_charges else {}),
                 **({"sell_charges": self.sell_charges.report()} if self.sell_charges else {}),
+                **({"charge_timing": self.charge_timing} if self.charge_timing else {}),
                 "label_available_at": self.label_available_at.isoformat() if self.label_available_at else None}
 
 
@@ -386,7 +414,8 @@ def _fill(market, plan, signal, period, terms, *, vintage=None, notice_dates=Non
     qty = 0 if independent else plan["quantity"]
     if not qty and not independent:
         state = "unresolved" if plan["reason"] == "costs_unknown" else "skipped"
-        return _Fill(key, state, plan["reason"], signal)
+        blocker = "prior_volume" if plan["reason"] == "size_below_lot" and not plan["prior_volume_cap"] else None
+        return _Fill(key, state, plan["reason"], signal, entry_blocker=blocker)
     if vintage is None:
         market = _outcome_view(market, period[-1])
     data = market if vintage is None else vintage
@@ -475,7 +504,8 @@ def _fill(market, plan, signal, period, terms, *, vintage=None, notice_dates=Non
                     affordable = int(budget / debit)
                     qty = min(affordable, prior_capacity, 2**31 - 1) // lot * lot
                 if not qty:
-                    return _Fill(key, "unfilled", "size_below_lot", day, proxy_quantity=0)
+                    return _Fill(key, "unfilled", "size_below_lot", day, proxy_quantity=0,
+                                 entry_blocker="prior_volume" if prior_capacity < lot else None)
                 result.quantity = qty
             # Freeze this diagnostic before consulting the session's range, volume or limits.
             result.proxy_quantity = qty
@@ -508,15 +538,27 @@ def _fill(market, plan, signal, period, terms, *, vintage=None, notice_dates=Non
                 result.notice_reviewed_on = day
             continue
         exit_price = raw * (1 - terms.slip)
-        if locked or capacity < qty or _limited(data, key, day, raw, exit_price):
+        blocker = ("locked" if locked else "volume" if capacity < qty else
+                   "price_limit" if _limited(data, key, day, raw, exit_price) else None)
+        result.exit_capacity = {
+            "reported_volume": bar.volume, "earlier_shares": bar.volume // 100 - capacity,
+            "available_shares": capacity, "required_shares": qty, "blocked_by": blocker,
+        }
+        if blocker:
             result.reason = "exit_capacity_or_limit"
             return result
         gross = qty * exit_price * terms.scale
         result.exit = exit_price
+        buy_gross = result.turnover
         result.turnover += gross
         proceeds = gross * (1 - terms.sell_cost)
         if terms.charges:
-            result.sell_charges = terms.charges.assess("sell", gross, terms.multiple)
+            if terms.charges.session:
+                result.charge_timing = "same_session" if i == 0 else "separate_sessions"
+            if result.charge_timing == "same_session":
+                result.sell_charges = terms.charges.sale_after_buy(buy_gross, gross, terms.multiple)
+            else:
+                result.sell_charges = terms.charges.assess("sell", gross, terms.multiple)
             proceeds -= result.sell_charges.total
             if proceeds < 0:
                 result.reason = "charges_exceed_proceeds"
@@ -533,8 +575,10 @@ def _fill(market, plan, signal, period, terms, *, vintage=None, notice_dates=Non
     raise AssertionError("A full window must end in a classified outcome")
 
 
+@research_arithmetic()
 def evaluate_choices(market: Market, capture: dict) -> dict:
     """Join a previously frozen population after five completed exchange sessions."""
+    require_implementation(capture)
     try:
         day = date.fromisoformat(capture["signal_date"])
         index = market.sessions.index(day)
@@ -900,6 +944,7 @@ class _Scenario:
         }
 
 
+@research_arithmetic()
 def compare_strategies(market: Market, cost_bps: float | None = None,
                        capital: float = 100000.0) -> dict:
     """Compare the same frozen full cross sections under two independent cost scenarios."""

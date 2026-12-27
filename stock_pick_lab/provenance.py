@@ -1,0 +1,57 @@
+"""Identify the installed Python sources used for a reproducible economic replay."""
+
+from __future__ import annotations
+
+import hashlib
+from pathlib import Path
+
+from . import __version__
+
+# The list is local and fixed. No file names or executable content come from a record.
+_MODULES = (
+    "__init__", "archive", "arithmetic", "charges", "coverage", "data", "demo", "direction",
+    "economics", "evidence", "forecasts", "history", "provenance", "ranking", "replay",
+    "research", "shortlist", "snapshot", "study", "validation",
+)
+_SCHEME = "stock-pick-lab-source-lf-v1"
+_GUIDANCE = "Use the original release with matching installed sources. Keep the archived files unchanged."
+
+
+class ReplayVersionError(ValueError):
+    """A record cannot safely be graded by the currently installed implementation."""
+
+
+def _read_source(name: str) -> bytes:
+    path = Path(__file__).with_name(name + ".py")
+    if path.is_symlink() or not path.is_file():
+        raise OSError("Missing installed replay module")
+    return path.read_bytes()
+
+
+def _source_hash(read) -> str:
+    """Hash named modules in a fixed order with LF text, independent of the install path."""
+    digest = hashlib.sha256()
+    for name in _MODULES:
+        source = read(name).replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+        digest.update(name.encode("ascii") + b"\0" + hashlib.sha256(source).digest())
+    return digest.hexdigest()
+
+
+# Startup only. A source-less installation may still use the original CSV target policy.
+try:
+    _SOURCE_ID = _source_hash(_read_source)
+except OSError:
+    _SOURCE_ID = None
+
+
+def implementation_pin() -> dict[str, str]:
+    """Return a fresh public identifier without local paths or package contents."""
+    if _SOURCE_ID is None:
+        raise ReplayVersionError("Installed replay sources unavailable. " + _GUIDANCE)
+    return {"scheme": _SCHEME, "release": __version__, "sha256": _SOURCE_ID}
+
+
+def require_implementation(record: dict) -> None:
+    """Reject missing or changed pins before using any economic outcomes."""
+    if not isinstance(record, dict) or record.get("implementation") != implementation_pin():
+        raise ReplayVersionError("Missing or incompatible replay implementation. " + _GUIDANCE)

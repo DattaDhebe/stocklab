@@ -18,6 +18,19 @@ from tests.test_evidence import fixture
 
 
 class PickTests(unittest.TestCase):
+    def test_agent_does_not_turn_a_decimal_tie_into_a_direction(self):
+        from tests.test_trend_ties import _market, _tie
+
+        for ticks, earlier in [(1282, 1.20), (1289, 1.35)]:
+            with self.subTest(ticks=ticks):
+                market = _market(_tie(ticks, earlier=earlier))
+                report = pick_stocks(market, ticker="XNAS:0003", basis="technical")
+                view = report["matches"][0]["current"]
+                self.assertEqual(view["direction"], "mixed")
+                self.assertEqual(view["signals"]["technical"], 0)
+                self.assertIsNone(view["levels"])
+                self.assertEqual(view["features"]["sma_relations"]["close_vs_sma_50"], 0)
+
     def setUp(self):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

@@ -17,6 +17,7 @@ jobs:
           python-version: ${{ matrix.python }}
       - run: python -m pip install ".[mcp,witness]"
       - run: python -m unittest discover -s tests -v
+      - run: python -m pip wheel --no-deps --wheel-dir "${{ runner.temp }}/wheel" .
       - name: Check the installed command outside the source tree
         working-directory: ${{ runner.temp }}
         run: |
@@ -26,6 +27,8 @@ jobs:
           stock-pick-lab data-health --evidence demo.evidence.json --as-of 2025-12-31
           stock-pick-lab extend-evidence --base demo.evidence.json --batch demo.evidence.json --output next.evidence.json
           stock-pick-lab prepare-study --evidence next.evidence.json --as-of 2025-12-15 --selector full --windows 2 --output pilot.study.json
+          stock-pick-lab verify-release --record pilot.study.json --wheel wheel/stock_pick_lab-*.whl > release.json
+          python -c 'import json; r = json.load(open("release.json")); assert r["record_matches_wheel"] and r["installed_matches_record"]'
           stock-pick-lab demo --format forecasts --market japan --output practice > practice.json
           study_id=$(python -c 'import json; print(json.load(open("practice.json"))["study_id"])')
           stock-pick-lab pick-stocks --evidence practice/demo.evidence.json --selector full --as-of 2025-12-24 --book practice/demo.forecast-book --study-id "$study_id" --basis forecast --previous-direction rise --direction non_rise --limit 1

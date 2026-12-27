@@ -8,6 +8,7 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 
 from .economics import capture_choices, evaluate_choices
+from .provenance import ReplayVersionError, implementation_pin, require_implementation
 from .replay import _Book, _matched, _pct, _trade
 from .research import Market
 
@@ -46,6 +47,7 @@ def _record(market: Market, cutoff: date, stamp: str, limit: int, horizon: int,
         "candidates": rows, "notice": _NOTICE,
     }
     if economic:
+        record["implementation"] = implementation_pin()
         record["choices"] = capture_choices(market, limit, cost_bps, capital,
                                             index=market.sessions.index(cutoff))
         record["settings"].update(capital=capital, cost_bps=record["choices"]["cost_bps"])
@@ -87,10 +89,17 @@ def _unique(pairs: list) -> dict:
     return obj
 
 
-def evaluate(market: Market, snapshot: Path) -> dict:
+def _check_economic_record(record: dict) -> None:
+    require_implementation(record)
+    require_implementation(record.get("choices"))
+
+
+def _verified_snapshot(market: Market, snapshot: Path) -> dict:
     """Reconstruct the original cross section before looking at any later outcomes."""
     try:
         saved = json.loads(Path(snapshot).read_text(encoding="utf-8"), object_pairs_hook=_unique)
+        if saved["format"] == 2:
+            _check_economic_record(saved)
         settings = saved["settings"]
         cutoff = date.fromisoformat(saved["cutoff"])
         stamp = saved["captured_utc"]
@@ -106,11 +115,20 @@ def evaluate(market: Market, snapshot: Path) -> dict:
                            settings["cost_bps"], economic=saved["format"] == 2,
                            capital=settings.get("capital", 100000.0))
         matches = _encode(expected) == _encode(saved)
+    except ReplayVersionError:
+        raise
     except (KeyError, TypeError, ValueError, RecursionError, OverflowError, AttributeError) as exc:
         raise ValueError(f"Invalid snapshot or missing cutoff: {exc}") from None
     if not matches:
         raise ValueError("Snapshot, input history, policy or settings changed. Use the original inputs.")
+    return expected
 
+
+def evaluate(market: Market, snapshot: Path) -> dict:
+    """Grade an original verified snapshot without modifying its records."""
+    expected = _verified_snapshot(market, snapshot)
+    settings = expected["settings"]
+    cutoff = date.fromisoformat(expected["cutoff"])
     limit, horizon = settings["limit"], settings["horizon"]
     start = market.sessions.index(cutoff) + 1
     period = market.sessions[start:start + horizon]

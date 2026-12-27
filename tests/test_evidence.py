@@ -349,6 +349,26 @@ class EvidenceTests(unittest.TestCase):
         data["bars"][-2]["issuer"] = "DIFFERENT"
         self.assertEqual(self.load(data).market().screen()["watchlist"], [])
 
+    def test_exact_ties_survive_split_and_cash_adjustments(self):
+        for action in [{"kind": "split", "numerator": 3, "denominator": 1},
+                       {"kind": "dividend", "amount": .2}]:
+            with self.subTest(kind=action["kind"]):
+                data = fixture(count=2)
+                first, second = data["sessions"]
+                key = "XNAS:007.A"
+                data["actions"] = [dict(action, ticker=key, issuer="CITY", ex_date=second["date"],
+                                        known_at=first["decision"])]
+                for bar, price in ((data["bars"][0], .3), (data["bars"][2], .1)):
+                    bar.update(open=price, high=price, low=price, close=price)
+                market = self.load(data).market()
+                earlier, later = market.sessions
+                self.assertEqual(market.signal_series(0)[key][earlier].close, .3)
+                self.assertEqual(market.series[key][earlier].close, .3)
+                history = market.signal_series(1)[key]
+                self.assertEqual(history[earlier].close, history[later].close)
+                self.assertEqual(history[earlier].high, .1)
+                self.assertEqual(history[earlier].low, .1)
+
     def test_raw_execution_and_adjusted_split_dividend_separate(self):
         data = fixture(count=4)
         stock = "XNAS:007.A"

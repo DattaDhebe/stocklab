@@ -24,6 +24,14 @@ If no stock traded on the requested date, the current watchlist stays empty. The
 
 A failed check produces `NO_TRADE`. Several reasons can apply to one listing. A passing stock receives `WATCH`. No buy instruction is issued.
 
+Trend comparisons are strict. An exact tie between the close and its
+50-session average, or between the two averages, cannot by itself signal
+a rise or a decline. A different pair can still move below its reference.
+Close comparisons near a floating-point boundary use the decimal values
+of the parsed prices. Split and dividend factors are combined as ratios
+before converting adjusted chart prices to numbers. Keep the original
+price precision in your input.
+
 ## Rank the eligible group
 
 Compute a percentile for each of three measures. Higher 63-session returns, lower 20-session volatility and higher relative volume rank better. Relative volume is the last session's volume divided by the mean of the previous 20. A percentile equals 100 times the count of strictly worse peers plus half the tied count, all divided by group size. The score averages the three percentiles. A single eligible listing scores 50. Equal scores sort by ticker.

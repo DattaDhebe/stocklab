@@ -56,7 +56,7 @@ When new prices arrive, [extend the local history](docs/collection.md) with a co
 
 To see how an announcement could change a decision, [compare two issuer notice timings](docs/notices.md). The example follows the same stock through a skipped entry and an early exit. Check `decision_coverage` for missing inputs that could have changed earlier watchlists.
 
-Use [itemized transaction charges](docs/charges.md) for per-fill minimums, currency rounding and taxes on commissions. To check how much of a hypothetical portfolio belongs to the same issuer across exchanges, run the [exposure example](docs/exposure.md) with dated issuer links and foreign exchange rates. It values the supplied positions at a common cutoff and withholds totals when required evidence is missing.
+Use [itemized transaction charges](docs/charges.md) for per-fill minimums, same-session stop sales, currency rounding and taxes on commissions. To check how much of a hypothetical portfolio belongs to the same issuer across exchanges, run the [exposure example](docs/exposure.md) with dated issuer links and foreign exchange rates. It values the supplied positions at a common cutoff and withholds totals when required evidence is missing.
 
 ## Choose a market
 
@@ -104,6 +104,8 @@ For reusable instructions, install the [agent skill](skills/stock-pick-lab/SKILL
 6. Review [probability calibration](docs/validation.md), [price direction](docs/direction.md) and [within-date rankings](docs/ranking.md) separately. A win means a completed fill earned a strictly positive return after costs. An 80% win rate is a research question. No hit rate is promised or verified.
 
 This is a research tool. It has no bundled live feeds, certified exchange calendars, automatic FX, approved forecasting model or broker connection. The evidence reader handles documented splits and cash dividends. Check local rules, fees and data rights before interpreting any result.
+
+**Keep the original build with your study.** Economic records now identify the calculation code used to create them. Use [verify-release](docs/snapshots.md#keep-a-replayable-build) to check a retained wheel before replay. Older unpinned studies require their original software.
 
 ## Develop
 

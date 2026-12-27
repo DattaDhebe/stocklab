@@ -251,6 +251,19 @@ class ArchiveTests(unittest.TestCase):
         self.assertIsNotNone(comparison["normal"]["shared_cash"]["max_drawdown_pct"])
         self.assertEqual([json.loads(path.read_text()) for path in paths], data)
 
+    def test_reject_a_mixed_archive_before_grading_any_earlier_signal(self):
+        market, paths = self.scheduled_records([199, 204])
+        record = json.loads(paths[-1].read_bytes())
+        record["implementation"]["sha256"] = "aa" * 32
+        paths[-1].write_text(json.dumps(record), encoding="utf-8")
+        before = [p.read_bytes() for p in paths]
+        for scheduled in (True, False):
+            with (self.subTest(scheduled=scheduled),
+                  patch("stock_pick_lab.economics._fill", side_effect=AssertionError("premature grading")),
+                  self.assertRaisesRegex(ValueError, "original release")):
+                review_archive(market, paths, scheduled=scheduled)
+        self.assertEqual(before, [p.read_bytes() for p in paths])
+
     def test_common_horizon_uses_only_scheduled_windows_before_a_missing_sale(self):
         _, paths = self.scheduled_records([199, 204])
         path = self.root / "schedule.json"

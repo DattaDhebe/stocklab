@@ -7,6 +7,7 @@ from datetime import date, datetime
 from hashlib import sha256
 from pathlib import Path
 
+from .arithmetic import research_arithmetic
 from .coverage import decision_coverage, decision_gap
 from .economics import (
     HORIZON,
@@ -20,11 +21,13 @@ from .economics import (
     _size,
     _Stats,
     _terms,
+    evaluate_choices,
 )
 from .evidence import EvidenceMarket
+from .provenance import implementation_pin
 from .replay import _matched, _pct, _wilson
 from .research import Market
-from .snapshot import evaluate
+from .snapshot import _verified_snapshot
 from .validation import paired_uncertainty
 
 
@@ -98,6 +101,7 @@ def _schedule_step(market, index, period, watch, record, books):
         scenario.step(market, index, period, controls, history, vintage)
 
 
+@research_arithmetic()
 def review_archive(market: Market, snapshots: list[Path], *, scheduled: bool = False) -> dict:
     """Revalidate every explicit input against one market. Report only after all pass."""
     if not 1 <= len(snapshots) <= 10_000:
@@ -113,7 +117,9 @@ def review_archive(market: Market, snapshots: list[Path], *, scheduled: bool = F
     for path in snapshots:
         if not Path(path).is_file():
             raise ValueError("Expected a named snapshot file")
-        record = evaluate(market, path)
+        # Verify the entire batch before computing any outcomes. Retain the original
+        # choices, not a file path that could point to a different record later.
+        record = _verified_snapshot(market, path)
         if record["format"] != 2 or record["choices"]["policy"] != POLICY:
             raise ValueError("Use economic snapshots from one execution policy")
         if settings is None:
@@ -125,7 +131,7 @@ def review_archive(market: Market, snapshots: list[Path], *, scheduled: bool = F
             raise ValueError("Duplicate decision date")
         records[day] = {k: record[k] for k in (
             "selected", "watch_count", "excluded_count", "captured_utc", "record_sha256",
-            "outcomes", "status",
+            "choices",
         )}
 
     normal, doubled = (_Comparison(market, settings, m) for m in (1, 2))
@@ -160,7 +166,8 @@ def review_archive(market: Market, snapshots: list[Path], *, scheduled: bool = F
         candidates = market.candidates(index)
         if gap := decision_gap(market, index, candidates, count):
             gaps.append(gap)
-        if record["status"] == "pending":
+        graded = evaluate_choices(market, record["choices"])
+        if graded["status"] == "pending":
             if scheduled:
                 raise ValueError("Scheduled review requires every horizon to be mature")
             pending_dates += 1
@@ -170,12 +177,12 @@ def review_archive(market: Market, snapshots: list[Path], *, scheduled: bool = F
         period = market.sessions[index + 1:index + HORIZON + 1]
         watch = [r for r in candidates if r["status"] == "WATCH"]
         for scenario in (normal, doubled):
-            scenario.score(market, day, period, watch, record["outcomes"])
+            scenario.score(market, day, period, watch, graded["outcomes"])
         if scheduled:
             _schedule_step(market, index, period, watch, record, books)
 
     report = {
-        "context": market.context(), "archive_id": digest.hexdigest(),
+        "context": market.context(), "archive_id": digest.hexdigest(), "implementation": implementation_pin(),
         "kind": "local_snapshot_replay", "policy": POLICY, "settings": settings,
         "verified_forward": False, "verified_accuracy": False, "hypothesis_pct": 80,
         "first_signal": min(records).isoformat(), "last_signal": max(records).isoformat(),

@@ -6,6 +6,11 @@ abstention for every eligible listing, and a deadline before the next
 opening. Keep the ordinary [top-three study](study.md) separate. The
 forecast comparison cannot change the screener or approve a model.
 
+Keep the [original build](snapshots.md#keep-a-replayable-build) for the full
+experiment. The plan and economic captures must match the installed
+calculation code. A mismatch blocks reservation and review. Keep the
+external model identifier separate from this implementation identifier.
+
 ## Try an offline example
 
 Use a new directory. This Python example works on Windows, macOS and Linux

@@ -125,6 +125,8 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
             first = await client.call_tool("pick_stocks", query)
             self.assertFalse(first.isError)
             pick, = first.structuredContent["matches"]
+            self.assertEqual(first.structuredContent["forecast_implementation"],
+                             json.loads((Path(info["book"]) / "plan.study.json").read_bytes())["implementation"])
             self.assertEqual(pick["forecast_change_pp"], -20)
             self.assertEqual(pick["current"]["direction"], "non_rise")
             self.assertIsNone(pick["current"]["levels"])
@@ -190,3 +192,29 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(compare["doubled"]["charge_multiplier"], 2)
             self.assertFalse(compare["normal"]["top_3"]["opening_proxy"]["receipt_verified"])
             self.assertTrue((await client.call_tool("compare_strategies", {"cost_bps": 10})).isError)
+
+    async def test_session_charges_agree_with_cli_for_both_exit_dates(self):
+        from tests.test_evidence import fixture
+
+        market = fixture("XLON", "Europe/London", "GBP", .01, 10)
+        del market["cost_bps"]
+        market["charges"] = {"version": 2, "buy": [], "sell": [],
+                             "session": [{"name": "fixed", "fixed": 1, "increment": .01}]}
+        path = Path(self.snapshot[1]).with_suffix(".evidence.json")
+        path.write_text(json.dumps(market), encoding="utf8")
+        view = ["--evidence", str(path), "--as-of", market["sessions"][-1]["date"]]
+        params = StdioServerParameters(command=CLI[0], args=[*CLI[1:], "serve", *view])
+        options = {"ticker": "XLON:007.A", "gross_move_pct": .5}
+        flags = ["--ticker", "XLON:007.A", "--gross-move-pct", "0.5"]
+        async with stdio_client(params) as streams, ClientSession(*streams) as client:
+            await client.initialize()
+            for name in ("paper_plan", "pick_stocks"):
+                reply = await client.call_tool(name, options)
+                self.assertFalse(reply.isError)
+                cli = [*CLI, name.replace("_", "-"), *view, *flags]
+                expected = json.loads(await asyncio.to_thread(subprocess.check_output, cli, timeout=30))
+                self.assertEqual(reply.structuredContent, expected)
+                costs = (expected["cost_sensitivity"] if name == "paper_plan"
+                         else expected["matches"][0]["current"]["levels"]["scenarios"]["custom"])
+                self.assertEqual(costs["normal"]["sell_charges"]["total"], 1)
+                self.assertEqual(costs["same_session"]["normal"]["sell_charges"]["total"], 0)

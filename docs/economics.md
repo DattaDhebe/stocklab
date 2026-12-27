@@ -58,6 +58,16 @@ For an individual decision, [capture and evaluate](snapshots.md) with `--policy 
    distributions and total entry outlay, divided by that outlay. Only a strictly
    positive return is a win. Unknown labels never contribute a return or a win.
 
+The `prior_volume_cap` is the largest whole-lot quantity at the prior
+volume limit, in signal-date shares. A known split can change the share
+units used by the independent opening calculation. When prior volume
+blocks a lot, look for `entry_blocker` set to `prior_volume`. An already
+open position uses the volume on its attempted exit date. A thin intervening
+day alone cannot cancel the sale. Inspect `exit_capacity` for reported
+volume, shares consumed by an earlier same-session purchase, remaining
+capacity, required shares and any blocker. This check cannot establish
+actual market depth.
+
 The round-trip fee input is divided equally between sides. At 20 basis points,
 charge 0.1% of each slipped transaction's value. Apply 5 basis points of adverse
 slippage to each price. The doubled run uses 0.2% per side and 10 basis points of
@@ -75,7 +85,7 @@ the simulated benchmark and [saved decisions](archive.md).
 For proportional costs, `--cost-bps` replaces only the round-trip fee. Exclude
 any taxes already included in that fee when specifying separate rates.
 
-For per-fill fees, caps, minimums, rounding or taxes on commissions, use an
+For per-fill fees, same-session charges, caps, minimums, rounding or taxes on commissions, use an
 [itemized charges profile](charges.md) in the manifest. It replaces all three
 proportional rates. A zero `fee_bps_round_trip` with a `charges` profile still
 incurs the profile's costs. The benchmark uses a fractional holding with an

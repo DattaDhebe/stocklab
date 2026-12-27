@@ -18,3 +18,51 @@ For your own records, capture after a completed session. Later, supply an expand
 For the [economic policy](economics.md), use `capture --policy economic` on CSV or supply [dated evidence](evidence.md). Keep the same selector and manifest profile for evaluation. Record format 2 includes budgets, prior volume and the original stop. Each decision uses the recorded calendar decision time. Evaluation projects the same prefix before joining later raw prices. A later correction can affect the outcome without rewriting an earlier ranking. To review multiple compatible records, see [archive review](archive.md).
 
 **Keep the JSON private.** It includes prices, features and rejection reasons for every listing. Capture creates a new file only, requesting owner-only permissions on POSIX. On Windows, use a folder with restricted access. Keep an independent dated copy if provenance matters. A local timestamp and checksums can be regenerated. They cannot prove when a screen was made, establish a genuine forward study or verify future accuracy.
+
+## Keep a replayable build
+
+Save a trusted wheel in a new private folder **before** the first capture.
+Keep the wheel, Python version, dependency versions, original evidence and
+study receipts together. Use a fresh environment if you need to install a
+different release. This example builds the current checkout, records a
+fictional screen and compares its calculation code with the saved wheel.
+
+```sh
+python -m pip wheel --no-deps --wheel-dir dist .
+python -m pip install --force-reinstall --no-deps dist/stock_pick_lab-0.2.0.dev0-py3-none-any.whl
+stock-pick-lab demo --format evidence --market us --output practice.evidence.json
+stock-pick-lab capture --evidence practice.evidence.json --as-of 2025-12-24 --selector full --output practice.snapshot.json
+stock-pick-lab verify-release --record practice.snapshot.json --wheel dist/stock_pick_lab-0.2.0.dev0-py3-none-any.whl
+```
+
+Use the wheel filename for your version. The install command assumes
+you have already [installed the dependencies](../README.md). Give each
+build a separate folder, including multiple builds with the same version.
+Do not overwrite the earlier copy.
+
+The offline `verify-release` command also accepts a [study plan](study.md)
+or the `plan.study.json` file from a [forecast book](forecasts.md).
+It reads local files without installing, importing or extracting the archived code.
+Inspect both flags in a successful JSON response.
+
+| Result | What to do |
+| --- | --- |
+| `record_matches_wheel` is true | This wheel has the same replay modules and release identifier as the record. Keep its `wheel_sha256` with your independent inventory. |
+| `installed_matches_record` is true | The currently loaded evaluator matches the saved identifier. The usual data, calendar and receipt checks still apply. |
+| Either flag is false | Identify the original trusted build before continuing. Keep other builds and their results separate. |
+| Missing identifier or invalid file | Preserve the original. Older unpinned economic records require the original release. Never add a new identifier to old records. |
+
+The `implementation` field identifies the package release and the SHA-256
+digest of an ordered list of evaluator sources, including cost rules, action
+adjustments, selection and outcome accounting. Line endings are normalized.
+Local paths, timestamps and bytecode are excluded. The server reads these
+sources at startup. Restart it after installing a different build. A match
+does not verify authorship, dependencies, timestamps, market data or accuracy.
+Check provenance independently before installing any wheel.
+
+The verifier reads the canonical pure-Python wheel produced by this project.
+It accepts records up to 16 MB and wheels up to 12 MB, with up to 128 entries,
+2 MB per file and 16 MB total expanded size. Keep input files on local
+storage. A historical CSV target snapshot uses its existing format 1 checks.
+If a corrected boundary changes a decision, reproduce that snapshot with
+its original build.

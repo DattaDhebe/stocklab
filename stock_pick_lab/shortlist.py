@@ -8,6 +8,7 @@ from datetime import date
 from decimal import Decimal
 from math import isfinite
 
+from .arithmetic import research_arithmetic
 from .data import _identity
 from .direction import _metrics
 from .economics import (
@@ -275,6 +276,7 @@ def _grade(market, day, period, watch, reservation, cases, budget, schedules):
                     schedule.ledgers[case][k].add(fill)
 
 
+@research_arithmetic()
 def audit_shortlists(market: EvidenceMarket, schedule: dict[date, dict | None], *,
                      capital=100000.0, prior: float | None = None) -> dict:
     """Grade a caller-verified complete schedule. Missing captures must be explicit."""

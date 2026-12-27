@@ -5,12 +5,14 @@ from __future__ import annotations
 from collections import Counter
 from typing import Literal
 
+from .arithmetic import research_arithmetic
 from .coverage import _DECISION_GAPS, decision_gap
 from .economics import _terms
 from .evidence import EvidenceMarket, _clock, _require
 from .history import ForecastHistory
 from .levels import _levels
-from .research import Market
+from .provenance import implementation_pin
+from .research import Market, trend_relation
 from .updates import disclosure_updates
 
 BASES = ("combined", "technical", "reports", "forecast")
@@ -32,12 +34,8 @@ _FIELDS = ("sma_50", "sma_200", "momentum_63_pct", "atr_14", "relative_strength_
 def _trend(close, features):
     if not features or close is None:
         return None
-    fast, slow, momentum = (features[k] for k in _FIELDS[:3])
-    if close > fast > slow and momentum > 0:
-        return 1
-    if close < fast < slow and momentum < 0:
-        return -1
-    return 0
+    sign = trend_relation(close, features)
+    return sign if sign * features["momentum_63_pct"] > 0 else 0
 
 
 def _opinion(votes):
@@ -81,7 +79,8 @@ def _view(market, index, basis, history, report_days, news_days):
             "date": market.sessions[index].isoformat(), "close": r["close"],
             "direction": direction, "signals": selected, "screen_status": r["status"],
             "screen_score": r["score"], "reasons": r["reasons"],
-            "features": {k: features.get(k) for k in _FIELDS},
+            "features": {**{k: features.get(k) for k in _FIELDS},
+                         "sma_relations": features.get("sma_relations", {})},
             "reports": facts, "forecast": prediction,
             "evidence_count": sum(v is not None for v in selected.values()),
             "balance": sum(v or 0 for v in selected.values()) if direction != "unavailable" else None,
@@ -132,6 +131,7 @@ def _matches_prior(outcome, accuracy, result):
             and result in ("any", normal.get("result", "unavailable")))
 
 
+@research_arithmetic()
 def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticker: str | None = None,
                 limit: int = 5, basis: Basis = "combined", direction: Direction = "any",
                 change: Change = "any", updated: Updated = "any", previous_direction: Direction = "any",
@@ -237,6 +237,7 @@ def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticke
         "previous_date": market.sessions[prior].isoformat() if prior is not None else None,
         "signal_date": market.sessions[latest].isoformat(), "study_id": history.study_id if history else None,
         "model_id": history.model_id if history else None,
+        "forecast_implementation": implementation_pin() if history else None,
         "scenario_inputs": {"capital": capital, "reward_risk": reward_risk, "cost_bps": terms.bps,
                             "gross_move_pct": gross_move_pct},
         "current_gap": gap, "previous_gap": past_gap, "direction_counts": dict(groups),

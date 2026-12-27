@@ -7,6 +7,7 @@ from collections import defaultdict
 from dataclasses import replace
 from pathlib import Path
 
+from .arithmetic import research_arithmetic
 from .coverage import decision_coverage, decision_gap
 from .economics import (
     FUNDED_POLICY,
@@ -119,6 +120,7 @@ class _Arm:
         }
 
 
+@research_arithmetic()
 def review_notices(market: EvidenceMarket, notices: Path, cost_bps: float | None = None,
                    capital: float = 100000.0) -> dict:
     """Keep all three original offers. Change their treatment only at or after a review."""

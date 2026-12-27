@@ -112,6 +112,8 @@ Read the six cases under both `normal` and `doubled`. Assume an opening at the r
 
 For a custom move, compare `custom.normal` with `custom.doubled_same_quantity` to isolate costs. That quantity may violate the stressed budget. Check `custom.doubled_resized` for the new size or a refusal. Breaking even covers costs but earns no profit. The five-session simulation uses its stop or fifth close and ignores the chart target. Daily bars cannot establish a sequence of intraday trades.
 
+With a [version 2 charge schedule](charges.md#combine-charges-for-an-entry-and-sale-on-the-same-day), the main scenario assumes a later sale. Compare `scenarios.same_session` for an entry-day exit and `scenarios.custom.same_session` for the same custom move. The trading date can affect the invoice even when prices and quantities are identical.
+
 ## Learn from previous calls
 
 When the next forecast arrives before the last outcome is known, distinguish **three dates**. The current signal uses the selected cutoff. The previous signal uses the comparison date. The latest result in `last_mature` belongs to the most recent scheduled signal with five full sessions elapsed. It never skips a missed, excluded or abstained prediction to find an older result. A forecast below 0.5 can receive a direction grade, but has no positive call to fund.

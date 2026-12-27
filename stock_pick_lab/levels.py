@@ -6,6 +6,7 @@ from dataclasses import replace
 from decimal import Decimal, localcontext
 from math import isfinite
 
+from .arithmetic import research_arithmetic
 from .economics import (
     _GAP,
     FUNDED_POLICY,
@@ -49,8 +50,9 @@ def _rejection(market, row, index, reward_risk):
     return None
 
 
-def _branch(terms, plan, opening, sales):
-    cases = {name: _sensitivity_case(terms, plan, opening, price) for name, price in sales.items()}
+def _branch(terms, plan, opening, sales, *, same_session=False):
+    cases = {name: _sensitivity_case(terms, plan, opening, price, same_session=same_session)
+             for name, price in sales.items()}
     first = cases["bull"]
     quantity = first["quantity"] if terms.bps is not None else None
     blocked = {"net_pnl": None, "net_pct": None, "positive_after_costs": None, "covers_costs": None}
@@ -84,6 +86,13 @@ def _scenarios(market, day, terms, plan, cash, close, stop, target, move):
             "normal": _branch(terms, plan, close, sales),
             "doubled": _branch(stressed, reduced, close, sales),
         }
+        if terms.charges and terms.charges.session:
+            scenarios["charge_timing"] = "separate_sessions"
+            scenarios["same_session"] = {
+                "charge_timing": "same_session",
+                "normal": _branch(terms, plan, close, sales, same_session=True),
+                "doubled": _branch(stressed, reduced, close, sales, same_session=True),
+            }
         if move is not None:
             sale = close * (1 + _decimal(move) / 100)
             scenarios["custom"] = {
@@ -139,6 +148,7 @@ def _levels(market, row, index, *, reward_risk=2.0, capital=100000.0, cost_bps=N
         "reward_risk": reward_risk,
         "sizing_status": "conditional" if funded else "withheld", "reason": plan["reason"],
         "quantity": plan["quantity"] if terms.bps is not None else None,
+        "prior_volume_cap": plan["prior_volume_cap"],
         "reserved_capital": float(plan["reserved"]) if funded else None,
         "planned_stop_loss": float(plan["planned_stop_loss"]) if funded else None,
         "scenarios": scenarios,
@@ -157,6 +167,7 @@ def _levels(market, row, index, *, reward_risk=2.0, capital=100000.0, cost_bps=N
     }
 
 
+@research_arithmetic()
 def research_levels(market: Market, row: dict, index: int, *, reward_risk: float = 2.0,
                     capital: float = 100000.0, cost_bps: float | None = None,
                     gross_move_pct: float | None = None) -> dict:
