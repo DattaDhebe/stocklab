@@ -220,6 +220,13 @@ def parser():
                              help="Compare delayed forecast corrections against each estimate's training prior")
             sub.add_argument("--training-spacing", action="store_true",
                              help="Test one training window per issuer and compare a delayed control")
+            sub.add_argument("--gross-correction", action="store_true",
+                             help="Enable training spacing and test revised gross returns at the same cost hurdle")
+            sub.add_argument("--order-review", action="store_true",
+                             help="With --funded-horizons, trace proposed quantities, fees and refusals")
+            if name == "replay-horizons":
+                sub.add_argument("--order-dashboard", type=Path, metavar="FILE.html",
+                                 help="Save a new offline funded comparison and include the order review")
             sub.add_argument("--quantity-model", action="store_true",
                              help="Price a proposed quantity using earlier years of protected sales")
             sub.add_argument("--opening-cap", action="store_true",
@@ -581,6 +588,7 @@ def run(args):
     if args.command in {"serve", "pick-stocks", "replay-horizons"}:
         funding = None
         if args.command != "pick-stocks":
+            dashboard = args.order_dashboard if args.command == "replay-horizons" else None
             if args.funded_horizons:
                 if args.command == "serve" and not args.horizon_replay:
                     raise ValueError("Add --horizon-replay to enable funded scenarios")
@@ -589,7 +597,7 @@ def run(args):
                                          review=args.review_delay or "first_close", notices=args.notices,
                                          split_on=args.split_on, grid=args.scenario_grid)
             elif any((args.opening_cap, args.scenario_grid, args.notices, args.allocation, args.review_delay,
-                      args.stop_case, args.split_on)):
+                      args.stop_case, args.split_on, args.order_review, dashboard)):
                 raise ValueError("Use --funded-horizons with shared account options")
         comparison = None
         feedback_index = None
@@ -606,11 +614,16 @@ def run(args):
                                          positive_feedback=args.positive_feedback, _feedback_index=feedback_index,
                                          forecast_deviation=args.forecast_deviation,
                                          training_spacing=args.training_spacing,
+                                         gross_correction=args.gross_correction,
+                                         order_review=args.order_review or dashboard is not None,
                                          quantity_model=args.quantity_model, _quantity_index=quantity_index,
                                          opening_cap=args.opening_cap,
                                          retry_after_receipt=args.retry_after_receipt,
                                          detail_limit=args.detail_limit if args.detail_limit is not None else 20)
             if args.command == "replay-horizons":
+                if dashboard is not None:
+                    from .order_dashboard import write_order_dashboard
+                    write_order_dashboard(comparison, dashboard)
                 return comparison
             if feedback_index is not None:
                 feedback_index.bind(comparison)
@@ -620,7 +633,7 @@ def run(args):
             if comparison is None and (args.detail_limit is not None or args.reservation_set_id is not None
                                        or args.peer_momentum or args.recover_sales or args.rsi_momentum
                                        or args.positive_feedback or args.forecast_deviation or args.training_spacing
-                                       or args.quantity_model):
+                                       or args.quantity_model or args.gross_correction):
                 raise ValueError("Specify --horizon-replay with historical replay settings")
             return serve(market, evaluate(market, args.snapshot) if args.snapshot else None,
                          forecast_review=forecast_review, capacity_enabled=args.forecast_capacity,

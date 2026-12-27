@@ -221,6 +221,8 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
             With forecast deviation enabled, compare deviation_review and both funded accounts.
             For training_spacing, inspect the first activation dates and spacing_review. Use spacing_matches
             on identical purchases and spacing_attribution for the separate effects on account cash.
+            For gross_correction, check gross_review and compare gross_fit against spaced. Inspect
+            order_review for proposed shares, costs and refusals before explaining an idle account.
             Inspect false negatives, calibration and sale outcomes before interpreting accuracy.
             Inspect quantity_model for earlier sales and quantity_review for unsupported comparisons.
             Use quantity_audit on identical purchases and fixed_fill_stress to separate fees from changed trades.

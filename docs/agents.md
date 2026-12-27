@@ -267,6 +267,14 @@ For [repeated forecasts on one company](training_spacing.md), add
 ask how much of the difference in cash arose from activating the
 correction later. Check each account's completion before quoting an
 amount. A missing comparison stays unknown.
+
+For [order costs and refusals](order_review.md), add
+`--funded-horizons --order-review --gross-correction` to that startup.
+Ask the agent to explain the largest reason for lost proposals and
+compare `spaced` and `gross_fit` at both costs. Have it state how many
+sales received an active correction. The server reads the result at
+startup. Only the CLI can write the optional dashboard.
+
 Add `--quantity-model` to test a [hypothetical order size](order_size.md).
 Use `pick_stocks(horizon="swing", order_size=100)` to compare both dates.
 [Check the result in four languages](order_size.md#check-the-agents-answer)

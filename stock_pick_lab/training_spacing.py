@@ -15,11 +15,20 @@ from .spacing_metrics import SpacingSample, check_vote
 class TrainingSpacing(_MatchedStudy):
     """A separate reservation calendar for each horizon, independent of outcomes."""
 
-    def __init__(self, limit, first_year):
+    def __init__(self, limit, first_year, *, gross_correction=False):
         super().__init__(limit, first_year, PriorSales(), SpacingSample, "issuer-training-spacing-v1")
+        self.gross = None
+        if gross_correction:
+            from .gross_correction import GrossCorrection
+            self.gross = GrossCorrection(limit, first_year)
         self._reserved = {}
         self._count = 0
         self._first_refit = self._first_spaced = self._deadline = None
+
+    def begin(self, day):
+        super().begin(day)
+        if self.gross:
+            self.gross.begin(day)
 
     @research_arithmetic()
     def project(self, rank, row, forecast, refit, end):
@@ -72,15 +81,29 @@ class TrainingSpacing(_MatchedStudy):
             "models": {k: _display(v) for k, v in models.items()} if models else None,
             "annual_positive": positive, "confirmation": _change(positive, before, after),
         }
-        # PriorSales accepts three residuals. Gross is deliberately never fitted here.
-        self._remember(rank, item, models, (refit.feature, Decimal(0)))
+        if self.gross:
+            self.gross.project(item, models, fit["score"][0] if active else Decimal(0))
+        self._remember(rank, item, models, (refit.feature,))
+
+    def _training_inputs(self, inputs, base, normal):
+        # Use exactly the same reserved date batches for all three targets.
+        # The extra residual never enters the two probability corrections.
+        return (*inputs, normal[0] - base["gross"] if self.gross else Decimal(0))
+
+    def observe(self, rank, end, outcomes, interrupted):
+        results = super().observe(rank, end, outcomes, interrupted)
+        if self.gross:
+            self.gross.observe(rank, results)
 
     def funding(self, rank):
         item, models, _ = self._offers[rank]
-        return {"delayed": models["delayed"]["judgment"] if models else "abstained",
+        vote = {"delayed": models["delayed"]["judgment"] if models else "abstained",
                 "spaced": models["spaced"]["judgment"] if models else "abstained",
                 "spacing_active": item["status"] == "adjusted", "refit_active": item["refit_status"] == "adjusted",
                 "spacing_models": models}
+        if self.gross:
+            vote.update(gross_fit=vote["spaced"], gross_estimate=self.gross.estimate(rank))
+        return vote
 
     def report(self):
         base = super().report()

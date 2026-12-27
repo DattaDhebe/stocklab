@@ -12,6 +12,7 @@ from .evidence import _require
 from .horizon_account_metrics import concentration, sales_summary
 from .horizon_allocation import allocate
 from .horizon_position import HorizonPosition
+from .order_review import OrderReview
 from .quantity_metrics import reprice
 from .sale_integrity import verify_funded
 from .snapshot import _encode
@@ -58,12 +59,16 @@ class Account:
     """Simultaneous reservations use only the cash available at the signal close."""
 
     def __init__(self, initial, terms, allocation, adverse, notices, method, detail, *, track=False,
-                 quantity_audit=None, openings=None):
+                 quantity_audit=None, openings=None, order_review=False):
+        _require(type(order_review) is bool, "Invalid order review flag")
+        self._orders = OrderReview(detail) if order_review else None
+        self._gross_fit = method == "gross_fit"
+        self.price_returns = []
         self.initial = self.cash = self.equity = self.peak = initial
         self.terms, self.allocation = terms, allocation
         self.adverse, self.notices = adverse, notices
         self.confirmation = {"confirmed": "score", "refit": "refit", "rsi": "rsi", "feedback": "feedback",
-                             "delayed": "delayed", "spaced": "spaced",
+                             "delayed": "delayed", "spaced": "spaced", "gross_fit": "spaced",
                              "deviation": "deviation", "quantity": "refit", "capped": "refit"}.get(method)
         self.openings = openings
         self.capped = method == "capped"
@@ -131,6 +136,8 @@ class Account:
                 position = lot.position
                 if self.openings is not None and not lot.entered:
                     self.openings.observe(view, lot, result)
+                if self._orders is not None and not lot.entered:
+                    self._orders.opened(day, lot, result)
                 if status == "unfilled":
                     _require(not lot.entered, "Cannot cancel an existing holding")
                     self.unfilled += 1
@@ -149,6 +156,7 @@ class Account:
                     if (self.quantity_audit is not None or self.openings is not None) and self.terms.multiple == 1:
                         sale["repriced"] = reprice(position, result, self.terms)
                     self.sales.append(sale)
+                    self.price_returns.append(Decimal(str(result["gross_return"])))
                     self.cash += position.proceeds
                     self.turnover += position.sale_gross
                     self._event(day, lot.row, reason, status=status, signal_date=lot.signal.isoformat(),
@@ -179,6 +187,12 @@ class Account:
             return
         day = view.as_of
         passed = []
+        records = {}
+        if self._orders is not None or self._gross_fit:
+            offers = tuple(offers)
+        if self._gross_fit:
+            _require(all(isinstance(row.get("spaced"), str) and row["spaced"] == row.get("gross_fit")
+                         for row in offers), "Gross fit changed a selection vote")
         for row in offers:
             self.considered += 1
             if self._flag(row, day):
@@ -195,19 +209,27 @@ class Account:
                 passed.append(row)
                 continue
             self.reasons[reason] += 1
+            if self._orders is not None:
+                records[row["rank"]] = {"reason": reason}
             self._event(day, row, reason, status="skipped")
         check = self.quantity_audit.begin(day, passed) if self.quantity_audit is not None else None
         if not passed:
+            if self._orders is not None:
+                for row in offers:
+                    self._orders.record(day, row, records[row["rank"]])
             return
 
         held = [lot.exposure() for lot in self.lots]
         plans = allocate(view, passed, held, self.terms, self.cash, self.equity, self.peak, self.initial,
-                         allocation=self.allocation, returns_cache=returns_cache, quantity_check=check)
+                         allocation=self.allocation, returns_cache=returns_cache, quantity_check=check,
+                         order_review=self._orders is not None, gross_fit=self._gross_fit)
         commitment = Fraction(0)
         for row, plan in zip(passed, plans, strict=True):
             _require(row["ticker"] == plan["ticker"], "Reservation order changed")
             if self.quantity_audit is not None:
                 self.quantity_audit.register(row, plan)
+            if self._orders is not None:
+                records[row["rank"]] = plan
             if not plan["quantity"]:
                 self.reasons[plan["reason"]] += 1
                 self._event(day, row, plan["reason"], status="skipped")
@@ -220,8 +242,16 @@ class Account:
                 self.openings.reserve(day, row, plan)
             self.lots.append(_Lot(row, plan, day, position))
             self.reserved += 1
+            move = row["expected_gross"]
             self._event(day, row, "reservation", quantity=plan["quantity"], reserved=float(plan["reserved"]),
-                        expected_gross=row["expected_gross"], allocation_rank=plan.get("allocation_rank"))
+                        expected_gross=str(move) if isinstance(move, Decimal) else move,
+                        allocation_rank=plan.get("allocation_rank"))
+        if self._orders is not None:
+            for row in offers:
+                self._orders.record(day, row, records[row["rank"]])
+
+    def order_report(self):
+        return self._orders.report(self) if self._orders is not None else None
 
     def report(self, due, benchmark_pct):
         complete = due is not None and self.halt is None and self.last == due and not self.lots

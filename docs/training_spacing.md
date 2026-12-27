@@ -100,6 +100,10 @@ the refit's gross estimate. The shared accounts keep original sizing
 inputs. Compare `training.first_refit` and `training.first_spaced` to
 see when each correction first applied.
 
+The [gross return comparison](order_review.md#test-a-change-to-the-return-estimate)
+adds a separate account. It keeps the spaced probability votes and changes
+the estimated price return used by the allocation and cost checks.
+
 Read `comparison` for the full sample, the two years after warmup and
 the next follow-up year. Compare all offers and the original positives
 separately. Check completed counts, abstentions, unresolved outcomes,

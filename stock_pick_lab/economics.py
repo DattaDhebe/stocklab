@@ -9,16 +9,19 @@ from datetime import date, datetime
 from decimal import Decimal, localcontext
 from hashlib import sha256
 from itertools import pairwise
-from statistics import StatisticsError, correlation, fmean
+from math import inf, isfinite
+from statistics import correlation, fmean
 from typing import NamedTuple
 
 from .arithmetic import research_arithmetic
 from .charges import ChargeBill, ChargeSchedule
 from .coverage import decision_coverage, decision_gap
+from .evidence import EvidenceMarket
 from .provenance import implementation_pin, require_implementation
 from .replay import _matched, _path, _pct, _wilson
 from .research import LOOKBACK, Market
 from .sale_labels import sale_labels
+from .sectors import visible_reviews
 from .validation import paired_uncertainty
 
 POLICY = "open-stop-five-v1"
@@ -1010,10 +1013,45 @@ class _Stats:
         }
 
 
-def _prior_returns(series, days, ticker):
-    if len(days) < 61 or any(_bar_at(series, ticker, d) is None for d in days):
+def _sector_snapshot(evidence, day):
+    """Resolve identity and classification on the signal clock, never the exit clock."""
+    source = evidence._source
+    decision = source.calendar[day].decision
+    assignments = {}
+    for ticker, issuer, known, start, end, eligible, _, sector, _ in source.listings:
+        if known <= decision and start <= day:
+            if ticker in assignments or not eligible or end < day:
+                assignments[ticker] = None
+            else:
+                assignments[ticker] = (issuer, sector, None)
+    issuers = {key: terms[0] for key, terms in assignments.items() if terms is not None}
+    states, claims = visible_reviews(source.sector_reviews, decision, issuers)
+    for ticker, (status, sector, _) in states.items():
+        assignments[ticker] = (issuers[ticker], sector, status)
+    return decision, assignments, claims
+
+
+def _prior_prices(series, days, ticker):
+    if len(days) < 61:
         return None
-    return [series[b].close / series[a].close - 1 for a, b in pairwise(days)]
+    prices = tuple(getattr(_bar_at(series, ticker, d), "close", None) for d in days)
+    if any(type(p) not in (int, float) or not 0 < p < inf for p in prices):
+        return None
+    return prices
+
+
+def _moves(prices):
+    if prices is None:
+        return None
+    try:
+        moves = tuple(b / a - 1 for a, b in pairwise(prices))
+    except OverflowError:
+        return None
+    return moves if all(map(isfinite, moves)) else None
+
+
+def _prior_returns(series, days, ticker):
+    return _moves(_prior_prices(series, days, ticker))
 
 
 def _correlation_gate(returns, held):
@@ -1021,11 +1059,62 @@ def _correlation_gate(returns, held):
         if prior is None or returns is None:
             return "correlation_unknown"
         try:
-            if correlation(returns, prior) > .8:
+            value = correlation(returns, prior)
+            if not isfinite(value):
+                return "correlation_unknown"
+            if value > .8:
                 return "correlation_limit"
-        except StatisticsError:
+        except (ValueError, ArithmeticError):
             return "correlation_unknown"
     return None
+
+
+class _ScreenLimits:
+    """Freeze aligned returns and sector terms across the cost cases for one decision."""
+
+    def __init__(self, market, index, rows, signals):
+        self.signals = signals
+        self._source_terms = self._sectors = None
+        self.original = self._inputs(market, index, rows)
+        _, sectors, inputs = self.original
+        offers = []
+        for ticker, issuer, sector, reviewed, status, prices in inputs:
+            unavailable = reviewed and (status != "current" or not sector)
+            if sectors is not None:
+                assignment = sectors[1].get(ticker)
+                if assignment is None or assignment[0] != issuer:
+                    raise ValueError("Changed original listing identity for shared funding")
+                _, expected_sector, review = assignment
+                if ((review is not None and status != review)
+                        or (expected_sector is not None and sector != expected_sector)):
+                    unavailable = True
+            offers.append((ticker, issuer, sector, unavailable, _moves(prices)))
+        self.offers = tuple(offers)
+
+    def _inputs(self, market, index, rows):
+        days = market.sessions[max(0, index - 126):index + 1]
+        evidence = getattr(market, "evidence", None)
+        sectors = None
+        if evidence is not None:
+            source = evidence._source
+            # Reuse only immutable listing and review terms. If new claims
+            # arrive, project again so a future receipt has no effect today.
+            terms = (source.calendar[days[-1]].decision, tuple(source.listings), tuple(source.sector_reviews))
+            if terms != self._source_terms:
+                self._source_terms = terms
+                self._sectors = _sector_snapshot(evidence, days[-1])
+            sectors = self._sectors
+        inputs = []
+        for row in rows:
+            ticker = row["ticker"]
+            prices = _prior_prices(self.signals.get(ticker, {}), days, ticker)
+            inputs.append((ticker, row.get("issuer") or ticker, row.get("sector"),
+                           "sector_review" in row, row.get("sector_review"), prices))
+        return days, sectors, inputs
+
+    def check(self, market, index, rows):
+        if self.original != self._inputs(market, index, rows):
+            raise ValueError("Shared funding inputs changed during the screen")
 
 
 @dataclass(frozen=True, slots=True)
@@ -1077,7 +1166,7 @@ class _Portfolio:
         if evidence is not None and (getattr(vintage, "_source", None) is not evidence._source
                                      or vintage.as_of != period[-1] or vintage.cutoff < vintage.standard_decision):
             raise ValueError("Use the original market evidence through the fifth decision")
-        days = market.sessions[max(0, index - 126):index + 1]
+        limits = signals if isinstance(signals, _ScreenLimits) else _ScreenLimits(market, index, rows, signals)
         base = min(self.cash, self.initial)
         gross = base / 5
         # Simultaneous reservations share the remaining room above the
@@ -1085,16 +1174,13 @@ class _Portfolio:
         risk = min(base / 100, self.cash - self.peak * Decimal("0.9"))
         sectors = Counter()
         issuers, held, plans, offers = set(), [], [], []
-        for rank, row in enumerate(rows):
-            ticker = row["ticker"]
-            issuer = row.get("issuer") or ticker
-            sector = row.get("sector")
-            returns = _prior_returns(signals.get(ticker, {}), days, ticker)
+        for rank, (row, inputs) in enumerate(zip(rows, limits.offers, strict=True)):
+            ticker, issuer, sector, unavailable, returns = inputs
             reason = self.block
             if not reason:
                 # Use only the original decision's classification. Later reviews
                 # cannot undo reservations or affect the settlement of a sale.
-                if "sector_review" in row and (row["sector_review"] != "current" or not sector):
+                if unavailable:
                     reason = "sector_unavailable"
                 elif issuer in issuers:
                     reason = "duplicate_issuer"
@@ -1149,6 +1235,9 @@ class _Portfolio:
                     raise ValueError("Completed sale contradicts reservation or notice schedule")
             offers[rank] = fill
             fills.append(fill)
+        # A bad pair or unavailable review affects a single offer. A change
+        # to the shared inputs invalidates even earlier provisional decisions.
+        limits.check(market, index, rows)
         self.stats.add(fills, 1, cash=self.cash)
         if self.block == "unknown_exposure" or self.stats.windows[-1] is None:
             if self.first_halt is None:
@@ -1334,6 +1423,11 @@ def compare_strategies(market: Market, cost_bps: float | None = None,
     if type(include_series) is not bool:
         raise ValueError("include_series must be a boolean")
     terms = _terms(market, cost_bps, capital)
+    if isinstance(market, EvidenceMarket):
+        # Reconstruct once for both cost cases. The caller may have edited
+        # a cached historical projection since the last screen.
+        market = market.reproject()
+        terms.check(market, cost_bps, capital)
     normal, doubled = _Scenario(terms, capital), _Scenario(replace(terms, multiple=2), capital)
     lookback = getattr(market, "lookback", LOOKBACK)
     days = _mature_sessions(market)
@@ -1352,9 +1446,11 @@ def compare_strategies(market: Market, cost_bps: float | None = None,
         selections = _control_sets(watch, days[i])
         period = days[i + 1:i + HORIZON + 1]
         history = market.signal_series(i) if hasattr(market, "signal_series") else market.series
+        limits = _ScreenLimits(market, i, selections["top_3"], history)
         vintage = market.at(i + HORIZON) if hasattr(market, "at") else None
         for scenario in (normal, doubled):
-            scenario.step(market, i, period, selections, history, vintage)
+            scenario.step(market, i, period, selections, limits, vintage)
+        limits.check(market, i, selections["top_3"])
     warnings = [
         "Equal-slot comparisons measure independent hypothetical fills. Only shared_cash tracks funding.",
         "Exposure and drawdown use entry and window-end observations. Larger losses can occur in between.",

@@ -48,6 +48,7 @@ Try asking the agent to look for **contradictory signals** before summarizing a 
 | Will a forecast study fit? | [Budget for records and later prices](docs/forecast_capacity.md). [Compress the full history](docs/forecasts.md#store-complete-forecasts-in-less-space) and measure actual disk savings. |
 | Did a move happen before the news reached us? | [Review filings and headlines](docs/reactions.md) by publication and availability. Check for [later news inside the same window](docs/reactions.md#look-for-another-report-before-the-last-close) and see how much one issuer influenced the result. |
 | Did the model learn from the same price move twice? | [Space the training observations](docs/training_spacing.md) while scoring every original pick. Compare forecast errors, delayed learning and after-cost results. |
+| Why did the account stay in cash? | [Open the order dashboard](docs/order_review.md). Follow signals through sizing, fees and fills. Compare original returns with a correction learned from earlier sales. |
 | Did a higher sale price cover costs? | [Review simulated sales](docs/sales.md) after fees. Compare the result with settled income and reconcile previous receipts. |
 | Can I trust a reported sale? | [Match positions, executions and signed returns](docs/sale_chain.md). Keep disputed and missing receipts visible. |
 | Did earlier positive calls help? | [Compare the next forecast with and without feedback](docs/feedback_review.md). Trace the same purchases through [shared accounts](docs/funded_matches.md) and stress the costs. |

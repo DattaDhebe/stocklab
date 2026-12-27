@@ -86,7 +86,8 @@ class _Vintage:
 
 class _Period:
     def __init__(self, length, detail_limit, peer_momentum=False, recover_sales=False, rsi_momentum=False,
-                 retry_after_receipt=False, feedback_year=None, deviation_year=None, spacing_year=None):
+                 retry_after_receipt=False, feedback_year=None, deviation_year=None, spacing_year=None,
+                 gross_correction=False):
         self.length = length
         self.retry_after_receipt = retry_after_receipt
         self.retry_timing = {}
@@ -103,7 +104,7 @@ class _Period:
         self.walk = WalkForward()
         self.recovery = (Recovery(detail_limit, rsi_momentum=rsi_momentum, positive_feedback=feedback_year is not None,
                                   first_signal_year=feedback_year or deviation_year or spacing_year,
-                                  training_spacing=spacing_year is not None,
+                                  training_spacing=spacing_year is not None, gross_correction=gross_correction,
                                   forecast_deviation=deviation_year is not None) if recover_sales else None)
         self.preview = []
         self.peer_walk = PeerWalk() if peer_momentum else None
@@ -169,6 +170,8 @@ class _Period:
                 result["forecast_deviation"] = self.recovery.deviation.report()
             if self.recovery.spacing:
                 result["training_spacing"] = self.recovery.spacing.report()
+                if self.recovery.spacing.gross:
+                    result["gross_correction"] = self.recovery.spacing.gross.report()
         if self.peer_walk:
             result["peer_momentum"] = {
                 **self.peer_walk.report(), "comparison": self.peer_comparison.report(),
@@ -293,8 +296,8 @@ def _observe(market, i, name, audit, ranked, terms, history, batches, context, i
                               for key in ("market", "peers")})
         if batches is not None:
             original = prediction.horizons[name]
-            # Save the original expected return. The second opinion may veto
-            # a reservation but must never improve its sizing or cost hurdle.
+            # Preserve the original return on every control. Only the explicit
+            # gross_fit account receives a replacement at the cost check.
             batches[i].append(dict(row, rank=rank, levels=levels, original=original["judgment"],
                                    expected_gross=original["expected_gross"],
                                    score=estimate.models["score"]["judgment"] if estimate.models else "abstained",
@@ -353,7 +356,8 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
                     peer_momentum: bool = False, recover_sales: bool = False, rsi_momentum: bool = False,
                     retry_after_receipt: bool = False, positive_feedback: bool = False, _feedback_index=None,
                     quantity_model: bool = False, _quantity_index=None, opening_cap: bool = False,
-                    forecast_deviation: bool = False, training_spacing: bool = False) -> dict:
+                    forecast_deviation: bool = False, training_spacing: bool = False,
+                    gross_correction: bool = False, order_review: bool = False) -> dict:
     """Check original ranked names on two historical evidence vintages. No change to forward grades."""
     _require(isinstance(market, EvidenceMarket) and isinstance(history, ForecastHistory)
              and history.horizon_models_id, "Supply a dated book with frozen horizon forecasts")
@@ -365,6 +369,10 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
     _require(type(positive_feedback) is bool, "Expected an explicit positive feedback flag")
     _require(type(forecast_deviation) is bool, "Expected an explicit forecast deviation flag")
     _require(type(training_spacing) is bool, "Expected an explicit training spacing flag")
+    _require(type(gross_correction) is bool, "Expected an explicit gross return correction flag")
+    _require(type(order_review) is bool and (not order_review or isinstance(funding, FundingOptions)),
+             "Order review requires funded accounts and an explicit boolean")
+    training_spacing = training_spacing or gross_correction
     _require(type(quantity_model) is bool and (quantity_model or _quantity_index is None),
              "Expected an explicit quantity model flag")
     _require(type(opening_cap) is bool and (not opening_cap or isinstance(funding, FundingOptions)),
@@ -394,7 +402,7 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
     deviation_year = plan[0].year if forecast_deviation else None
     spacing_year = plan[0].year if training_spacing else None
     periods = {name: _Period(length, detail_limit, peer_momentum, recover_sales, rsi_momentum, retry_after_receipt,
-                             feedback_year, deviation_year, spacing_year)
+                             feedback_year, deviation_year, spacing_year, gross_correction)
                for name, length in _PERIODS.items()}
     batches = {name: {} for name in periods} if funding is not None else {}
     gaps, missing, empty = [], [], []
@@ -460,6 +468,9 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
     if training_spacing:
         identifier = _digest([identifier, "training_spacing",
                               {name: r["training_spacing"]["projection_digest"] for name, r in reports.items()}])
+    if gross_correction:
+        identifier = _digest([identifier, "spaced-gross-return-v1",
+                              {name: r["gross_correction"]["projection_digest"] for name, r in reports.items()}])
     if orders is not None:
         pool_report = {**pools.report(), "projection_id": orders.digest(), "warmup_year": plan[0].year}
         overlap = orders.overlap(detail_limit)
@@ -517,7 +528,8 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
                                              recover_sales=recover_sales, rsi_momentum=rsi_momentum,
                                              positive_feedback=positive_feedback, quantity_pools=pools,
                                              opening_cap=opening_cap, forecast_deviation=forecast_deviation,
-                                             training_spacing=training_spacing)
+                                             training_spacing=training_spacing, gross_correction=gross_correction,
+                                             order_review=order_review)
     if opening_cap:
         from .opening_review import review_opening
 
@@ -540,6 +552,13 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
         report["limitations"].append(
             "Training spacing operates per issuer within this venue and horizon. Every original offer remains "
             "in the evaluation. Compare the delayed control to separate later activation from changed training.")
+    if gross_correction:
+        from .gross_metrics import gross_review
+        report["gross_review"] = gross_review(report, schedule=plan)
+        report["limitations"].append(
+            "The gross estimate uses the same delayed labels and votes as training spacing. "
+            "Isolated sale-price returns exclude cash distributions. Compare shared cash separately. "
+            "Lower forecast errors can coincide with worse results after costs.")
     if forecast_deviation:
         from .feedback_review import deviation_review
         report["deviation_review"] = deviation_review(report, schedule=plan)

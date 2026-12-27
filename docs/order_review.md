@@ -1,0 +1,141 @@
+# Why did the account stay in cash?
+
+A stock can pass a probability check and still be too expensive to
+buy and sell. Trace each offer from the signal close to the next
+opening and the eventual sale. Compare the results with the local
+benchmark and see whether a revised return estimate changed the outcome.
+
+## Open the order dashboard
+
+Use a checkout with the order review installed. Run
+`python -m pip install ".[mcp]"` from the checkout, then run this Python
+example in an empty directory.
+
+```python
+import json
+import subprocess
+
+def lab(*args):
+    return json.loads(subprocess.check_output(["stocklab", *args]))
+
+demo = lab("demo", "--market", "us", "--format", "horizon-replay",
+           "--compress", "--output", "order-demo")
+inputs = ["--evidence", demo["evidence"], "--as-of", demo["as_of"],
+          "--selector", "full", "--book", demo["book"],
+          "--study-id", demo["study_id"]]
+result = lab("replay-horizons", *inputs, "--funded-horizons",
+             "--gross-correction", "--order-dashboard", "orders.stocklab.html")
+for case in result["funded"]["scenarios"]:
+    print(case["horizon"], case["costs"])
+    for name in ("spaced", "gross_fit"):
+        audit = case["order_review"][name]
+        print(name, audit["considered"], audit["proposed"], audit["reserved"],
+              audit["completed"], audit["reasons"], audit["cost_causes"])
+print(result["gross_review"]["status"], result["gross_review"]["unknown"])
+```
+
+Open **orders.stocklab.html** locally. Choose **Swing** and **Original**,
+then switch costs and accounts. The fictional US example at normal costs
+has a useful surprise. The account loses money and still beats its index.
+
+| From signal to sale | Result in the example |
+| --- | --- |
+| Considered | 12 offers |
+| Stopped before sizing | 9 repeated tickers already held |
+| Proposed, reserved and filled | 3 orders at each stage |
+| Completed | 3 sales, including 1 win and 2 losses after costs |
+| Net result | −147.91 USD, about −0.15% of starting cash |
+| Benchmark | About −1.49% over the same account window |
+
+The return difference uses unrounded values. Three fictional sales
+cannot measure stock-picking accuracy. For the positional account,
+all 12 original forecasts were rejected. A complete cash account can
+have a zero return and an unavailable win rate.
+
+The dashboard contains aggregate scenario results. Keep reports made
+with private data local. Choose a fresh HTML filename for each export.
+For JSON alone, replace `--order-dashboard orders.stocklab.html` with
+`--order-review`. Neither option changes a simulated purchase.
+
+## Follow a refusal
+
+```mermaid
+flowchart LR
+    A[Original offer] --> B{Passed risk and forecast checks?}
+    B -->|No| C[No size calculated]
+    B -->|Yes| D{Whole lots fit?}
+    D -->|No| E[Zero shares]
+    D -->|Yes| F{Projected gain after costs?}
+    F -->|No| G[Inspect charges and slippage]
+    F -->|Yes| H[Apply any size veto and reserve cash]
+    H --> I[Check the next opening]
+    I --> J[Track position and settlement]
+```
+
+Read `order_review` on one funded scenario and one account. The dates,
+capital, sector, issuer and correlation limits apply at the original
+decision. A new dated sector assignment for a holding changes available
+room for future reservations. If that review is pending, expired or
+conflicting, `held_sector_unavailable` blocks new reservations while exits
+remain active.
+
+| Field | Meaning |
+| --- | --- |
+| `unsized` | No usable quantity. Check the signal, notice, portfolio or sizing reason. |
+| `zero_quantity` | No whole lot fit within the constraints. |
+| `proposed` | A positive size reached the cost test. |
+| `cost_causes` | Counts partition the proposals that failed the cost test. |
+| `reserved` | Orders that passed the cost test and any quantity veto. |
+| `opening` | Filled, refused, pending or unresolved orders. A split can change share counts. |
+| `completed` | Purchases with a settled sale. Open positions supply no realized result. |
+
+The last `details` include the proposed quantity, assumed raw opening,
+gross forecast, slippage, charges and net gain. The gain uses the low
+end of the entry band, 99.5% of the signal close. A gain of exactly
+zero fails. Doubling actual costs can change affordable size but the
+closing check uses ordinary rates for that size.
+
+If the projected gain after slippage is positive, check whether
+removing fixed charges alone would restore a strictly positive gain.
+That is `fixed_charges_decisive`. Mixed invoices can make this split
+unavailable. Read `break_even` as an exact fractional **return** when
+present. A rounded variable fee can change in steps, so the review
+withholds a single threshold. A projected return below −100% stays
+visible for error measurement and cannot fund a purchase.
+
+## Test a change to the return estimate
+
+`--gross-correction` includes [training spacing](training_spacing.md).
+It compares the annual gross price return with a corrected estimate
+on the same isolated sales. Only released, completed ordinary sales
+from the reserved issuer windows teach the correction. Each eligible
+signal date gets equal total weight. The regression uses the original
+score feature and penalties from the [horizon replay](horizons.md).
+Until a later year with 300 earlier sales across at least 120 dates,
+the estimates agree. The fictional example stays in this warmup.
+
+Inspect `gross_correction.comparison` for each horizon. The groups
+overlap. Annual positives passed the original vote, joint positives
+passed that and the spaced vote, and active projections had enough
+history to adjust. `mse` measures mean squared error, `mae` measures
+mean absolute error and `bias` averages forecast minus realized return.
+Returns are fractions. MSE uses squared fractions. Missing estimates,
+unfilled purchases and unresolved outcomes remain separate.
+
+The `spaced` and `gross_fit` accounts use the same votes. Only
+`gross_fit` uses the correction to test costs and compare projected
+gains in the optional allocation optimizer. Compare both forecasts on
+each account's own purchases in `gross_matches`. These price returns
+exclude distributions. Account cash includes paid distributions.
+Read `gross_fit_vs_spaced` for changes to completed accounts and
+`gross_fit_last_common_close` for partial paths.
+
+`gross_review` checks the original swing comparison over the two years
+after warmup and the following year. It requires lower overall MSE and
+no increase on annual positives in each period. The fixed funded checks
+use rank order, standard protection, first-close notices and a separate
+follow-up account. They require higher positive net profit, no increase
+in maximum drawdown, positive expectancy, profit factor above 1.5 and
+positive results under doubled costs and during follow-up. Check
+`blocked_by` before quoting any verdict. Unknown checks cannot pass.
+An in-sample result cannot authorize trading or verify future performance.

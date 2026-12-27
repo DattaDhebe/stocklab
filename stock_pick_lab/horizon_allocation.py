@@ -4,6 +4,7 @@ from collections import Counter
 from dataclasses import replace
 from decimal import Decimal
 from itertools import permutations
+from types import MappingProxyType
 
 from .economics import (
     _GAP,
@@ -12,10 +13,12 @@ from .economics import (
     _decimal,
     _prior_returns,
     _reservation_cost,
+    _sector_snapshot,
     _size,
     _Terms,
 )
 from .evidence import EvidenceMarket, _require
+from .order_review import proposal
 
 
 class _Returns:
@@ -23,16 +26,44 @@ class _Returns:
 
     def __init__(self, view):
         self.view = view
-        self.series = view.signal_series(len(view.sessions) - 1)
+        evidence = view.evidence
+        self._source = evidence._source
+        self._listings = list(self._source.listings)
+        self._reviews = self._source.sector_reviews
+        self._day = view.as_of
+        self._decision, self._assignments, self._claims = _sector_snapshot(evidence, self._day)
+        self._bars = list(evidence.bars)
+        series = view.signal_series(len(view.sessions) - 1)
+        self.series = MappingProxyType({key: MappingProxyType(dict(bars)) for key, bars in series.items()})
         self.days = view.sessions[-127:]
-        self.returns = {}
-        self.pairs = {}
+        self._returns = {}
+        self._pairs = {}
+
+    def check(self):
+        """A shared cache is valid only while its original signal inputs remain intact."""
+        evidence = self.view.evidence
+        source = evidence._source
+        _require(source is self._source and self._day == self.view.as_of == evidence.as_of
+                 and self._decision == source.calendar[self._day].decision == evidence.cutoff
+                 and self.days == self.view.sessions[-127:] == evidence.sessions[-127:]
+                 and self._bars == evidence.bars and self._claims == evidence._sector_claims,
+                 "Changed signal history or decision")
+        if self._listings != source.listings or self._reviews != source.sector_reviews:
+            _require(_sector_snapshot(evidence, self._day) == (self._decision, self._assignments, self._claims),
+                     "Changed signal sector or listing history")
+        _require(evidence.issuers.keys() == self._assignments.keys(), "Changed signal listing identities")
+        for key, assignment in self._assignments.items():
+            blocked = evidence.blocked.get(key, ())
+            current = (evidence.issuers.get(key), evidence.sectors.get(key), evidence.sector_reviews.get(key))
+            if "ambiguous_listing" in blocked or "listing_ineligible" in blocked:
+                current = None
+            _require(current == assignment, "Changed signal listing or sector")
 
     def _values(self, ticker):
-        if ticker not in self.returns:
+        if ticker not in self._returns:
             bars = self.series.get(ticker, {})
-            self.returns[ticker] = _prior_returns(bars, self.days, ticker) if len(self.days) == 127 else None
-        return self.returns[ticker]
+            self._returns[ticker] = _prior_returns(bars, self.days, ticker) if len(self.days) == 127 else None
+        return self._returns[ticker]
 
     def gate(self, ticker, slots):
         evidence = self.view.evidence
@@ -43,10 +74,10 @@ class _Returns:
                     or "ambiguous_listing" in evidence.blocked.get(other, ())):
                 return "correlation_unknown"
             pair = tuple(sorted((ticker, other)))
-            if pair not in self.pairs:
-                self.pairs[pair] = _correlation_gate(self._values(ticker), [self._values(other)])
-            if self.pairs[pair]:
-                return self.pairs[pair]
+            if pair not in self._pairs:
+                self._pairs[pair] = _correlation_gate(self._values(ticker), [self._values(other)])
+            if self._pairs[pair]:
+                return self._pairs[pair]
         return None
 
 
@@ -57,6 +88,8 @@ def _projected_gain(ordinary, row, quantity):
     legs and the more expensive of a fresh or shared session invoice. A stress
     run changes the affordable quantity, never the forecast or hurdle rates.
     """
+    if row["expected_gross"] < -1:
+        return None
     opening = _decimal(row["close"]) * (1 - _GAP)
     entry = opening * (1 + ordinary.slip)
     sale = opening * (1 + _decimal(row["expected_gross"]))
@@ -83,6 +116,8 @@ def _listing_gate(evidence, row):
         return "issuer_changed"
     if "sector_review" in row and (row["sector_review"] != "current" or not sector):
         return "sector_unavailable"
+    if evidence.sectors.get(ticker) is not None and sector != evidence.sectors[ticker]:
+        return "sector_unavailable"
     if ticker in evidence.sector_reviews and (
             evidence.sector_reviews[ticker] != "current" or row.get("sector_review") != "current"
             or sector != evidence.sectors[ticker]):
@@ -96,8 +131,16 @@ def _attempt(view, order, held, terms, ordinary, limits, returns, retain, quanti
     slots = [(item["ticker"], item["issuer"]) for item in held]
     tickers = {ticker for ticker, _ in slots}
     issuers = {issuer for _, issuer in slots}
+    sector_gap = False
     for item in held:
-        sectors[item.get("sector")] += item["exposure"]
+        # Retain the original attribution in the ledger. A newer dated
+        # classification changes only the room for additional exposure.
+        ticker, sector = item["ticker"], item.get("sector")
+        if ticker in view.evidence.sector_reviews and view.evidence.issuers.get(ticker) == item["issuer"]:
+            sector = view.evidence.sectors.get(ticker)
+            if view.evidence.sector_reviews[ticker] != "current" or not sector:
+                sector_gap = True
+        sectors[sector] += item["exposure"]
     plans, gain = {}, Decimal(0)
     for rank, row in enumerate(order, 1):
         ticker, issuer, sector = row["ticker"], row["issuer"], row.get("sector")
@@ -107,6 +150,8 @@ def _attempt(view, order, held, terms, ordinary, limits, returns, retain, quanti
             reason = "duplicate_issuer"
         elif gross <= 0 or risk <= 0:
             reason = "budget_limit"
+        elif sector_gap:
+            reason = "held_sector_unavailable"
         elif sector and sectors[sector] >= base / 10:
             reason = "sector_limit"
         else:
@@ -124,8 +169,10 @@ def _attempt(view, order, held, terms, ordinary, limits, returns, retain, quanti
             else:
                 _verify(plan, row, terms, budget, allowance)
                 projected = _projected_gain(ordinary, row, plan["quantity"])
-                if projected <= 0:
-                    reason = "cost_hurdle"
+                if projected is None or projected <= 0:
+                    plans[row["rank"]] = {"ticker": ticker, "quantity": 0, "reason": "cost_hurdle",
+                                          "proposed_quantity": plan["quantity"], "allocation_rank": rank}
+                    continue
                 else:
                     if quantity_check is not None:
                         approved = quantity_check(view.as_of, ticker, plan["quantity"], row["close"])
@@ -148,13 +195,36 @@ def _attempt(view, order, held, terms, ordinary, limits, returns, retain, quanti
     return gain, plans
 
 
+def _review(row, plan, ordinary):
+    qty = plan.get("proposed_quantity", plan["quantity"] or None)
+    reason = plan["reason"]
+    if plan["quantity"]:
+        stage = "reserved"
+    elif reason == "cost_hurdle":
+        stage = "cost_hurdle"
+    elif reason == "quantity_veto":
+        stage = "quantity"
+    elif reason in ("size_below_lot", "invalid_stop", "costs_unknown"):
+        stage = "sizing"
+        if reason == "size_below_lot":
+            qty = 0
+    else:
+        stage = "portfolio"
+    detail = proposal(row, stage, qty, ordinary)
+    if qty:
+        _require((detail["gain"] is None or Decimal(detail["gain"]) <= 0) == (stage == "cost_hurdle"),
+                 "Inconsistent proposal and cost hurdle")
+    return detail
+
+
 def _amount(value):
     return type(value) is Decimal and value.is_finite() and value >= 0
 
 
 @_cash_arithmetic()
 def allocate(view: EvidenceMarket, offers, held, terms, cash, equity, peak, initial, *,
-             allocation="rank", returns_cache=None, quantity_check=None) -> list[dict]:
+             allocation="rank", returns_cache=None, quantity_check=None, order_review=False,
+             gross_fit=False) -> list[dict]:
     """Return one plan per original offer. The caller supplies dated holdings.
 
     Pass the same initially empty returns_cache only within a single signal
@@ -174,13 +244,15 @@ def allocate(view: EvidenceMarket, offers, held, terms, cash, equity, peak, init
                  and item.get("ticker") and item.get("issuer") for item in held), "Invalid standing position")
     _require(allocation in ("rank", "skip", "optimize"), "Unknown allocation policy")
     _require(quantity_check is None or callable(quantity_check), "Invalid quantity check")
+    _require(type(order_review) is bool and type(gross_fit) is bool, "Invalid order review or gross fit")
     previous = 0
     for row in offers:
         rank, move = row.get("rank"), row.get("expected_gross")
         _require(type(rank) is int and previous < rank <= 3 and row.get("status") == "WATCH"
                  and row.get("ticker") and row.get("issuer") and type(row.get("volume")) is int
                  and row["volume"] > 0 and type(move) in (int, float, Decimal)
-                 and _decimal(move).is_finite() and move >= -1, "Expected original ordered WATCH forecasts")
+                 and _decimal(move).is_finite() and (gross_fit or move >= -1),
+                 "Expected original ordered WATCH forecasts")
         previous = rank
     if not offers:
         return []
@@ -189,6 +261,7 @@ def allocate(view: EvidenceMarket, offers, held, terms, cash, equity, peak, init
         cache["returns"] = _Returns(view)
     returns = cache.get("returns")
     _require(isinstance(returns, _Returns) and returns.view is view, "Returns cache belongs to another signal")
+    returns.check()
     # Carry all ledger digits through the last proposed lot. Rounding the
     # remaining loss allowance upward can admit one extra share.
     base = min(initial, equity)
@@ -201,4 +274,11 @@ def allocate(view: EvidenceMarket, offers, held, terms, cash, equity, peak, init
     results = (_attempt(view, order, held, terms, ordinary, (base, gross, risk), returns,
                         allocation == "rank", quantity_check) for order in orders)
     _, best = max(results, key=lambda result: result[0])
+    returns.check()
+    for row in offers:
+        plan = best[row["rank"]]
+        if order_review:
+            plan["order_review"] = _review(row, plan, ordinary)
+        if plan["reason"] == "cost_hurdle":
+            del plan["proposed_quantity"]
     return [best[row["rank"]] for row in offers]

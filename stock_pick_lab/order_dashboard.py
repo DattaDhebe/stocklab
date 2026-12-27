@@ -1,0 +1,291 @@
+"""Standalone aggregate view of a completed or in-progress historical order review."""
+
+from base64 import b64encode
+from hashlib import sha256
+from html import escape
+from math import isfinite
+from pathlib import Path
+
+_CAUSES = {
+    "negative_price": "Negative projected sale price",
+    "nonpositive_before_charges": "No gain before charges",
+    "fixed_charges_decisive": "Fixed charges decisive",
+    "other_charges": "Other charges",
+    "inseparable": "Charges inseparable",
+}
+_LABELS = {
+    "swing": "Swing · 15 sessions", "positional": "Positional · 90 sessions",
+    "all": "All dates", "none": "No notices", "normal": "Normal costs", "doubled": "Doubled costs",
+    "rank": "Rank order", "rsi": "RSI", "gross_fit": "Gross correction", "cost_hurdle": "Cost test",
+    "standard": "Standard stop", "adverse": "Adverse stop",
+    "quantity_veto": "Quantity veto", "size_below_lot": "Size below lot",
+}
+
+# Only numeric indexes select pre-rendered panels. No report content enters this script.
+_SCRIPT = """
+const scenario = document.querySelector('#scenario');
+const account = document.querySelector('#account');
+const panels = document.querySelectorAll('article');
+function showAccount() {
+  const target = scenario.selectedIndex * account.length + account.selectedIndex;
+  panels.forEach((panel, index) => panel.hidden = index !== target);
+  document.querySelector('#selected').textContent = panels[target].querySelector('h2').textContent;
+}
+scenario.addEventListener('change', showAccount);
+account.addEventListener('change', showAccount);
+showAccount();
+"""
+
+_STYLE = """
+*{box-sizing:border-box}
+body{margin:0;background:#f4f7fc;color:#14253e;font:16px/1.45 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1168px;padding:28px 30px 42px;margin:auto;overflow-wrap:anywhere}
+header,.line{display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+h1,h2,h3,p,dl,dd{margin:0}
+h1,h2,h3{line-height:1.22;letter-spacing:-.025em}
+h1{font-size:clamp(24px,4vw,34px)}
+h2{font-size:22px}
+h3{font-size:19px}
+p,footer{color:#465b75;font-size:14px}
+.brand,small,label{font-weight:700;font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:#455e82}
+.brand{display:flex;gap:9px;align-items:center;color:#2652cc;margin-bottom:5px}
+.brand:before{content:"";height:21px;width:26px;background:linear-gradient(#375ee6,#375ee6) 0 100%/6px 46%,
+linear-gradient(#375ee6,#375ee6) 50% 100%/6px 74%,linear-gradient(#007c70,#007c70) 100% 100%/6px 100%;
+background-repeat:no-repeat;border-bottom:2px solid #14253e}
+.pill{display:inline-block;background:#fff1d6;color:#7b4409;padding:5px 11px;border-radius:20px;
+font-size:13px;font-weight:650}
+.good{color:#006257;background:#daf5eb}
+nav,.grid,.cards{display:grid;gap:16px;margin:16px 0}
+nav{grid-template-columns:minmax(0,3fr) minmax(180px,1fr)}
+nav>div,section,select{min-width:0}
+label{display:block;margin-bottom:5px}
+select{width:100%;max-width:100%;font:inherit;border-radius:11px;background:white;color:#14253e;
+padding:10px;border:1px solid #bacce0;text-overflow:ellipsis}
+select:focus-visible{outline:3px solid #375ee6;outline-offset:2px}
+.grid{grid-template-columns:minmax(0,1.4fr) minmax(0,1fr)}
+.cards{grid-template-columns:repeat(3,minmax(0,1fr))}
+section{padding:21px 22px;background:white;border:1px solid #d8e2ee;border-radius:18px}
+section p,.line+p,header+p{margin-top:8px}
+.flow{background:#10243d;border:0;color:white}
+.flow p,.flow small,.flow dt{color:#c3d4eb}
+.steps{display:grid;gap:13px;margin:20px 0}
+.step{display:grid;grid-template-columns:100px minmax(0,1fr) minmax(36px,auto) 58px;gap:12px;
+align-items:center;text-align:right}
+.step span:first-child{text-align:left;font-size:15px}
+.step span:last-child{color:#c4d6ee;font-size:14px}
+.track{height:13px;background:#28415f;border-radius:5px;overflow:hidden}
+.track i{display:block;height:100%;background:#91adff;border-radius:5px}
+.step:last-child i{background:#50dfc1}
+.shares{display:flex;gap:12px;flex-wrap:wrap;justify-content:space-between;border-top:1px solid #39516d;
+padding-top:12px;font-size:13px}
+.shares dd{font-size:19px}
+dd{font-weight:650}
+.metric{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap;margin:8px 0}
+.metric b{font-size:clamp(25px,3vw,36px);letter-spacing:-.025em}
+.metric strong{color:#264bb6;font-size:16px}
+.facts{margin-top:10px}
+.facts div{display:flex;gap:14px;justify-content:space-between;padding:6px 0;border-bottom:1px solid #e5ebf3;
+font-size:14px}
+.facts div:last-child{border:0}
+.facts dt{color:#354c69}
+.facts dd{text-align:right}
+.warning{background:#fff2dc;color:#704106;padding:10px 14px;border-radius:11px;margin-top:10px}
+.hint{margin-top:12px;font-size:13px}
+.sr{position:absolute;width:1px;height:1px;clip-path:inset(50%);overflow:hidden}
+footer{padding:5px 2px;max-width:90ch}
+@media(max-width:900px){main{padding:20px 15px}.grid,.cards{grid-template-columns:repeat(2,minmax(0,1fr))}
+.flow,.cards section:last-child{grid-column:1/-1}.grid section:nth-child(2){grid-column:1/-1}}
+@media(max-width:620px){main{padding:17px 12px}section{padding:17px 15px}nav,.grid,.cards{grid-template-columns:minmax(0,1fr);
+gap:11px;margin:12px 0}.step{grid-template-columns:84px minmax(0,1fr) auto 48px;gap:7px}
+.step span:first-child,.step span:last-child{font-size:13px}.shares{gap:7px}.shares dt{font-size:12px}}
+@media print{body{background:white}main{padding:0}nav{display:none}section{break-inside:avoid}
+.flow{print-color-adjust:exact;-webkit-print-color-adjust:exact}}
+"""
+
+
+def _name(key):
+    return _LABELS.get(key, key.replace("_", " ").capitalize())
+
+
+def _number(value, *, suffix="", signed=False):
+    if value is None:
+        return "Unavailable"
+    if type(value) not in (int, float) or not isfinite(value):
+        raise ValueError("Invalid dashboard amount")
+    if 0 < abs(value) < .005:
+        return (f"{value:+.2g}" if signed else f"{value:.2g}") + suffix
+    return (f"{value:+,.2f}" if signed and value else f"{value:,.2f}") + suffix
+
+
+def _facts(rows):
+    return '<dl class="facts">' + "".join(
+        f"<div><dt>{escape(label)}</dt><dd>{escape(str(value))}</dd></div>" for label, value in rows
+    ) + "</dl>"
+
+
+def _reasons(title, counts):
+    if not counts:
+        return ""
+    rows = [(_name(k), n) for k, n in sorted(counts.items(), key=lambda pair: (-pair[1], pair[0]))]
+    return f'<p class="hint"><b>{title}</b></p>' + _facts(rows)
+
+
+def _flow(order):
+    opening = order["opening"]
+    counts = (("Considered", order["considered"]), ("Proposed", order["proposed"]),
+              ("Reserved", order["reserved"]), ("Filled", opening["filled"]), ("Completed", order["completed"]))
+    total = order["considered"]
+    steps = []
+    for label, count in counts:
+        if type(count) is not int or not 0 <= count <= total:
+            raise ValueError("Invalid order review count")
+        share = 100 * count / total if total else 0
+        rate = f"{share:.1f}%" if total else "—"
+        steps.append(f'<div class="step"><span>{label}</span><div aria-hidden="true" class="track">'
+                     f'<i style="width:{share:.5f}%"></i></div><b>{count:,}</b><span>{rate}</span></div>')
+    lots = (("Proposed", order["proposed_shares"]), ("Reserved", order["reserved_shares"]),
+            ("Filled", opening["filled_shares"]))
+    shares = "".join(f"<div><dt>{label} shares</dt><dd>{value:,}</dd></div>" for label, value in lots)
+    return f"""<section class="flow"><h3>From signal to sale</h3>
+<p>Orders at each stage · share of all offers considered</p>
+<div class="steps">{''.join(steps)}</div><dl class="shares">{shares}</dl></section>"""
+
+
+def _performance(case, book, benchmark):
+    complete = book["complete"]
+    result = _number(book["return_pct"] if complete else None, suffix="%", signed=True)
+    comparison = case["benchmark_return_pct"]
+    difference = book["excess_vs_benchmark_pp"] if complete and comparison is not None else None
+    spread = _number(difference, signed=True, suffix=" pp")
+    summary = _facts([
+        (f"Benchmark · {benchmark}", _number(comparison, suffix="%", signed=True)),
+        ("Maximum drawdown", _number(book["max_drawdown_pct"] if complete else None, suffix="%")),
+        ("Ending cash", _number(book["ending_cash"] if complete else None)),
+        ("Last valued", book["last_valued"] or "Unavailable"),
+    ])
+    return f"""<section><h3>Account return after costs</h3>
+<div class="metric"><b>{result}</b><strong>{spread} vs benchmark</strong></div>
+{summary}<p class="hint">The benchmark holds through the full window. The difference is in percentage points.</p>
+</section>"""
+
+
+def _orders(order, book):
+    opening = order["opening"]
+    breakdown = _facts([
+        ("Not sized", order["unsized"]), ("Zero quantity", order["zero_quantity"]),
+        ("Opening refused", opening["unfilled"]), ("Opening pending", opening["pending"]),
+        ("Unresolved openings", opening["unresolved"]), ("Open positions", book["open_positions"]),
+        ("Unresolved positions", book["unresolved"] - opening["unresolved"]),
+    ])
+    return (f"<section><h3>Order status</h3>{breakdown}"
+            '<p class="hint">Not sized means no quantity was calculated. Zero means sizing found no whole lot.</p>'
+            + _reasons("Before reservation", order["reasons"]) + _reasons("At the open", opening["reasons"])
+            + "</section>")
+
+
+def _costs(order):
+    causes = order["cost_causes"]
+    summary = _facts([(label, causes[k]) for k, label in _CAUSES.items()])
+    return f"""<section><h3>Cost test</h3>
+<p>{order['cost_hurdle']:,} of {order['proposed']:,} positive sizes failed the projected gain test.</p>
+{summary}<p class="hint">The test uses ordinary rates even under doubled costs. Fixed charges are decisive
+when removing them alone restores a gain. Mixed charges may resist separation.</p></section>"""
+
+
+def _sales(sales, currency):
+    n = sales["completed"]
+    summary = _facts([
+        ("Wins", sales["wins"]), ("Losses", sales["losses"]), ("Break-even", sales["breakeven"]),
+        ("Net win rate", _number(sales["net_win_rate_pct"] if n else None, suffix="%")),
+        ("Gross profit or loss", _number(sales["gross_pnl"] if n else None, signed=True)),
+        ("Charges", _number(sales["charges"] if n else None)),
+        ("Net profit or loss", _number(sales["net_pnl"] if n else None, signed=True)),
+    ])
+    note = f"Settled results in {currency}" if n else "No completed sales"
+    return (f"<section><h3>Completed sales</h3><p>{escape(note)}</p>{summary}"
+            '<p class="hint">Gross includes slippage and paid income. Charges are deducted once. '
+            'Open positions have no sale result.</p></section>')
+
+
+def _scenario(case):
+    return " · ".join(_name(case[k]) for k in ("horizon", "costs", "cohort", "allocation", "stop", "review"))
+
+
+def _panel(case, name, currency, benchmark, first):
+    order, book = case["order_review"][name], case[name]
+    if (order["reconciled"] is not True or order["completed"] != book["sales"]["completed"]
+            or order["considered"] != book["considered"] or order["reserved"] != book["reserved"]
+            or sum(order["cost_causes"].values()) != order["cost_hurdle"]):
+        raise ValueError("Expected reconciled order counts")
+    badge = '<span class="pill good">Complete</span>'
+    warning = ""
+    if not book["complete"]:
+        halt = book["halt"]
+        badge = '<span class="pill">Halted</span>' if halt else '<span class="pill">Pending</span>'
+        reason = (f"Stopped on {halt['date']} · {_name(halt['reason'])}." if halt
+                  else "The full account window has not settled.")
+        warning = f'<p class="warning">{escape(reason)} Only completed sales contribute to the amounts below.</p>'
+    heading = escape(_name(name) + " · " + _scenario(case))
+    span = (f"Signal on {case['first_signal']}" if case["planned_dates"] == 1 else
+            f"Signals {case['first_signal']} to {case['last_signal']} · {case['planned_dates']} planned dates")
+    return f"""<article{'' if first else ' hidden'}>
+<div class="line"><h2>{heading}</h2>{badge}</div><p>{escape(span)}</p>{warning}
+<div class="grid">{_flow(order)}{_performance(case, book, benchmark)}</div>
+<div class="cards">{_orders(order, book)}{_costs(order)}{_sales(book['sales'], currency)}</div>
+</article>"""
+
+
+def _select(field, options):
+    items = "".join(f"<option>{escape(text)}</option>" for text in options)
+    return f'<div><label for="{field}">{field.capitalize()}</label><select id="{field}">{items}</select></div>'
+
+
+def _page(report):
+    funded, context = report["funded"], report["context"]
+    cases = funded["scenarios"]
+    if not cases or funded.get("order_review") is not True:
+        raise ValueError("Supply a funded order review")
+    names = sorted(cases[0]["order_review"], key=lambda key: key != "original")
+    if not names or any(set(case["order_review"]) != set(names) for case in cases):
+        raise ValueError("Expected matching accounts in each order review")
+    currency = funded["currency"]
+    benchmark = context["benchmark"] or "Not supplied"
+    kind = "Synthetic or mixed inputs" if context["data_kind"] == "synthetic_or_mixed" else "Unverified local inputs"
+    caption = escape(f"{context['exchange']} · As of {context['as_of']} · Starting cash "
+                     f"{_number(funded['initial_cash'])} {currency}")
+    panels = "".join(_panel(case, name, currency, benchmark, i == 0 and name == names[0])
+                     for i, case in enumerate(cases) for name in names)
+    token = b64encode(sha256(_SCRIPT.encode()).digest()).decode()
+    return f"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline';
+script-src 'sha256-{token}'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>StockLab | Funded order review</title><style>{_STYLE}</style></head><body>
+<main><header><div><div class="brand">StockLab · Historical simulation</div>
+<h1>Funded order review</h1></div><span class="pill">{kind}</span></header>
+<p>{caption}</p>
+<nav aria-label="Review controls">{_select('scenario', map(_scenario, cases))}{_select('account', map(_name, names))}</nav>
+<noscript>Enable local JavaScript to switch from the first scenario and account.</noscript>
+<div class="sr" id="selected" role="status"></div>
+{panels}
+<footer>Research only. Simulations cannot establish future performance or authorize trades.
+Reservations are conditional. Splits can change share counts before an opening.
+Unavailable results stay separate from zero returns.</footer></main>
+<script>{_SCRIPT}</script></body></html>
+"""
+
+
+def write_order_dashboard(report, path: Path) -> None:
+    """Create an offline summary without embedding individual offers, trades or paths."""
+    path = Path(path)
+    if path.suffix.lower() != ".html":
+        raise ValueError("Choose a new .html file for the order dashboard")
+    if path.exists():
+        raise FileExistsError("Choose a new order dashboard file")
+    try:
+        content = _page(report)
+    except (KeyError, TypeError, AttributeError, IndexError, OverflowError):
+        raise ValueError("Supply the complete funded order review") from None
+    with path.open("x", encoding="utf-8", newline="\n") as stream:
+        stream.write(content)

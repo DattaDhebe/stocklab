@@ -437,7 +437,7 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
         reports = await cli("review-reactions", *args[:6], "--reaction-limit", "1")
         args.extend(["--funded-horizons", "--peer-momentum", "--recover-sales", "--rsi-momentum",
                      "--retry-after-receipt", "--positive-feedback", "--quantity-model", "--opening-cap",
-                     "--forecast-deviation", "--training-spacing"])
+                     "--forecast-deviation", "--training-spacing", "--gross-correction", "--order-review"])
         expected = await cli("replay-horizons", *args)
         params = StdioServerParameters(command=CLI[0], args=[*CLI[1:], "serve", *args, "--horizon-replay",
                                                            "--reactions", "--reaction-limit", "1"])
@@ -458,6 +458,10 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(expected["deviation_review"]["unknown"], 12)
             self.assertIn("deviation_matches", expected["funded"]["scenarios"][0])
             self.assertEqual(expected["spacing_review"]["unknown"], 12)
+            self.assertEqual(expected["gross_review"]["unknown"], 10)
+            self.assertIn("gross_correction", expected["swing"])
+            self.assertTrue(all(s["order_review"]["gross_fit"]["reconciled"]
+                                for s in expected["funded"]["scenarios"]))
             self.assertIn("training_spacing", expected["positional"])
             self.assertIn("spacing_matches", expected["funded"]["scenarios"][0])
             self.assertIn("single_report", reports["available"]["sentiment"]["follow_ups"]["5"])

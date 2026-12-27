@@ -219,6 +219,11 @@ the calculation. Unpaid dividends cannot finance another purchase.
   independent outcomes remain eligible for evaluation. Use up to 126 aligned
   prior returns and require at least 60. Reject a second exposure if correlation
   is unknown or exceeds 0.8.
+- The ordinary and doubled scenarios share the decision's sector evidence
+  and adjusted price history. A change during calculation invalidates the
+  comparison. A missing correlation for one pair blocks that pair.
+  [Longer account replays](order_review.md) also check the current sector
+  of existing holdings before adding exposure.
 - Release proceeds at the fifth scheduled decision. Even a receipt arriving
   one microsecond later on that session stays outside the funded path.
   A later correction may resolve an independent historical label. It cannot retroactively

@@ -61,6 +61,9 @@ class _MatchedStudy:
         self._changes[item["confirmation"]] += 1
         self._ids.append(_digest(item))
 
+    def _training_inputs(self, inputs, base, normal):
+        return inputs
+
     @research_arithmetic()
     def observe(self, rank, end, outcomes, interrupted):
         _require(rank in self._offers and rank not in self._seen and type(end) is date and end > self._day
@@ -98,8 +101,10 @@ class _MatchedStudy:
             # Never use a corrected score, stress fill or shared account to generate training errors.
             with localcontext(prec=1600):
                 base = models["original"]
-                self._pending[-1][1].append((*inputs, int(normal[0] > 0) - base["sale_rise"],
+                self._pending[-1][1].append((*self._training_inputs(inputs, base, normal),
+                                            int(normal[0] > 0) - base["sale_rise"],
                                             int(normal[2] > 0) - base["profit"]))
+        return results
 
     def report(self):
         comparison = {

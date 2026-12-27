@@ -188,6 +188,10 @@ recorded quantity, timing, costs and proceeds against its original
 execution window. Ordinary costs and doubled costs can lead to
 different quantities and exit dates. Each must match its own evidence.
 
+Use the [order review](order_review.md) to see the proposed shares and
+fees before a refusal. The optional gross return correction tests
+whether better estimates with the same votes change funding after costs.
+
 ### Check what changed
 
 - `original` uses the evidence available by each window's scheduled final

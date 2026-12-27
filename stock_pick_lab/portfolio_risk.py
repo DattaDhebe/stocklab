@@ -232,12 +232,18 @@ def review_risk(market: EvidenceMarket, path: Path, *, prior_risk_id: str | None
     try:
         data = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=_unique,
                           parse_float=_decimal, parse_constant=_decimal)
+        # Resolve the same issuer, lot and action inventory for every mark.
+        # A caller's editable projection is not the source of those terms.
+        frozen = market.reproject()
+        original = frozen.evidence.input_id
         # Amounts have at most 30 integer and 128 fractional places. Scaling raw
         # prices and adding 1000 positions still leaves room for exact bp limits.
         with localcontext() as ctx:
             ctx.prec = 384
             ctx.traps[Inexact] = True
-            return _review(market, data, prior_risk_id)
+            result = _review(frozen, data, prior_risk_id)
+        _require(frozen.reproject().evidence.input_id == original, "Market evidence changed during risk review")
+        return result
     except (AttributeError, Inexact, InvalidOperation, KeyError, OverflowError, RecursionError, TypeError):
         raise ValueError("Malformed paper account or quote reports") from None
 
