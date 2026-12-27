@@ -5,9 +5,9 @@ from dataclasses import replace
 from decimal import Decimal
 from itertools import permutations
 
-from .arithmetic import research_arithmetic
 from .economics import (
     _GAP,
+    _cash_arithmetic,
     _correlation_gate,
     _decimal,
     _prior_returns,
@@ -152,7 +152,7 @@ def _amount(value):
     return type(value) is Decimal and value.is_finite() and value >= 0
 
 
-@research_arithmetic()
+@_cash_arithmetic()
 def allocate(view: EvidenceMarket, offers, held, terms, cash, equity, peak, initial, *,
              allocation="rank", returns_cache=None, quantity_check=None) -> list[dict]:
     """Return one plan per original offer. The caller supplies dated holdings.
@@ -189,6 +189,8 @@ def allocate(view: EvidenceMarket, offers, held, terms, cash, equity, peak, init
         cache["returns"] = _Returns(view)
     returns = cache.get("returns")
     _require(isinstance(returns, _Returns) and returns.view is view, "Returns cache belongs to another signal")
+    # Carry all ledger digits through the last proposed lot. Rounding the
+    # remaining loss allowance upward can admit one extra share.
     base = min(initial, equity)
     gross = min(cash, base / 5 - sum(item["exposure"] for item in held))
     risk = min(base / 100, equity - peak * Decimal(".9")) - sum(item["risk"] for item in held)

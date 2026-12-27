@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from decimal import Decimal, localcontext
@@ -25,6 +26,13 @@ FUNDED_POLICY = "reserved-stop-five-v2"
 HORIZON = 5
 _GAP = Decimal("0.005")
 _SALE_PRECISION = 600  # Up to 65 integer and 512 fractional digits, including room for carries.
+
+
+@contextmanager
+def _cash_arithmetic():
+    """Use the same precision for funded cash, guards and reconciliation as for settled sales."""
+    with research_arithmetic(), localcontext(prec=_SALE_PRECISION):
+        yield
 
 
 def _decimal(x):
@@ -149,11 +157,12 @@ def _terms(market, cost_bps, capital, multiple=1):
 
 
 def _reservation_cost(terms, price, quantity, stop):
-    gross = price * quantity * terms.scale
     if not terms.charges:
-        debit = gross * (1 + terms.buy_cost)
-        sale = stop * (1 - terms.slip) * quantity * terms.scale
-        return debit, debit - sale * (1 - terms.sell_cost)
+        with localcontext(prec=_SALE_PRECISION):
+            debit = price * quantity * terms.scale * (1 + terms.buy_cost)
+            sale = stop * (1 - terms.slip) * quantity * terms.scale
+            return debit, debit - sale * (1 - terms.sell_cost)
+    gross = price * quantity * terms.scale
     debit = gross + terms.charges.assess("buy", gross, terms.multiple).total
     if stop is None:
         return debit, Decimal(0)
@@ -205,13 +214,16 @@ def _size(market, row, day, terms, budget, risk_limit=None):
         qty, reserve, loss = _charged_lots(terms, ceiling, budget, volume // 100,
                                            lot, stop, risk_limit)
     else:
-        debit = ceiling * (1 + terms.buy_cost) * terms.scale
-        risk = debit - stop * (1 - terms.slip) * (1 - terms.sell_cost) * terms.scale
-        units = min(int(budget / debit), volume // 100, 2**31 - 1)
-        if risk_limit is not None:
-            units = min(units, int(risk_limit / risk))
-        qty = units // lot * lot
-        reserve, loss = qty * debit, qty * risk
+        # A positive fee can disqualify the final share at an exact boundary.
+        # Floor the quotient directly, before rounding could make it integral.
+        with localcontext(prec=_SALE_PRECISION):
+            debit = ceiling * (1 + terms.buy_cost) * terms.scale
+            risk = debit - stop * (1 - terms.slip) * (1 - terms.sell_cost) * terms.scale
+            units = min(int(budget // debit), volume // 100, 2**31 - 1)
+            if risk_limit is not None:
+                units = min(units, int(risk_limit // risk))
+            qty = units // lot * lot
+            reserve, loss = qty * debit, qty * risk
     if risk_limit is None:
         plan.update(budget=budget, quantity_basis="preview_at_maximum_fill")
     if not qty and risk_limit is not None:
@@ -776,7 +788,9 @@ def _simulate_fill(market, plan, signal, period, terms, *, vintage=None, notice_
                 elif action["kind"] == "dividend":
                     payment = action.get("pay_date")
                     amount = _decimal(action["amount"])
-                    deadline = period[-1] if vintage is not None else market.as_of
+                    # A reserved position must settle by its own fifth decision
+                    # even when the adapter supplies no separate decision vintage.
+                    deadline = period[-1] if not independent or vintage is not None else market.as_of
                     if not 0 < amount < stop:
                         result.reason = "invalid_dividend"
                         return result
@@ -807,8 +821,9 @@ def _simulate_fill(market, plan, signal, period, terms, *, vintage=None, notice_
                 if terms.charges:
                     qty, _, _ = _charged_lots(terms, entry, budget, prior_capacity, lot)
                 else:
-                    debit = entry * (1 + terms.buy_cost) * terms.scale
-                    affordable = int(budget / debit)
+                    with localcontext(prec=_SALE_PRECISION):
+                        debit = entry * (1 + terms.buy_cost) * terms.scale
+                        affordable = int(budget // debit)
                     qty = min(affordable, prior_capacity, 2**31 - 1) // lot * lot
                 if not qty:
                     return _Fill(key, "unfilled", "size_below_lot", day, proxy_quantity=0,
@@ -1045,6 +1060,7 @@ class _Portfolio:
                                       counts["skipped"], counts["unfilled"], self.stats.wins,
                                       self.stats.abstentions))
 
+    @_cash_arithmetic()
     def step(self, market, index, period, rows, terms, signals, vintage, *, notices=None):
         """Return fills in offer order. Optional notices map listing and issuer to review closes."""
         if self.peak < max(self.initial, self.cash) or self.cash <= 0:
@@ -1160,6 +1176,7 @@ class _Portfolio:
         self._record_mark(day, period)
         return offers
 
+    @_cash_arithmetic()
     def report(self):
         known = self.block != "unknown_exposure" and bool(self.exposure)
         return {

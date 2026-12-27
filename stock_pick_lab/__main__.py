@@ -81,7 +81,7 @@ def parser():
     demo.add_argument("--compress", action="store_true", help="Store fictional forecast reservations as gzip")
     demo.add_argument("--format", choices=("csv", "evidence", "forecasts", "funded", "joint", "intraday",
                                           "stops", "stop-controls", "horizons", "horizon-replay", "interrupted",
-                                          "quotes", "sales", "forecast-sales", "sale-chain", "minute-panel"),
+                                          "quotes", "risk", "sales", "forecast-sales", "sale-chain", "minute-panel"),
                       default="csv")
     minutes = commands.add_parser("audit-intraday", help="Verify a recorded setup against local minute bars")
     minutes.add_argument("--input", type=Path, required=True)
@@ -133,6 +133,7 @@ def parser():
         ("review-reactions", "Measure price responses after dated filings and news"),
         ("review-sales", "Separate simulated price moves, charges and settled distributions"),
         ("review-quotes", "Compare fresh independent price observations for the same listings"),
+        ("review-risk", "Review paired portfolio valuations, loss limits and a proposed paper entry"),
         ("screen", "Rank stocks and explain exclusions"),
         ("pick-stocks", "Compare recent reports, forecasts, direction changes and conditional risk levels"),
         ("analyze", "Explain one listing in detail"),
@@ -159,7 +160,7 @@ def parser():
                             "replay-horizons"}
         if not forecast and name not in {"prepare-study", "review-study", "review-notices",
                                          "prepare-stops", "review-stops", "review-quotes", "review-reactions",
-                                         "review-sales", "forecast-calendar", "forecast-capacity"}:
+                                         "review-sales", "review-risk", "forecast-calendar", "forecast-capacity"}:
             source.add_argument("--data", type=Path, help="Local daily OHLCV CSV")
         source.add_argument("--evidence", type=Path, help="Versioned local evidence JSON")
         sub.add_argument("--selector", choices=("legacy", "full"), default="legacy")
@@ -178,6 +179,10 @@ def parser():
                              help="Defaults to target for CSV and economic for evidence")
         if name == "review-notices":
             sub.add_argument("--notices", required=True, type=Path)
+        if name in {"review-risk", "serve"}:
+            sub.add_argument("--risk-book", type=Path, required=name == "review-risk",
+                             help="Frozen paper account and paired quote snapshots for this session")
+            sub.add_argument("--prior-risk-id", help="Verify a previously retained risk review prefix")
         if name in {"review-quotes", "data-health", "analyze", "serve", "pick-stocks"}:
             sub.add_argument("--quotes", required=name == "review-quotes", type=Path,
                              help="Two local quote reports for this session")
@@ -372,6 +377,9 @@ def run(args):
         if args.format == "quotes":
             from .quotes import write_quote_demo
             return write_quote_demo(args.output, args.market)
+        if args.format == "risk":
+            from .portfolio_risk import write_risk_demo
+            return write_risk_demo(args.output, args.market)
         if forecast_demo:
             from .forecasts import write_forecast_demo
             return write_forecast_demo(args.output, args.market, funded=args.format == "funded",
@@ -457,6 +465,14 @@ def run(args):
         quotes = review_quotes(market, args.quotes, max_gap_pct=2 if args.max_gap_pct is None else args.max_gap_pct)
     elif getattr(args, "max_gap_pct", None) is not None:
         raise ValueError("Supply --quotes to set a quote threshold")
+    risk = None
+    if getattr(args, "risk_book", None) is not None:
+        from .portfolio_risk import review_risk
+        risk = review_risk(market, args.risk_book, prior_risk_id=args.prior_risk_id)
+    elif getattr(args, "prior_risk_id", None) is not None:
+        raise ValueError("Supply --risk-book to verify a prior risk ID")
+    if args.command == "review-risk":
+        return risk
     if args.command == "forecast-calendar":
         from .forecast_calendar import forecast_calendar
         return forecast_calendar(market)
@@ -605,6 +621,7 @@ def run(args):
             return serve(market, evaluate(market, args.snapshot) if args.snapshot else None,
                          forecast_review=forecast_review, capacity_enabled=args.forecast_capacity,
                          history=history, quotes=quotes, horizon_replay=comparison, reactions=reactions, sales=sales,
+                         risk=risk,
                          minute_replay=_minutes(args), feedback_index=feedback_index, quantity_index=quantity_index)
         result = pick_stocks(market, history=history, ticker=args.ticker, limit=args.limit,
                              basis=args.basis, direction=args.direction, change=args.change, updated=args.updated,

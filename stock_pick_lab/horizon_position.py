@@ -7,7 +7,7 @@ from fractions import Fraction
 from itertools import pairwise
 
 from .arithmetic import research_arithmetic
-from .economics import _GAP, _decimal, _lot, _reservation_cost
+from .economics import _GAP, _SALE_PRECISION, _decimal, _lot, _reservation_cost
 from .evidence import EvidenceMarket, _require
 from .horizon_sale import _Position, _validate_offer
 
@@ -117,15 +117,16 @@ class HorizonPosition:
         self._index += 1
         # Keep every billed digit when combining a recurring ATR price with
         # percentage charges. The account ledger uses the same precision.
-        with localcontext(prec=200):
-            self._cost = lot.buy + lot.buy_fee
-            if result and result["status"] == "completed":
-                self._proceeds = lot.sale_gross - lot.sale_charges + lot.paid
         self._done = result is not None
         self._value = Decimal(0)
+        with localcontext(prec=_SALE_PRECISION):
+            self._cost = lot.buy + lot.buy_fee
+            if not self._done:
+                close = _decimal(view.series[lot.ticker][day].close)
+                self._value = close * lot.shares * terms.scale + lot.paid
+            elif result["status"] == "completed":
+                self._proceeds = lot.sale_gross - lot.sale_charges + lot.paid
         if not self._done:
-            close = _decimal(view.series[lot.ticker][day].close)
-            self._value = close * lot.shares * terms.scale + lot.paid
             result = lot.end("mark", "holding")
             result["distributions"] = float(lot.paid)
         result["held_quantity"] = 0 if self._done else lot.shares

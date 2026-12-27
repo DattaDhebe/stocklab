@@ -10,7 +10,8 @@ from .research import Market
 def serve(market: Market, forward: dict | None = None, *, history: ForecastHistory | None = None,
           quotes: dict | None = None, horizon_replay: dict | None = None, reactions: dict | None = None,
           sales: dict | None = None, minute_replay: dict | None = None, feedback_index=None,
-          quantity_index=None, forecast_review: dict | None = None, capacity_enabled: bool = False) -> None:
+          quantity_index=None, forecast_review: dict | None = None, capacity_enabled: bool = False,
+          risk: dict | None = None) -> None:
     try:
         from mcp.server.fastmcp import FastMCP
         from mcp.types import ToolAnnotations
@@ -33,6 +34,20 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
     def data_health() -> schema.Health:
         """Report provenance, missing sessions and optional quote checks at the recorded comparison time."""
         return schema.Health.model_validate(attach_quotes(market.health(), quotes))
+
+    if risk is not None:
+        if risk.get("context") != market.context():
+            raise ValueError("Risk review and startup evidence differ")
+        saved_risk = schema.PortfolioRisk.model_validate(risk)
+
+        @server.tool(annotations=readonly)
+        def review_risk() -> schema.PortfolioRisk:
+            """Review paired marks, sticky loss limits and paper entry checks from the startup book.
+
+            Report the first breach or incomplete observation, both valuations and any protection triggers.
+            Never treat a clear check as an order or fill.
+            """
+            return saved_risk
 
     @server.tool(annotations=readonly)
     def explain_rejection(ticker: str) -> schema.Explanation:

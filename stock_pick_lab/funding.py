@@ -12,6 +12,7 @@ from .economics import (
     FUNDED_POLICY,
     HORIZON,
     POLICY,
+    _cash_arithmetic,
     _check_fill,
     _common_horizon,
     _Portfolio,
@@ -118,6 +119,7 @@ def _sales(rows, reference, missing):
     return report
 
 
+@_cash_arithmetic()
 def _reconcile_windows(account, sales):
     """Check every account mark before using the sales to evaluate a model."""
     cash = account.initial
@@ -135,6 +137,7 @@ def _reconcile_windows(account, sales):
         raise ValueError("Unmatched sales cannot reconcile with the funded schedule")
 
 
+@_cash_arithmetic()
 def _funded_window(account, market, index, period, rows, terms, history, vintage, number):
     """Match the sale ledger to the signal, the recorded refusals and the cash return."""
     day = market.sessions[index]

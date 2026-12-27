@@ -4,8 +4,10 @@ from collections import Counter, deque
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal, localcontext
+from fractions import Fraction
 from hashlib import sha256
 
+from .economics import _SALE_PRECISION
 from .evidence import _require
 from .horizon_account_metrics import concentration, sales_summary
 from .horizon_allocation import allocate
@@ -34,7 +36,7 @@ class _Lot:
         verify_funded(p, result)
         _require(self.signal == p._signal and self.row["ticker"] == p._lot.ticker
                  and self.row["issuer"] == p._issuer, "Changed funded sale identity")
-        with localcontext(prec=200):
+        with localcontext(prec=_SALE_PRECISION):
             profit = p.proceeds - p.cost
             charges = p.cost - p.buy_gross + p.sale_charges
             # Reconcile against the actual debits and credits before releasing
@@ -70,7 +72,8 @@ class Account:
         self.lots, self.sales = [], []
         self.halt = self.last = None
         self.suspended = False
-        self.drawdown = self.exposure = self.turnover = _ZERO
+        self.drawdown = Fraction(0)
+        self.exposure = self.turnover = _ZERO
         self.days = self.considered = self.reserved = self.unfilled = 0
         self.reasons = Counter()
         self.events = deque(maxlen=detail)
@@ -121,7 +124,7 @@ class Account:
 
         held = []
         exposure = _ZERO
-        with localcontext(prec=200):
+        with localcontext(prec=_SALE_PRECISION):
             for lot, result in results:
                 status, reason = result["status"], result["reason"]
                 position = lot.position
@@ -159,8 +162,11 @@ class Account:
             _require(self.cash >= 0 and self.equity > 0, "Invalid closing equity")
 
         self.peak = max(self.peak, self.equity)
-        self.drawdown = max(self.drawdown, (self.peak - self.equity) / self.peak)
-        self.suspended |= self.drawdown >= Decimal(".10")
+        # Compare exact booked marks. Rounding either the difference or the
+        # ratio can put a close on the opposite side of the suspension limit.
+        if self.equity < self.peak:
+            self.drawdown = max(self.drawdown, 1 - Fraction(self.equity) / Fraction(self.peak))
+            self.suspended |= self.drawdown >= Fraction(1, 10)
         if self.last is not None:
             self.exposure += exposure / self.equity
             self.days += 1
@@ -196,7 +202,7 @@ class Account:
         held = [lot.exposure() for lot in self.lots]
         plans = allocate(view, passed, held, self.terms, self.cash, self.equity, self.peak, self.initial,
                          allocation=self.allocation, returns_cache=returns_cache, quantity_check=check)
-        commitment = _ZERO
+        commitment = Fraction(0)
         for row, plan in zip(passed, plans, strict=True):
             _require(row["ticker"] == plan["ticker"], "Reservation order changed")
             if self.quantity_audit is not None:
@@ -205,7 +211,7 @@ class Account:
                 self.reasons[plan["reason"]] += 1
                 self._event(day, row, plan["reason"], status="skipped")
                 continue
-            commitment += plan["reserved"]
+            commitment += Fraction(plan["reserved"])
             _require(commitment <= self.cash, "Overcommitted cash")
             position = HorizonPosition(row, day, period, self.terms, plan, row["levels"],
                                        adverse=self.adverse, opening_cap=self.capped)
@@ -224,7 +230,7 @@ class Account:
                  "Unreconciled offers")
         pct = None
         if complete:
-            with localcontext(prec=200):
+            with localcontext(prec=_SALE_PRECISION):
                 _require(sum((r["net_pnl"] for r in self.sales), self.initial) == self.cash,
                          "Sales do not reconcile with ending cash")
             pct = float(100 * (self.cash - self.initial) / self.initial)

@@ -1,0 +1,156 @@
+"""Exercise the local risk book through the CLI and the optional read-only agent."""
+
+import asyncio
+import json
+import subprocess
+import sys
+import unittest
+from contextlib import redirect_stderr
+from decimal import Decimal
+from importlib.util import find_spec
+from io import StringIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+from stock_pick_lab.__main__ import parser, run
+
+HAS_MCP = find_spec("mcp") is not None
+if HAS_MCP:
+    from mcp import ClientSession, StdioServerParameters
+    from mcp.client.stdio import stdio_client
+
+CLI = [sys.executable, "-B", "-m", "stock_pick_lab"]
+
+
+def _demo(cli, root, venue):
+    evidence = root / f"{venue} evidence.json"
+    book = root / f"{venue} risk.json"
+    for kind, path in (("evidence", evidence), ("risk", book)):
+        run(cli.parse_args(["demo", "--format", kind, "--market", venue, "--output", str(path)]))
+    return evidence, book
+
+
+def _inputs(evidence, book):
+    return ["--evidence", str(evidence), "--as-of", "2025-12-31", "--risk-book", str(book)]
+
+
+class RiskInterfaceTests(unittest.TestCase):
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.cli = parser()
+
+    def invoke(self, *args):
+        return run(self.cli.parse_args(list(args)))
+
+    def test_four_venues_keep_the_original_suspension_after_recovery(self):
+        identifiers = set()
+        for venue in ("india", "japan", "uk", "us"):
+            with self.subTest(venue=venue):
+                paths = _demo(self.cli, self.root, venue)
+                original = {p: p.read_bytes() for p in paths}
+                report = self.invoke("review-risk", *_inputs(*paths))
+                self.assertEqual(report["kind"], "portfolio_risk")
+                self.assertIs(report["synthetic"], True)
+                self.assertIs(report["prior_verified"], False)
+                self.assertIs(report["trading_authority"], False)
+                self.assertEqual(report["status"], "suspended")
+                reviews = report["reviews"]
+                self.assertEqual([r["status"] for r in reviews], ["clear", "suspended", "suspended"])
+                for side in ("primary", "secondary"):
+                    self.assertEqual([Decimal(r[side]["equity"]) for r in reviews], [20000, 19000, 20500])
+                self.assertEqual(report["first_breaches"], {"daily_loss": reviews[1]["compared_at"]})
+                self.assertEqual(reviews[-1]["entry_check"], "suspended")
+                self.assertEqual(len({r["risk_id"] for r in reviews}), 3)
+                self.assertRegex(report["risk_id"], r"^[a-f0-9]{64}$")
+                self.assertNotIn(report["risk_id"], identifiers)
+                identifiers.add(report["risk_id"])
+                self.assertNotIn(self.root.name, json.dumps(report, allow_nan=False))
+                self.assertEqual(original, {p: p.read_bytes() for p in paths})
+
+    def test_each_original_prefix_and_full_digest_can_be_pinned_without_changes(self):
+        evidence, book = _demo(self.cli, self.root, "uk")
+        args = ["review-risk", *_inputs(evidence, book)]
+        original = self.invoke(*args)
+        source = json.loads(book.read_bytes())
+        for count, row in enumerate(original["reviews"], 1):
+            partial = self.root / f"prefix-{count}.json"
+            partial.write_text(json.dumps(dict(source, snapshots=source["snapshots"][:count])), encoding="utf-8")
+            prefix = ["review-risk", *_inputs(evidence, partial)]
+            earlier = self.invoke(*prefix)
+            pin = earlier["risk_id"]
+            self.assertEqual(pin, row["risk_id"])
+            self.assertEqual(earlier["reviews"], original["reviews"][:count])
+            result = self.invoke(*args, "--prior-risk-id", pin)
+            self.assertIs(result["prior_verified"], True)
+            self.assertEqual(result["reviews"], original["reviews"])
+            self.assertEqual(result["risk_id"], original["risk_id"])
+            if count < len(original["reviews"]):
+                with self.assertRaises(ValueError):
+                    self.invoke(*prefix, "--prior-risk-id", original["risk_id"])
+        self.assertEqual(original["risk_id"], original["reviews"][-1]["risk_id"])
+        for invalid in ("", "x" * 64, "0" * 63, "0" * 64):
+            with (self.subTest(pin=invalid), redirect_stderr(StringIO()),
+                  self.assertRaises((ValueError, SystemExit))):
+                self.invoke(*args, "--prior-risk-id", invalid)
+
+    def test_orphan_pin_cannot_start_a_server_or_review(self):
+        evidence, book = _demo(self.cli, self.root, "us")
+        pin = self.invoke("review-risk", *_inputs(evidence, book))["risk_id"]
+        with patch("stock_pick_lab.__main__.serve") as start:
+            for name in ("review-risk", "serve"):
+                with (self.subTest(command=name), redirect_stderr(StringIO()),
+                      self.assertRaises((ValueError, SystemExit))):
+                    self.invoke(name, "--evidence", str(evidence), "--as-of", "2025-12-31", "--prior-risk-id", pin)
+            with self.assertRaises(ValueError):
+                self.invoke("serve", *_inputs(evidence, book), "--prior-risk-id", "0" * 64)
+            start.assert_not_called()
+
+    def test_demo_refuses_to_overwrite_an_existing_book(self):
+        path = self.root / "existing.json"
+        sentinel = b"original synthetic file"
+        path.write_bytes(sentinel)
+        with self.assertRaises((FileExistsError, ValueError)):
+            self.invoke("demo", "--market", "japan", "--format", "risk", "--output", str(path))
+        self.assertEqual(path.read_bytes(), sentinel)
+
+
+@unittest.skipUnless(HAS_MCP, "Install the mcp extra to exercise the agent connection")
+class AgentRiskTests(unittest.IsolatedAsyncioTestCase):
+    async def test_stdio_returns_the_pinned_startup_review_without_reading_client_paths(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        root = Path(folder.name)
+        evidence, book = await asyncio.to_thread(lambda: _demo(parser(), root, "uk"))
+        args = _inputs(evidence, book)
+
+        async def review():
+            raw = await asyncio.to_thread(subprocess.check_output, [*CLI, "review-risk", *args], timeout=60)
+            return json.loads(raw)
+
+        unpinned = await review()
+        args.extend(["--prior-risk-id", unpinned["reviews"][0]["risk_id"]])
+        expected = await review()
+        params = StdioServerParameters(command=CLI[0], args=[*CLI[1:], "serve", *args])
+        async with stdio_client(params) as streams, ClientSession(*streams) as client:
+            await client.initialize()
+            tool, = [t for t in (await client.list_tools()).tools if t.name == "review_risk"]
+            self.assertTrue(tool.annotations.readOnlyHint)
+            self.assertFalse(tool.annotations.openWorldHint)
+            self.assertFalse(tool.annotations.destructiveHint)
+            self.assertEqual(tool.inputSchema["properties"], {})
+            self.assertIn("risk_id", tool.outputSchema["required"])
+            for path in (book, evidence):
+                path.write_text("{}", encoding="utf-8")
+            result = await client.call_tool(tool.name, {})
+            self.assertFalse(result.isError)
+            self.assertEqual(result.structuredContent, expected)
+            # SDK versions may reject or ignore extra fields. They cannot redirect the review.
+            attempted = await client.call_tool(tool.name, {"risk_book": str(root / "elsewhere.json"),
+                                                           "evidence": str(book), "prior_risk_id": "0" * 64})
+            self.assertTrue(attempted.isError or attempted.structuredContent == expected)
+            again = await client.call_tool(tool.name, {})
+            self.assertEqual(again.structuredContent, expected)
+            self.assertEqual([p.read_bytes() for p in (book, evidence)], [b"{}", b"{}"])

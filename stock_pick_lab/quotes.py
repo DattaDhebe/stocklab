@@ -361,8 +361,7 @@ def attach_quotes(result: dict, check: dict | None) -> dict:
     return result
 
 
-def write_quote_demo(output: Path, venue: str) -> dict:
-    """Write two fictional reports for the last session of the matching evidence demo."""
+def _demo_pair(venue):
     _require(isinstance(venue, str) and venue in _TERMS, "Choose us, uk, japan or india")
     name, _, close, currency, scale, *_ = _TERMS[venue]
     try:
@@ -384,11 +383,16 @@ def write_quote_demo(output: Path, venue: str) -> dict:
                 "unit_scale": scale, "calendar_id": "fictional-weekdays-v1",
                 "reported_at": (end + timedelta(seconds=3)).isoformat(), "quotes": quotes}
 
-    data = {"format": 1, "synthetic": True, "session": day.isoformat(), "listings": listings,
+    return {"format": 1, "synthetic": True, "session": day.isoformat(), "listings": listings,
             "compared_at": (end + timedelta(seconds=5)).isoformat(),
             "primary": report("primary", (100, 250)), "secondary": report("secondary", (102, 256))}
+
+
+def write_quote_demo(output: Path, venue: str) -> dict:
+    """Write two fictional reports for the last session of the matching evidence demo."""
+    data = _demo_pair(venue)
     with Path(output).open("x", encoding="utf-8", newline="\n") as stream:
         json.dump(data, stream, indent=2, allow_nan=False)
         stream.write("\n")
-    return {"format": "quotes", "market": venue, "exchange": exchange, "synthetic": True,
+    return {"format": "quotes", "market": venue, "exchange": data["primary"]["exchange"], "synthetic": True,
             "as_of": data["session"], "compared_at": data["compared_at"], "output": str(output)}

@@ -25,6 +25,30 @@ class _Report(_Fields):
     context: Context
 
 
+class RiskObservation(_Fields):
+    risk_id: str
+    compared_at: str
+    status: Literal["clear", "suspended", "withheld"]
+    entry_check: str
+    primary: dict | None
+    secondary: dict | None
+    reasons: list[str]
+    protection: dict
+
+
+class PortfolioRisk(_Report):
+    kind: Literal["portfolio_risk"]
+    risk_id: str
+    prior_verified: bool
+    synthetic: bool
+    trading_authority: Literal[False]
+    status: Literal["clear", "suspended", "withheld"]
+    first_breaches: dict[str, str]
+    first_incomplete_at: str | None
+    reviews: list[RiskObservation]
+    limitations: list[str]
+
+
 class Health(_Report):
     feed_verified: Literal[False]
     latest_session_matches_cutoff: bool

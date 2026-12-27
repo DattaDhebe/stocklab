@@ -29,6 +29,8 @@ private/
 *.notices.json
 *.intraday.json
 *.quotes.json
+*.risk.json
+*.risk-review.json
 *.horizons.json
 *.training.json
 *.forecasts.json

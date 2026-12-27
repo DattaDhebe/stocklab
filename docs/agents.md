@@ -311,6 +311,17 @@ If you supplied [paper holding levels](quotes.md#audit-protection-on-an-existing
 check `quote_observation.protection` for pending triggers, effective levels
 and stale daily signals. A price observation cannot prove execution.
 
+For a [paper portfolio review](portfolio_risk.md), add `--risk-book` to
+`serve` with dated evidence. Supply `--prior-risk-id` on restart to verify
+the previous observations. This enables the read-only `review_risk()`
+tool. Its output includes holding sizes and balances. Connect only a
+client authorized to see them.
+
+> When did the account first reach a loss limit? Show the two valuations,
+> the amount available for a proposed purchase and any prior exit trigger.
+> Explain what changed after prices recovered. Flag gaps in either source
+> and tell me whether the earlier observations were checked on restart.
+
 When connected to a [profit forecast book](profit.md), an agent can now
 inspect the most recent fully elapsed [sale simulation](picks.md#check-the-last-sale).
 

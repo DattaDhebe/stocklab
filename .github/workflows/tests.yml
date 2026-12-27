@@ -53,6 +53,9 @@ jobs:
           stock-pick-lab demo --format quotes --market uk --output demo.quotes.json
           stock-pick-lab review-quotes --evidence demo.evidence.json --as-of 2025-12-31 --quotes demo.quotes.json > quotes.json
           python -c 'import json; c = json.load(open("quotes.json"))["counts"]; assert c["requested"] == 2 and c["discrepancy"] == c["receipt_only"] == 1'
+          stocklab demo --format risk --market uk --output demo.risk.json
+          stocklab review-risk --evidence demo.evidence.json --as-of 2025-12-31 --risk-book demo.risk.json > demo.risk-review.json
+          python -c 'import json; r = json.load(open("demo.risk-review.json")); assert r["synthetic"] and not r["trading_authority"] and [x["status"] for x in r["reviews"]] == ["clear", "suspended", "suspended"]'
           stock-pick-lab extend-evidence --base demo.evidence.json --batch demo.evidence.json --output next.evidence.json
           stock-pick-lab prepare-study --evidence next.evidence.json --as-of 2025-12-15 --selector full --windows 2 --output pilot.study.json
           stock-pick-lab verify-release --record pilot.study.json --wheel wheel/stock_pick_lab-*.whl > release.json
