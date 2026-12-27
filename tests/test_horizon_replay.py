@@ -51,6 +51,29 @@ class HistoricalHorizonTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "funded-horizons"):
             self.replay("--scenario-grid")
 
+    def test_peer_replay_keeps_small_panel_and_falls_back_to_frozen_models(self):
+        self.create()
+        base = self.replay()
+        enabled = self.replay("--peer-momentum", "--funded-horizons")
+        self.assertNotEqual(enabled["evidence_id"], base["evidence_id"])
+        for name in ("swing", "positional"):
+            self.assertNotIn("peer_momentum", base[name])
+            self.assertEqual(enabled[name]["original"], base[name]["original"])
+            section = enabled[name]["peer_momentum"]
+            self.assertEqual(section["projected"], base[name]["mature"])
+            self.assertEqual(section["comparison"]["mature"], base[name]["mature"])
+            self.assertFalse(section["automatic_promotion"])
+            for row in enabled[name]["details"]:
+                projection = row["peer_momentum"]
+                self.assertLess(projection["context"]["through"], row["signal_date"])
+                self.assertIsNone(projection["market_feature"])
+                self.assertEqual(projection["models"]["original"], projection["models"]["peers"])
+        for case in enabled["funded"]["scenarios"]:
+            self.assertEqual(case["market"]["sales"], case["original"]["sales"])
+            self.assertEqual(case["peers_vs_original"]["net_change"], 0)
+        with self.assertRaisesRegex(ValueError, "horizon-replay"):
+            self.invoke("serve", *self.inputs, "--as-of", self.demo["as_of"], "--peer-momentum")
+
     def test_fixed_index_fees_use_the_whole_independent_budget(self):
         from stock_pick_lab.horizon_replay import _benchmark_terms
         from tests.test_horizon_sale import history, inputs

@@ -309,3 +309,116 @@ prediction is wrong or every one is right. They exclude abstentions,
 unfilled entries, unavailable paths and pending windows. Show those
 counts alongside the bounds. These scenarios are descriptive and do
 not provide a confidence interval or independent validation.
+
+## Test market and peer momentum
+
+Can a stock's recent peers improve its probability estimates beyond the
+market's move? Add `--peer-momentum` to `replay-horizons`. Continue with
+`lab`, `inputs` and `audit` from the [fictional replay](#replay-the-original-ranked-stocks).
+The small demo exercises fallback behavior. It cannot establish a benefit.
+
+```python
+report = lab("replay-horizons", *inputs, "--peer-momentum", "--funded-horizons",
+             "--reservation-set-id", audit["reservation_set_id"], "--detail-limit", "2")
+for name in ("swing", "positional"):
+    study = report[name]["peer_momentum"]
+    print(name, "Market", study["market"], "Peers", study["peers"])
+    for cost in ("normal", "doubled"):
+        sample = study["comparison"][cost]["adjusted_only"]["peers"]
+        change = sample["peers_minus_market"]
+        print(cost, "Paired sales", change["paired"],
+              "Profit Brier change", change["profit_brier_change"])
+```
+
+For [agent access](agents.md#compare-forecasts-and-recent-reports), start
+`serve --horizon-replay --peer-momentum` with the same inputs. Add
+`--funded-horizons` for the account comparisons. The read-only
+`replay_horizons()` tool returns the report prepared at startup.
+
+### How peers are selected
+
+The original ranking stays fixed. Both features use evidence available
+at the **previous session's decision** on the same exchange. A receipt
+on the signal day cannot revise that history.
+
+1. Require 252 consecutive supplied sessions with valid decision calendars
+   and reviewed action inventories. Each eligible listing needs a stable
+   issuer and complete daily prices with positive volume. Exclude ambiguous
+   identities, all simultaneous eligible listings of a duplicated issuer,
+   and names with a visible corporate action in that window.
+2. End the correlation window 20 sessions before that previous close.
+   Compute Pearson correlations on the preceding 126 daily log returns
+   through that endpoint. Take the ten other securities with the largest
+   strictly positive correlations, breaking ties by ticker. Constant
+   return histories cannot form a match.
+3. Measure each security's simple return from that endpoint to the
+   previous close. The market return is the median across at least 100
+   eligible securities, including the target. The peer return is the
+   median across its ten matches. Divide the market return and the
+   peer return minus the market return separately by 0.05, then clip
+   each feature to the interval from −3 to 3.
+
+Inspect `details[].peer_momentum.context` for the cutoff, eligible count,
+exclusions and peer selection. A missing market or an ineligible target,
+including an issuer mismatch, withholds both features. If fewer than ten
+peers qualify, only the market feature remains.
+
+### What changes a probability?
+
+Each horizon estimates the chance of a higher sale price separately from
+the chance of strictly positive profit after charges and supported cash
+distributions. For each outcome, the market model uses one slope.
+The peer model jointly fits market and peer slopes. Both minimize
+weighted squared error with no intercept and a penalty of 25 times the
+square of each slope. The response is the binary outcome minus the
+original probability. Each signal date has total weight one, divided
+among sales with the inputs required by that fit.
+
+Only scored, completed, normal-cost sales with complete original paths
+can teach a fit. Release them together **after** the scheduled 15th or
+90th session, even for early sales. Each fit needs 300 such sales across
+120 signal dates and a signal year later than the first planned year.
+Read `training_through`, `training_dates`, `training_sales` and
+`adjustment_counts` separately for `market` and `peers`.
+
+Each model adds its correction directly to the frozen probability,
+clips the result to the interval from zero to one and repeats the
+[original judgment rules](#read-a-reservation-audit). The profit
+probability must exceed its training mean and stay at or below the
+sale-rise probability, which must reach 0.50. Gross return stays fixed.
+An unavailable peer correction inherits the market result. An
+unavailable market correction retains the original forecast. An original
+abstention remains unscored. Check `status` and `source` in
+`last_projections` to see which estimate each method actually used.
+
+### Compare the same sales
+
+Under each horizon's `peer_momentum.comparison`, inspect `mature`,
+`excluded_coverage` and `abstained` alongside each cost's `raw_statuses`.
+The coverage and abstention exclusions are disjoint. A scored sale needs
+a complete original path and a completed exit in that cost case. Review
+`normal`, `doubled` and `by_signal_year` separately.
+
+- The full comparison includes fallback estimates. `after_warmup`
+  excludes the first signal year but can still contain fallbacks.
+  `adjusted_only.market` and `adjusted_only.peers` restrict each test to
+  sales with that adjustment available. Compare models within one sample.
+- A probability of at least 0.50 counts as a positive call. `precision`
+  is the fraction of those calls that were correct and stays null without
+  positive calls. `accuracy_pct` includes both positive and negative calls.
+  A negative Brier change in `peers_minus_market` means smaller mean
+  squared probability error.
+- A correct loss prediction still loses money. Compare `kept`, `added`
+  and `removed` sales by count, net win rate, mean net return and profit
+  factor. Independent sales can overlap and use separate budgets.
+
+With [funded comparisons](confirmation.md#run-a-fictional-comparison),
+`market` and `peers` each manage separate cash. Both can admit or remove
+names within the original three ranks. They use the same original gross
+forecast, cost hurdle, allocation rules, stops and exit checks. The
+confirmed account still permits only vetoes. Each of `market_vs_original`,
+`peers_vs_original` and `peers_vs_market` reports the first account's
+change relative to the second only when both finish. Check each account's
+`complete`, `halt` and drawdown. Scenario-level `complete` and
+`last_common_close` still refer to original versus confirmed. This
+historical test never promotes a model or changes the recorded forecasts.

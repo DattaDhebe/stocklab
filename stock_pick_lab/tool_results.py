@@ -153,6 +153,33 @@ class Forward(_Report):
     verified_accuracy: Literal[False]
 
 
+class ReactionSample(_Fields):
+    reports: int
+    groups: int
+    before_calendar: int
+    awaiting_start: int
+    spacing: dict
+    details: list[dict]
+    details_omitted: int
+    detail_digest: str
+
+
+class ReactionClock(_Fields):
+    filings: ReactionSample
+    sentiment: ReactionSample
+
+
+class Reactions(_Report):
+    kind: Literal["disclosure_reactions"]
+    review_id: str
+    claims: dict
+    publication: ReactionClock
+    available: ReactionClock
+    verified_accuracy: Literal[False]
+    trading_authority: Literal[False]
+    automatic_promotion: Literal[False]
+
+
 class HorizonReplay(_Report):
     kind: Literal["historical_horizon_replay"]
     study_id: str

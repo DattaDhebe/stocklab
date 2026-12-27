@@ -8,7 +8,7 @@ from .research import Market
 
 
 def serve(market: Market, forward: dict | None = None, *, history: ForecastHistory | None = None,
-          quotes: dict | None = None, horizon_replay: dict | None = None) -> None:
+          quotes: dict | None = None, horizon_replay: dict | None = None, reactions: dict | None = None) -> None:
     try:
         from mcp.server.fastmcp import FastMCP
         from mcp.types import ToolAnnotations
@@ -67,6 +67,20 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
             "verified_accuracy": False,
         })
 
+    if reactions is not None:
+        if reactions.get("context") != market.context():
+            raise ValueError("Disclosure review does not belong to the configured market")
+        saved_reactions = schema.Reactions.model_validate(reactions)
+
+        @server.tool(annotations=readonly)
+        def review_reactions() -> schema.Reactions:
+            """Compare publication and first availability of local filings and news.
+
+            Inspect unpriced groups, pending sessions, issuer matches and the spacing that
+            covers each horizon. Report associations only. Never attribute a move to a headline.
+            """
+            return saved_reactions
+
     if horizon_replay is not None:
         if (history is None or horizon_replay.get("study_id") != history.study_id
                 or horizon_replay.get("context") != market.context()):
@@ -81,6 +95,7 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
             Compare original terminal evidence with later corrections. Report pending observations,
             full-path exclusions, profitable fills and benchmark matches under both cost assumptions.
             Inspect walk_forward for prior error corrections, training dates and matched sales.
+            If peer_momentum is present, compare adjusted subsets with their original forecasts.
             When funded is present, check both cash accounts and their last common close before
             reporting the effect of vetoing a purchase.
             """

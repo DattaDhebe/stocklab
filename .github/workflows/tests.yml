@@ -25,6 +25,8 @@ jobs:
           stock-pick-lab overview --data demo.csv --as-of 2025-12-31 --exchange XNAS --benchmark INDEX:DEMO_US
           stock-pick-lab demo --market uk --format evidence --output demo.evidence.json
           stock-pick-lab data-health --evidence demo.evidence.json --as-of 2025-12-31
+          stock-pick-lab review-reactions --evidence demo.evidence.json --as-of 2025-12-31 --reaction-limit 1 > reactions.json
+          python -c 'import json; r = json.load(open("reactions.json")); s = r["available"]["sentiment"]; assert s["groups"] > 1 and len(s["details"]) == 1 and s["spacing"]["5"]["excluded"]["groups"] and not r["verified_accuracy"]'
           stock-pick-lab capture --evidence demo.evidence.json --selector full --as-of 2025-12-24 --policy economic --output uk.snapshot.json
           stock-pick-lab evaluate --evidence demo.evidence.json --selector full --as-of 2025-12-30 --snapshot uk.snapshot.json > pending.json
           stock-pick-lab evaluate --evidence demo.evidence.json --selector full --as-of 2025-12-31 --snapshot uk.snapshot.json > mature.json
@@ -78,7 +80,8 @@ jobs:
           python -c 'import json; h = json.load(open("horizons.json"))["horizons"]; assert h["positional"]["accuracy"] is None and h["swing"]["graded_sales"] == 0'
           stock-pick-lab demo --format horizon-replay --market us --output historical > historical.json
           historical_id=$(python -c 'import json; print(json.load(open("historical.json"))["study_id"])')
-          stock-pick-lab replay-horizons --evidence historical/demo.evidence.json --selector full --as-of 2025-12-31 --book historical/demo.forecast-book --study-id "$historical_id" --detail-limit 0 --funded-horizons > replayed.json
+          stock-pick-lab replay-horizons --evidence historical/demo.evidence.json --selector full --as-of 2025-12-31 --book historical/demo.forecast-book --study-id "$historical_id" --detail-limit 0 --funded-horizons --peer-momentum > replayed.json
+          python -c 'import json; r = json.load(open("replayed.json")); s = r["swing"]; assert s["peer_momentum"]["comparison"]["missing_market"] == s["mature"] and all(c["peers_vs_original"]["net_change"] == 0 for c in r["funded"]["scenarios"])'
           python -c 'import json; pairs = json.load(open("replayed.json"))["funded"]["scenarios"]; assert len(pairs) == 4 and all(p["complete"] and p["difference"]["net_change"] == 0 for p in pairs)'
           python -c 'import json; r = json.load(open("replayed.json")); assert not r["verified_accuracy"] and all(r[h]["latest"]["normal"]["all"]["completed"] > 0 and not r[h]["details"] for h in ("swing", "positional"))'
           python -c 'import json; w = json.load(open("replayed.json"))["swing"]["walk_forward"]; assert w["released_sales"] == 0 and w["normal"]["completed"] == 0 and not w["automatic_promotion"]'

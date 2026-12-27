@@ -154,11 +154,22 @@ For a book with [longer forecasts](horizons.md), try the following request.
 > same issuer. Show me the profit hurdle, expected gross move, current
 > filings and any missing observations. Which forecasts remain ungraded?
 
+For a [disclosure review](reactions.md), start the server with dated
+evidence and `--reactions --reaction-limit 10`. This enables
+`review_reactions()`. The limit applies separately to each source and
+clock. The aggregate results include every group.
+
+> Which news items and filings were available before the move? Compare
+> publication with receipt and review time. Show first-session excess
+> returns, the price gap and relative volume. Recheck the five-session
+> result with five-session spacing. Count missing prices and pending
+> starts. Explain what could have moved the price besides the report.
+
 For a [historical replay](horizons.md#replay-the-original-ranked-stocks),
 start `serve` with the same evidence, selector, date, book and study ID.
 Add `--horizon-replay --detail-limit 2` and, if available,
 `--reservation-set-id` with the value saved from `review-forecasts`.
-This adds an eleventh read-only tool, `replay_horizons()`. The server
+This adds the read-only tool `replay_horizons()`. The server
 computes the report once at startup. Restart after updating the evidence.
 
 > Compare the original 15-session and 90-session picks with the stocks
@@ -174,6 +185,15 @@ ask the following with the same tool enabled.
 > there is enough history, identify the additional and removed stocks and
 > compare matched errors and after-cost results. Explain any warmup,
 > missing sessions or unresolved outcomes. Keep the original call visible.
+
+Add `--peer-momentum` to compare [market and peer adjustments](horizons.md#test-market-and-peer-momentum).
+Both replay options can run alongside `--reactions`.
+
+> Did yesterday's market and peer moves help predict whether a stock
+> would rise or make money? Show which peers qualified, which forecasts
+> fell back to earlier estimates and how many sales actually tested
+> each change. Compare the same sales across years and costs. Leave
+> any forecast with insufficient history unchanged.
 
 For a [shared account comparison](confirmation.md), add
 `--funded-horizons` alongside `--horizon-replay` when starting the server.

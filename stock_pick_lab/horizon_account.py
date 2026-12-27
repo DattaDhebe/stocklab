@@ -44,10 +44,12 @@ class _Lot:
 class Account:
     """Simultaneous reservations use only the cash available at the signal close."""
 
-    def __init__(self, initial, terms, allocation, adverse, notices, confirmed, detail):
+    def __init__(self, initial, terms, allocation, adverse, notices, method, detail):
         self.initial = self.cash = self.equity = self.peak = initial
         self.terms, self.allocation = terms, allocation
-        self.adverse, self.notices, self.confirmed = adverse, notices, confirmed
+        self.adverse, self.notices = adverse, notices
+        self.confirmed = method == "confirmed"
+        self.selection = "original" if self.confirmed else method
         self.lots, self.sales = [], []
         self.halt = self.last = None
         self.suspended = False
@@ -139,8 +141,10 @@ class Account:
             self.considered += 1
             if self._flag(row, day):
                 reason = "issuer_notice"
-            elif row["original"] != "kept":
-                reason = "original_rejection"
+            # Confirmation only vetoes an original offer. The two optional
+            # selectors can also admit a rejected name at its original rank.
+            elif row[self.selection] != "kept":
+                reason = self.selection + "_rejection"
             elif self.confirmed and row["score"] != "kept":
                 reason = "confirmation_veto"
             elif self.suspended:

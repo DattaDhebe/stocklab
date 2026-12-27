@@ -260,13 +260,21 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
         demo = await cli("demo", "--format", "horizon-replay", "--market", "india", "--output", str(folder))
         args = ["--evidence", demo["evidence"], "--as-of", demo["as_of"], "--selector", "full",
                 "--book", demo["book"], "--study-id", demo["study_id"], "--detail-limit", "1"]
-        args.append("--funded-horizons")
+        reports = await cli("review-reactions", *args[:6], "--reaction-limit", "1")
+        args.extend(["--funded-horizons", "--peer-momentum"])
         expected = await cli("replay-horizons", *args)
-        params = StdioServerParameters(command=CLI[0], args=[*CLI[1:], "serve", *args, "--horizon-replay"])
+        params = StdioServerParameters(command=CLI[0], args=[*CLI[1:], "serve", *args, "--horizon-replay",
+                                                           "--reactions", "--reaction-limit", "1"])
         async with stdio_client(params) as streams, ClientSession(*streams) as client:
             await client.initialize()
             tools = (await client.list_tools()).tools
-            self.assertEqual(len(tools), 11)
+            self.assertEqual(len(tools), 12)
+            reactions = next(t for t in tools if t.name == "review_reactions")
+            self.assertTrue(reactions.annotations.readOnlyHint)
+            self.assertFalse(reactions.annotations.openWorldHint)
+            self.assertEqual(reactions.inputSchema["properties"], {})
+            self.assertIn("available", reactions.outputSchema["required"])
+            self.assertIn("peer_momentum", expected["swing"])
             tool = next(t for t in tools if t.name == "replay_horizons")
             self.assertIn("funded", tool.outputSchema["required"])
             self.assertEqual(len(expected["funded"]["scenarios"]), 4)
@@ -275,6 +283,8 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(tool.inputSchema["properties"], {})
             Path(demo["evidence"]).write_text("{}")
             (Path(demo["book"]) / "plan.study.json").write_text("{}")
+            response = await client.call_tool("review_reactions", {})
+            self.assertEqual(response.structuredContent, reports)
             response = await client.call_tool("replay_horizons", {})
             self.assertEqual(response.structuredContent, expected)
             self.assertFalse(expected["grading_enabled"])

@@ -26,10 +26,11 @@ def offer(view, i, *, original="kept", score="kept"):
     return dict(row, rank=1, levels=levels, original=original, score=score, expected_gross=.1)
 
 
-def compare(view, batches, *, schedules=None, cutoff_dates=(), detail=10, **kwargs):
+def compare(view, batches, *, schedules=None, cutoff_dates=(), detail=10, peer_momentum=False, **kwargs):
     terms = {name: _terms(view, None, 100000, j) for j, name in enumerate(("normal", "doubled"), 1)}
     return compare_accounts(view, tuple(batches) if schedules is None else schedules, {"swing": batches},
-                            {"swing": 15}, terms, 100000, FundingOptions(**kwargs), detail, set(cutoff_dates))
+                            {"swing": 15}, terms, 100000, FundingOptions(**kwargs), detail, set(cutoff_dates),
+                            peer_momentum=peer_momentum)
 
 
 class SharedAccountTests(unittest.TestCase):
@@ -37,6 +38,74 @@ class SharedAccountTests(unittest.TestCase):
         self.data = fixture(count=270)
         self.view = market(self.data)
         self.a, self.b = offer(self.view, 252), offer(self.view, 253)
+
+    def test_opt_in_models_can_admit_or_remove_only_within_the_original_ranks(self):
+        first = dict(self.a, rank=3, original="below_prior", score="below_prior", market="kept", peers="below_half")
+        second = dict(self.b, market="below_prior", peers="below_half")
+        batches = {252: [first], 253: [second]}
+        baseline = compare(self.view, batches)
+        self.assertNotIn("peer_momentum", baseline)
+        self.assertNotIn("market", baseline["scenarios"][0])
+        result = compare(self.view, batches, peer_momentum=True)
+        self.assertTrue(result["peer_momentum"])
+        json.dumps(result, allow_nan=False)
+        self.assertNotEqual(result["comparison_id"], baseline["comparison_id"])
+        no_detail = compare(self.view, batches, detail=0, peer_momentum=True)
+        self.assertEqual(result["comparison_id"], no_detail["comparison_id"])
+        for case, control in zip(result["scenarios"], baseline["scenarios"], strict=True):
+            self.assertEqual({k: case[k] for k in control}, control)
+            self.assertEqual(case["market"]["reserved"], 1)
+            self.assertEqual(case["peers"]["reserved"], 0)
+            self.assertEqual(case["market"]["last_events"][0]["rank"], 3)
+            self.assertEqual(case["market"]["reasons"], {"market_rejection": 1})
+            self.assertEqual(case["peers"]["reasons"], {"peers_rejection": 2})
+            self.assertEqual(case["market_vs_original"]["removed"]["completed"], 1)
+            self.assertEqual(case["market_vs_original"]["added"]["completed"], 1)
+            for before, after in (("original", "market"), ("original", "peers"), ("market", "peers")):
+                bridge = case[f"{after}_vs_{before}"]
+                self.assertAlmostEqual(bridge["net_change"], case[after]["ending_cash"] - case[before]["ending_cash"])
+        for name in ("market", "peers"):
+            revised = {252: [first], 253: [dict(second, **{name: "kept"})]}
+            updated = compare(self.view, revised, peer_momentum=True)
+            self.assertNotEqual(updated["comparison_id"], result["comparison_id"])
+
+    def test_halt_is_local_and_only_pairs_using_an_unresolved_account_are_withheld(self):
+        self.data["bars"][254 * 2]["received_at"] = self.data["sessions"][255]["open"]
+        view = market(self.data)
+        for failed in ("original", "market", "peers"):
+            row = dict(self.a, original="below_prior", market="below_prior", peers="below_prior", score="below_prior")
+            row[failed] = "kept"
+            batches = {252: [row]}
+            case = compare(view, batches, peer_momentum=True)["scenarios"][0]
+            baseline = compare(view, batches)["scenarios"][0]
+            self.assertEqual({k: case[k] for k in baseline}, baseline)
+            self.assertIsNone(case[failed]["ending_cash"])
+            self.assertEqual(case[failed]["unresolved"], 1)
+            for before, after in (("original", "market"), ("original", "peers"), ("market", "peers")):
+                bridge = case[f"{after}_vs_{before}"]
+                if failed in (before, after):
+                    self.assertIsNone(bridge)
+                else:
+                    self.assertEqual(bridge["net_change"], 0)
+                    self.assertIsNotNone(case[after]["excess_vs_benchmark_pp"])
+
+    def test_original_cost_hurdle_and_missing_windows_apply_to_each_optional_account(self):
+        row = dict(self.a, original="below_prior", market="kept", peers="kept", expected_gross=0)
+        case = compare(self.view, {252: [row]}, peer_momentum=True)["scenarios"][0]
+        for name in ("market", "peers"):
+            self.assertEqual(case[name]["reasons"], {"cost_hurdle": 1})
+        gap = compare(self.view, {252: [row]}, schedules=(252, 253), peer_momentum=True)["scenarios"][0]
+        for name in ("market", "peers"):
+            self.assertEqual(gap[name]["halt"]["reason"], "missing_reservation")
+        self.assertIsNone(gap["peers_vs_market"])
+
+    def test_peer_comparisons_require_explicit_judgments_and_original_ranks(self):
+        row = dict(self.a, market="below_prior", peers="below_half", original="below_prior")
+        with self.assertRaises(ValueError):
+            compare(self.view, {252: [row]}, peer_momentum=1)
+        for invalid in (self.a, dict(row, market=None), dict(row, peers=""), dict(row, rank=4)):
+            with self.assertRaises(ValueError):
+                compare(self.view, {252: [invalid]}, peer_momentum=True)
 
     def test_omission_permits_a_later_purchase_and_every_sale_reconciles(self):
         batches = {252: [dict(self.a, score="below_prior")], 253: [self.b]}

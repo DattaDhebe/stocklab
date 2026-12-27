@@ -17,6 +17,19 @@ _POLICY = "confirmed-horizon-accounts-v1"
 _ALLOCATIONS = ("rank", "skip", "optimize")
 _STOPS = ("standard", "adverse")
 _REVIEWS = ("first_close", "second_close")
+_BASELINE = ("original", "confirmed")
+_MOMENTUM = ("market", "peers")
+
+
+def _check_momentum(rows):
+    """Validate the shared shortlist before any account can filter a rank away."""
+    previous = 0
+    for row in rows:
+        rank = row.get("rank")
+        _require(type(rank) is int and previous < rank <= 3 and all(
+            type(row.get(k)) is str and row[k].strip() for k in _MOMENTUM
+        ), "Expected ordered original ranks and explicit market and peer judgments")
+        previous = rank
 
 
 @dataclass(frozen=True)
@@ -44,7 +57,8 @@ def _cohorts(days, schedule, split):
 
 
 class _Pair:
-    def __init__(self, days, cohort, indexes, horizon, length, costs, terms, capital, scenario, notices, detail):
+    def __init__(self, days, cohort, indexes, horizon, length, costs, terms, capital, scenario, notices, detail,
+                 peer_momentum):
         allocation, stop, review = scenario
         self.settings = {"cohort": cohort, "horizon": horizon, "costs": costs, "allocation": allocation,
                          "stop": stop, "review": review, "first_signal": str(days[indexes[0]]),
@@ -58,8 +72,8 @@ class _Pair:
         self.index_open = self.index_close = self.common = self.through = None
         self.index_gap = False
         self.books = {
-            name: Account(capital, terms, allocation, stop == "adverse", notices, name == "confirmed", detail)
-            for name in ("original", "confirmed")
+            name: Account(capital, terms, allocation, stop == "adverse", notices, name, detail)
+            for name in (_BASELINE + _MOMENTUM if peer_momentum else _BASELINE)
         }
 
     def step(self, i, view, batch, period, opened, cache):
@@ -75,10 +89,12 @@ class _Pair:
                 self.index_close = bar.close
         for book in self.books.values():
             book.close(view)
-        if all(book.last == day for book in self.books.values()):
+        # This prefix belongs to the original confirmation comparison only.
+        if all(self.books[name].last == day for name in _BASELINE):
             self.common = {"date": str(day), **{
-                name: {"equity": float(book.equity), "max_drawdown_pct": float(100 * book.drawdown),
-                       "completed": len(book.sales)} for name, book in self.books.items()
+                name: {"equity": float(self.books[name].equity),
+                       "max_drawdown_pct": float(100 * self.books[name].drawdown),
+                       "completed": len(self.books[name].sales)} for name in _BASELINE
             }}
         if i not in self.indexes:
             return
@@ -90,6 +106,15 @@ class _Pair:
             else:
                 book.reserve(view, batch[i], period, cache)
 
+    def _difference(self, accounts, before, after):
+        if not (accounts[before]["complete"] and accounts[after]["complete"]):
+            return None
+        bridge = compare_sales(self.books[before].sales, self.books[after].sales)
+        # compare_sales names the two sides "original" and "confirmed".
+        for side, name in zip(_BASELINE, (before, after), strict=True):
+            _require(bridge.pop(side) == accounts[name]["sales"], "Mismatched settled sales")
+        return bridge
+
     def report(self):
         benchmark = None
         if not self.index_gap and self.index_open is not None and self.due is not None and self.through == self.due:
@@ -97,17 +122,16 @@ class _Pair:
             if value is not None:
                 benchmark = value * 100
         accounts = {name: book.report(self.due, benchmark) for name, book in self.books.items()}
-        complete = all(b["complete"] for b in accounts.values())
-        bridge = None
-        if complete:
-            bridge = compare_sales(self.books["original"].sales, self.books["confirmed"].sales)
-            # Full individual summaries are already present in the corresponding books.
-            for name, account in accounts.items():
-                _require(bridge.pop(name) == account["sales"], "Mismatched settled sales")
+        bridge = self._difference(accounts, "original", "confirmed")
+        complete = bridge is not None
+        extra = {}
+        if "market" in accounts:
+            for before, after in (("original", "market"), ("original", "peers"), ("market", "peers")):
+                extra[f"{after}_vs_{before}"] = self._difference(accounts, before, after)
         return {**self.settings, "due": str(self.due) if self.due else None,
                 "complete": complete, "last_common_close": self.common,
                 "cash_return_pct": 0 if complete else None, "benchmark_return_pct": benchmark,
-                **accounts, "difference": bridge}
+                **accounts, "difference": bridge, **extra}
 
 
 def _notices(view, path):
@@ -121,9 +145,10 @@ def _notices(view, path):
 
 @research_arithmetic()
 def compare_accounts(market, schedule, offers, lengths, terms, capital, options, detail_limit, opened,
-                     *, original_span=None, replay_id=None):
-    """Replay original batches. No upgraded pick can enter through the confirmation rule."""
+                     *, original_span=None, replay_id=None, peer_momentum=False):
+    """Replay the original and confirmed batches, optionally with independent context selectors."""
     _require(isinstance(options, FundingOptions) and schedule, "Expected a planned funded comparison")
+    _require(type(peer_momentum) is bool, "Expected an explicit peer momentum flag")
     days = tuple(market.evidence._source.calendar)
     if original_span is not None:
         days = days[:schedule[0] + original_span]
@@ -134,7 +159,7 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
     initial = _decimal(capital)
     pairs = [
         _Pair(days, group, dates, name, length, cost, model, initial, variant, active[variant[2]],
-              detail_limit if variant == primary else 0)
+              detail_limit if variant == primary else 0, peer_momentum)
         for group, dates in cohorts.items() for name, length in lengths.items()
         for cost, model in terms.items() for variant in variants
     ]
@@ -143,6 +168,10 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
         # Project once for all portfolios and discard after this session.
         view = market.at(i).market(market.min_turnover, selector=market.selector)
         periods = {name: days[i + 1:i + length + 1] for name, length in lengths.items()}
+        if peer_momentum:
+            for name in lengths:
+                if offers[name].get(i) is not None:
+                    _check_momentum(offers[name][i])
         cache = {}
         for pair in pairs:
             if pair.first <= i <= pair.end:
@@ -154,9 +183,9 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
     split = str(options.split_on) if options.split_on else None
     identity = _digest([_POLICY, replay_id, market.evidence.input_id, capital, notices, split,
                         [[p.settings, case["due"], case["benchmark_return_pct"],
-                          *[(case[k]["ledger_id"], case[k]["halt"]) for k in ("original", "confirmed")]]
+                          *[(case[k]["ledger_id"], case[k]["halt"]) for k in p.books]]
                          for p, case in zip(pairs, scenarios, strict=True)]])
-    return {
+    report = {
         "policy": _POLICY, "comparison_id": identity, "initial_cash": capital, "currency": market.evidence.currency,
         "notice_count": len(notices), "notice_input_supplied": options.notices is not None,
         "split_on": split, "scenarios": scenarios,
@@ -169,3 +198,13 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
             "A halt withholds the full comparison. Closed sales before it remain descriptive.",
         ],
     }
+    if peer_momentum:
+        report["peer_momentum"] = True
+        report["limitations"][1] = (
+            "All accounts use original gross estimates and ordinary cost hurdles. Actual costs affect sizing."
+        )
+        report["limitations"][-1] = (
+            "Complete and last_common_close describe original versus confirmed. Each additional comparison "
+            "requires both named accounts to finish. Sales before any halt remain descriptive."
+        )
+    return report

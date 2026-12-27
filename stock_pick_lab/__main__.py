@@ -91,6 +91,7 @@ def parser():
         ("paper-plan", "Estimate a conditional five-session research position"),
         ("compare-strategies", "Compare controls, shared capital and cost stress"),
         ("review-notices", "Compare two delayed issuer reviews with the original funded simulation"),
+        ("review-reactions", "Measure price responses after dated filings and news"),
         ("review-quotes", "Compare fresh independent price observations for the same listings"),
         ("screen", "Rank stocks and explain exclusions"),
         ("pick-stocks", "Compare recent reports, forecasts, direction changes and conditional risk levels"),
@@ -115,7 +116,7 @@ def parser():
         forecast = name in {"prepare-forecasts", "reserve-forecast", "review-forecasts", "forecast-status",
                             "replay-horizons"}
         if not forecast and name not in {"prepare-study", "review-study", "review-notices",
-                                         "prepare-stops", "review-stops", "review-quotes"}:
+                                         "prepare-stops", "review-stops", "review-quotes", "review-reactions"}:
             source.add_argument("--data", type=Path, help="Local daily OHLCV CSV")
         source.add_argument("--evidence", type=Path, help="Versioned local evidence JSON")
         sub.add_argument("--selector", choices=("legacy", "full"), default="legacy")
@@ -141,9 +142,15 @@ def parser():
         if name in {"evaluate", "serve", "reserve-forecast"}:
             sub.add_argument("--snapshot", required=name != "serve", type=Path)
         if name == "serve":
+            sub.add_argument("--reactions", action="store_true",
+                             help="Enable read-only historical filing and news response summaries")
             sub.add_argument("--horizon-replay", action="store_true",
                              help="Enable a read-only historical comparison on a configured horizon book")
+        if name in {"review-reactions", "serve"}:
+            sub.add_argument("--reaction-limit", type=int, help="Latest 0 to 100 groups per sample (default 20)")
         if name in {"replay-horizons", "serve"}:
+            sub.add_argument("--peer-momentum", action="store_true",
+                             help="Compare frozen forecasts with prior market and peer momentum corrections")
             sub.add_argument("--funded-horizons", action="store_true",
                              help="Compare separate shared-cash accounts for original and confirmed forecasts")
             sub.add_argument("--notices", type=Path, help="Optional dated issuer notices for funded accounts")
@@ -326,6 +333,14 @@ def run(args):
     if args.command == "review-notices":
         from .notices import review_notices
         return review_notices(market, args.notices, args.cost_bps, capital)
+    reactions = None
+    if args.command == "review-reactions" or args.command == "serve" and args.reactions:
+        from .reactions import review_reactions
+        reactions = review_reactions(market, detail_limit=20 if args.reaction_limit is None else args.reaction_limit)
+        if args.command == "review-reactions":
+            return reactions
+    elif args.command == "serve" and args.reaction_limit is not None:
+        raise ValueError("Enable --reactions to specify a reaction limit")
     if args.command == "review-quotes":
         return quotes
     if args.command == "capture":
@@ -391,15 +406,16 @@ def run(args):
         if args.command == "replay-horizons" or args.command == "serve" and args.horizon_replay:
             from .horizon_replay import replay_horizons
             comparison = replay_horizons(market, history, reservation_set_id=args.reservation_set_id,
-                                         funding=funding,
+                                         funding=funding, peer_momentum=args.peer_momentum,
                                          detail_limit=args.detail_limit if args.detail_limit is not None else 20)
             if args.command == "replay-horizons":
                 return comparison
         if args.command == "serve":
-            if comparison is None and (args.detail_limit is not None or args.reservation_set_id is not None):
+            if comparison is None and (args.detail_limit is not None or args.reservation_set_id is not None
+                                       or args.peer_momentum):
                 raise ValueError("Specify --horizon-replay with historical replay settings")
             return serve(market, evaluate(market, args.snapshot) if args.snapshot else None,
-                         history=history, quotes=quotes, horizon_replay=comparison)
+                         history=history, quotes=quotes, horizon_replay=comparison, reactions=reactions)
         result = pick_stocks(market, history=history, ticker=args.ticker, limit=args.limit,
                              basis=args.basis, direction=args.direction, change=args.change, updated=args.updated,
                              previous_direction=args.previous_direction, compare_sessions=args.compare_sessions,
