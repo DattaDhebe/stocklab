@@ -79,7 +79,20 @@ drawdown limits and later cash balances are applied separately.
 | `first_review_effect` | First effective withdrawal or close that scheduled a sale |
 | `completed_after_review` and `lost_coverage` | Whether the review gained or lost an observable account balance |
 | `net_difference` | Reviewed ending cash minus control ending cash in local currency, only when both are known |
+| `common_horizon` | Reviewed account versus control through the last five-session window end before either balance becomes unknown |
 | `paired` | Date-block comparison of window returns for settled paths, subject to sample requirements |
+
+Read `normal.first_close.common_horizon` to compare the first review with
+its normal-cost control. Here `baseline` means the control and `alternative`
+means the reviewed account. Repeat for the second review and doubled costs.
+Each pair can have a different `last_common_end`. The top-level
+`common_horizon` compares only the two controls under normal and doubled costs.
+
+If a review avoids a later missing sale, the earlier comparison can still
+describe how much cash each account had before the interruption. Check
+`excluded_windows` and `first_unknown`. The [common endpoint](economics.md#compare-funded-accounts-through-the-same-date)
+is known in hindsight. A partial result never supplies the missing
+full-period `net_difference` or `paired` uncertainty.
 
 An earlier stop or scheduled fifth close takes priority over a new end-of-day
 review. A blocked exit stays unresolved. A review that avoids an unknown exit

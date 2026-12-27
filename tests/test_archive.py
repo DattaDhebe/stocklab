@@ -242,7 +242,7 @@ class ArchiveTests(unittest.TestCase):
         expected = compare_strategies(market, capital=200000)
         comparison = actual["schedule_comparison"]
         self.assertEqual(actual["decision_coverage"]["dates_with_gaps"], 0)
-        for field in ("windows", "first_signal", "last_window_end", "eligible", "excluded",
+        for field in ("windows", "first_signal", "last_window_end", "eligible", "excluded", "common_horizon",
                       "horizon_sessions", "policy", "normal", "doubled"):
             self.assertEqual(comparison[field], expected[field])
         self.assertEqual(comparison["normal"]["top_3"]["selected"], 6)
@@ -250,6 +250,24 @@ class ArchiveTests(unittest.TestCase):
         self.assertEqual(actual["doubled"]["picks"]["wins"], comparison["doubled"]["top_3"]["wins"])
         self.assertIsNotNone(comparison["normal"]["shared_cash"]["max_drawdown_pct"])
         self.assertEqual([json.loads(path.read_text()) for path in paths], data)
+
+    def test_common_horizon_uses_only_scheduled_windows_before_a_missing_sale(self):
+        _, paths = self.scheduled_records([199, 204])
+        path = self.root / "schedule.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        last = data["sessions"][-1]["date"]
+        data["bars"] = [b for b in data["bars"] if b["date"] != last or b["ticker"] == "INDEX:LOCAL"]
+        path.write_text(json.dumps(data), encoding="utf-8")
+        market = load_evidence(path, date.fromisoformat(last)).market()
+        ordinary = review_archive(market, paths)
+        self.assertNotIn("common_horizon", ordinary)
+        scheduled = review_archive(market, paths, scheduled=True)["schedule_comparison"]
+        expected = compare_strategies(market, capital=200000)
+        self.assertEqual(scheduled["common_horizon"], expected["common_horizon"])
+        common = scheduled["common_horizon"]
+        self.assertEqual(common["common_windows"], 1)
+        self.assertEqual(common["last_common_end"], data["sessions"][204]["date"])
+        self.assertIsNone(common["full_return_difference_pp"])
 
     def test_issued_again_after_last_window_preserves_archived_and_scheduled_losses(self):
         data = fixture(count=213)

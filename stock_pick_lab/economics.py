@@ -631,6 +631,19 @@ def _correlation_gate(returns, held):
     return None
 
 
+@dataclass(frozen=True, slots=True)
+class _WindowMark:
+    """Funding state at a scheduled window end, including cumulative activity."""
+    signal: date
+    sessions: tuple[date, ...]
+    cash: Decimal | None
+    completed: int
+    skipped: int
+    unfilled: int
+    wins: int
+    abstentions: int
+
+
 class _Portfolio:
     """Reserve simultaneously at the signal. Release once at the end of the window."""
     def __init__(self, capital):
@@ -639,8 +652,16 @@ class _Portfolio:
         self.block = None
         self.first_halt = None
         self.exposure = []
+        self.marks: list[_WindowMark] = []
         self.turnover = Decimal(0)
         self.gains = self.losses = Decimal(0)
+
+    def _record_mark(self, signal, period):
+        counts = self.stats.states
+        cash = self.cash if self.stats.windows[-1] is not None else None
+        self.marks.append(_WindowMark(signal, tuple(period), cash, counts["completed"],
+                                      counts["skipped"], counts["unfilled"], self.stats.wins,
+                                      self.stats.abstentions))
 
     def step(self, market, index, period, rows, terms, signals, vintage, *, notices=None):
         """Return fills in offer order. Optional notices map listing and issuer to review closes."""
@@ -703,6 +724,7 @@ class _Portfolio:
                 }
             self.block = "unknown_exposure"
             self.stats.windows[-1] = None
+            self._record_mark(day, period)
             return offers
         self.exposure.append(float(sum(f.outlay for f in fills) / self.cash))
         self.turnover += sum(f.turnover for f in fills)
@@ -716,6 +738,7 @@ class _Portfolio:
             self.block = "drawdown_limit"
             self.first_halt = {"signal": day.isoformat(), "assessed_on": period[-1].isoformat(),
                                "unresolved": []}
+        self._record_mark(day, period)
         return offers
 
     def report(self):
@@ -729,6 +752,67 @@ class _Portfolio:
             "cash_profit_factor": float(self.gains / self.losses) if known and self.losses else None,
             "halt": self.block, "first_halt": self.first_halt,
         }
+
+
+def _prefix_account(book, name, count):
+    end = book.marks[count - 1] if count else None
+    peak, drawdown = book.initial, Decimal(0)
+    for mark in book.marks[:count]:
+        peak = max(peak, mark.cash)
+        drawdown = max(drawdown, (peak - mark.cash) / peak)
+    return {
+        "name": name, "selected": end.completed + end.skipped + end.unfilled if end else 0,
+        "completed": end.completed if end else 0, "skipped": end.skipped if end else 0,
+        "unfilled": end.unfilled if end else 0, "wins": end.wins if end else 0,
+        "abstentions": end.abstentions if end else 0,
+        "ending_cash": float(end.cash) if end else None,
+        "cash_change": float(end.cash - book.initial) if end else None,
+        "total_return_pct": _pct(float(end.cash / book.initial - 1)) if end else None,
+        "max_drawdown_pct": _pct(float(drawdown)) if end else None,
+    }
+
+
+def _common_horizon(baseline, alternative, names=("normal", "doubled")):
+    """Compare only the initial run of jointly valued, contiguous five-session windows."""
+    total = len(baseline.marks)
+    if baseline.initial != alternative.initial or len(alternative.marks) != total:
+        raise ValueError("Funded comparison requires equal starting capital and window counts")
+    count, previous = 0, None
+    unknown = []
+    for a, b in zip(baseline.marks, alternative.marks, strict=True):
+        if (a.signal != b.signal or a.sessions != b.sessions or len(a.sessions) != HORIZON
+                or (previous is not None and previous != a.signal)
+                or any(x >= y for x, y in pairwise((a.signal, *a.sessions)))):
+            raise ValueError("Funded comparison requires aligned, consecutive session windows")
+        previous = a.sessions[-1]
+        if not unknown:
+            unknown = [name for name, mark in zip(names, (a, b), strict=True) if mark.cash is None]
+            if not unknown:
+                count += 1
+
+    complete = bool(count) and count == total
+    difference = excess = through = None
+    if count:
+        last = baseline.marks[count - 1]
+        through = last.sessions[-1].isoformat()
+        delta = alternative.marks[count - 1].cash - last.cash
+        difference, excess = float(delta), _pct(float(delta / baseline.initial))
+    return {
+        "status": "complete" if complete else "partial" if count else "no_common_window",
+        "initial_capital": float(baseline.initial), "total_windows": total,
+        "common_windows": count, "excluded_windows": total - count,
+        "excluded_sessions": (total - count) * HORIZON,
+        "first_signal": baseline.marks[0].signal.isoformat() if total else None,
+        "last_common_end": through, "first_unknown": unknown,
+        "first_excluded_end": baseline.marks[count].sessions[-1].isoformat() if unknown else None,
+        "baseline": _prefix_account(baseline, names[0], count),
+        "alternative": _prefix_account(alternative, names[1], count),
+        "common_net_difference": difference, "common_return_difference_pp": excess,
+        "full_net_difference": difference if complete else None,
+        "full_return_difference_pp": excess if complete else None,
+        "limitations": "An interruption sets the cutoff in hindsight. A partial comparison cannot "
+                       "recover full results or measure losses between window ends.",
+    }
 
 
 def _control_sets(watch, day):
@@ -853,5 +937,6 @@ def compare_strategies(market: Market, cost_bps: float | None = None,
         "last_window_end": days[signals[-1] + HORIZON].isoformat() if signals else None,
         "unused_sessions_after_warmup": max(0, len(days) - lookback - len(signals) * HORIZON),
         "normal": normal.report(market.benchmark), "doubled": doubled.report(market.benchmark),
+        "common_horizon": _common_horizon(normal.portfolio, doubled.portfolio),
         "warnings": warnings,
     }

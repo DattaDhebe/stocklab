@@ -8,7 +8,14 @@ from dataclasses import replace
 from pathlib import Path
 
 from .coverage import decision_coverage, decision_gap
-from .economics import FUNDED_POLICY, HORIZON, _mature_sessions, _Portfolio, _terms
+from .economics import (
+    FUNDED_POLICY,
+    HORIZON,
+    _common_horizon,
+    _mature_sessions,
+    _Portfolio,
+    _terms,
+)
 from .evidence import EvidenceMarket, _clock, _day, _label, _require
 from .validation import _digest, _read, paired_uncertainty
 
@@ -107,6 +114,7 @@ class _Arm:
             "completed_after_review": original["ending_cash"] is None and trial["ending_cash"] is not None,
             "lost_coverage": original["ending_cash"] is not None and trial["ending_cash"] is None,
             "net_difference": float(self.book.cash - control.cash) if settled else None,
+            "common_horizon": _common_horizon(control, self.book, ("control", "review")),
             "paired": paired_uncertainty(self.book.stats.windows, control.stats.windows) if settled else None,
         }
 
@@ -166,6 +174,7 @@ def review_notices(market: EvidenceMarket, notices: Path, cost_bps: float | None
                              schedule, float(capital), terms.report()]),
         "windows": len(signals), "eligible": eligible, "offers": offers, "abstentions": abstentions,
         "decision_coverage": decision_coverage(len(signals), gaps),
+        "common_horizon": _common_horizon(controls["normal"], controls["doubled"]),
         "first_signal": log[0][0] if log else None,
         "last_window_end": days[signals[-1] + HORIZON].isoformat() if log else None,
         "verified_accuracy": False, "verified_forward": False, **scenarios,

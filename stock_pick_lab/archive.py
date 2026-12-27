@@ -11,6 +11,7 @@ from .coverage import decision_coverage, decision_gap
 from .economics import (
     HORIZON,
     POLICY,
+    _common_horizon,
     _control_sets,
     _decimal,
     _fill,
@@ -196,6 +197,7 @@ def review_archive(market: Market, snapshots: list[Path], *, scheduled: bool = F
             "policy": POLICY, "horizon_sessions": HORIZON, "windows": len(records),
             "first_signal": report["first_signal"], "last_window_end": period[-1].isoformat(),
             "eligible": eligible, "excluded": excluded,
+            "common_horizon": _common_horizon(books["normal"].portfolio, books["doubled"].portfolio),
         }
         for name, reference in (("normal", normal), ("doubled", doubled)):
             scenario = books[name]

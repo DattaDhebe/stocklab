@@ -48,6 +48,7 @@ class NoticeTests(unittest.TestCase):
                 original = compare_strategies(market)
                 report = review_notices(market, self.notices)
                 self.assertFalse(report["verified_accuracy"])
+                self.assertEqual(report["common_horizon"], original["common_horizon"])
                 self.assertEqual(report["offers"], 2)
                 self.assertEqual(report["schedule"][0]["first_close"], self.sessions[199]["date"])
                 self.assertIsNone(report["schedule"][0]["second_close"])
@@ -57,6 +58,13 @@ class NoticeTests(unittest.TestCase):
                     self.assertEqual(report[cost]["first_close"]["account"]["skipped"], 1)
                     self.assertEqual(report[cost]["first_close"]["withdrawn"], 1)
                     self.assertEqual(report[cost]["second_close"]["account"], control)
+                    for name in ("first_close", "second_close"):
+                        case = report[cost][name]
+                        common = case["common_horizon"]
+                        self.assertEqual(common["status"], "complete")
+                        self.assertEqual(common["full_net_difference"], case["net_difference"])
+                        self.assertEqual(common["baseline"]["ending_cash"], control["ending_cash"])
+                        self.assertEqual(common["alternative"]["ending_cash"], case["account"]["ending_cash"])
                 self.assertEqual(market.context(), report["context"])
 
     def test_late_receipt_cannot_cancel_a_previous_opening(self):
@@ -118,6 +126,31 @@ class NoticeTests(unittest.TestCase):
                          {"actions_unknown": 2, "calendar_expired": 1, "calendar_history_gap": 1})
         self.assertEqual(coverage["gaps"][0]["affected_listings"], 0)
 
+    def test_earlier_settled_review_effect_does_not_value_an_unresolved_control(self):
+        self.manifest["notices"].append(dict(
+            self.event, id="next", published_at=self.sessions[204]["open"],
+            received_at=self.sessions[204]["close"], through=self.sessions[207]["date"]))
+        # Both reviews exit the second position before the missing observation.
+        self.data["bars"].pop(2 * 208)
+        report = self.review()
+        for cost in ("normal", "doubled"):
+            for name in ("first_close", "second_close"):
+                case = report[cost][name]
+                self.assertTrue(case["completed_after_review"])
+                self.assertIsNone(case["net_difference"])
+                self.assertIsNone(case["paired"])
+                common = case["common_horizon"]
+                self.assertEqual(common["first_unknown"], ["control"])
+                self.assertEqual(common["last_common_end"], self.sessions[204]["date"])
+                self.assertEqual(common["first_excluded_end"], self.sessions[209]["date"])
+                self.assertEqual(common["baseline"]["completed"], 1)
+                self.assertEqual(common["alternative"]["completed"], int(name == "second_close"))
+                self.assertIsNone(common["full_net_difference"])
+                if name == "first_close":
+                    self.assertEqual(common["alternative"]["skipped"], 1)
+                    self.assertEqual(common["alternative"]["ending_cash"], 100000)
+                    self.assertEqual(common["common_net_difference"], -common["baseline"]["cash_change"])
+
     def test_missing_exit_and_missing_control_never_create_a_profit_difference(self):
         self.event.update(published_at=self.sessions[199]["open"], received_at=self.sessions[199]["close"],
                           through=self.sessions[202]["date"])
@@ -130,6 +163,8 @@ class NoticeTests(unittest.TestCase):
         for name in ("first_close", "second_close"):
             self.assertIsNone(results[name]["net_difference"])
             self.assertIsNone(results[name]["paired"])
+            self.assertEqual(results[name]["common_horizon"]["status"], "no_common_window")
+            self.assertIsNone(results[name]["common_horizon"]["common_net_difference"])
 
     def test_future_notice_is_invisible_and_events_cannot_cross_issuers(self):
         original = self.review()

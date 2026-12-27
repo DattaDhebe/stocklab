@@ -676,6 +676,108 @@ class OutcomeIdentityTest(unittest.TestCase):
 
 
 class ComparisonTest(unittest.TestCase):
+    def test_common_horizon_stops_both_books_at_the_first_missing_window(self):
+        for missing in ("normal", "doubled"):
+            with self.subTest(missing=missing):
+                tape = Tape(15)
+                if missing == "normal":
+                    # The stressed book reserved fewer lots and can still exit.
+                    tape.cost_bps = 1000
+                    tape.edit(10, volume=3000)
+                else:
+                    # Only the stressed sale price breaches the lower bound.
+                    tape.edit(10, low=99.93)
+                    tape.price_limits = {"XNAS:A": {tape.sessions[209]: (99.92, 110)}}
+                result = compare_strategies(tape)
+                common = result["common_horizon"]
+                self.assertEqual(common["status"], "partial")
+                self.assertEqual(common["first_unknown"], [missing])
+                self.assertEqual(common["common_windows"], 1)
+                self.assertEqual(common["excluded_windows"], 2)
+                self.assertEqual(common["excluded_sessions"], 10)
+                self.assertEqual(common["last_common_end"], tape.sessions[204].isoformat())
+                self.assertEqual(common["first_excluded_end"], tape.sessions[209].isoformat())
+                self.assertIsNone(common["full_net_difference"])
+                self.assertIsNone(common["full_return_difference_pp"])
+                self.assertIsNone(result[missing]["shared_cash"]["ending_cash"])
+                short = Tape()
+                short.cost_bps = tape.cost_bps
+                first = compare_strategies(short)
+                for side, cost in (("baseline", "normal"), ("alternative", "doubled")):
+                    summary = common[side]
+                    self.assertEqual(summary["name"], cost)
+                    self.assertEqual(summary["completed"], 1)
+                    self.assertEqual(summary["ending_cash"], first[cost]["shared_cash"]["ending_cash"])
+                    self.assertAlmostEqual(summary["cash_change"], summary["ending_cash"] - 100000)
+                    self.assertAlmostEqual(summary["max_drawdown_pct"], -summary["total_return_pct"])
+                delta = common["alternative"]["ending_cash"] - common["baseline"]["ending_cash"]
+                self.assertAlmostEqual(common["common_net_difference"], delta)
+                self.assertAlmostEqual(common["common_return_difference_pp"], delta / 1000, 5)
+                tape.edit(15, close=110, high=112)
+                revised = compare_strategies(tape)
+                known = "doubled" if missing == "normal" else "normal"
+                self.assertNotEqual(revised[known]["shared_cash"]["ending_cash"],
+                                    result[known]["shared_cash"]["ending_cash"])
+                self.assertEqual(revised["common_horizon"], common)
+
+    def test_complete_funded_comparison_retains_cash_days_and_drawdown_halts(self):
+        tape = Tape(15)
+        for offset in (2, 7):
+            tape.edit(offset, open=10, low=9, high=11, close=10)
+        result = compare_strategies(tape)
+        common = result["common_horizon"]
+        self.assertEqual(common["status"], "complete")
+        self.assertEqual(common["common_windows"], 3)
+        self.assertEqual(common["first_unknown"], [])
+        self.assertEqual(common["last_common_end"], tape.sessions[-1].isoformat())
+        self.assertEqual(common["common_net_difference"], common["full_net_difference"])
+        self.assertEqual(common["common_return_difference_pp"], common["full_return_difference_pp"])
+        for side, cost in (("baseline", "normal"), ("alternative", "doubled")):
+            book = result[cost]["shared_cash"]
+            for field in ("selected", "completed", "skipped", "unfilled", "wins", "abstentions",
+                          "ending_cash", "total_return_pct", "max_drawdown_pct"):
+                self.assertEqual(common[side][field], book[field])
+        idle = compare_strategies(Tape(5, ()))["common_horizon"]
+        self.assertEqual(idle["baseline"]["abstentions"], 1)
+        self.assertEqual(idle["full_net_difference"], 0)
+
+    def test_no_common_window_cannot_infer_zero_from_opening_cash(self):
+        for length in (4, 10):
+            tape = Tape(length)
+            del tape.series["XNAS:A"][tape.sessions[200]]
+            common = compare_strategies(tape)["common_horizon"]
+            self.assertEqual(common["common_windows"], 0)
+            self.assertIsNone(common["last_common_end"])
+            self.assertIsNone(common["common_net_difference"])
+            self.assertIsNone(common["full_net_difference"])
+            self.assertIsNone(common["baseline"]["ending_cash"])
+            self.assertIsNone(common["alternative"]["max_drawdown_pct"])
+            if length == 10:
+                self.assertEqual(common["first_unknown"], ["normal", "doubled"])
+                self.assertEqual(common["first_excluded_end"], tape.sessions[204].isoformat())
+            else:
+                self.assertIsNone(common["first_excluded_end"])
+
+    def test_common_horizon_requires_aligned_contiguous_windows_and_equal_capital(self):
+        from stock_pick_lab.economics import _common_horizon
+
+        tape = Tape(15)
+
+        def book(indices, capital=100000):
+            portfolio = _Portfolio(capital)
+            for i in indices:
+                portfolio.step(tape, i, tape.sessions[i+1:i+6], [], _terms(tape, None, capital),
+                               tape.series, None)
+            return portfolio
+
+        for left, right in [
+            (book([199]), book([])), (book([199]), book([204])),
+            (book([199]), book([199], 200000)), (book([199, 203]), book([199, 203])),
+            (book([199, 209]), book([199, 209])),
+        ]:
+            with self.assertRaises(ValueError):
+                _common_horizon(left, right)
+
     def test_scheduled_review_matches_itemized_costs_and_detects_changed_manifest_terms(self):
         data = fixture(count=205)
         del data["cost_bps"]

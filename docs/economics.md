@@ -212,4 +212,40 @@ No cash from failed entries is recycled into lower ranks in the same window.
   including fees. `gross_turnover_pct` sums both sides' slipped transaction
   values over initial capital. `cash_profit_factor` uses amounts gained and lost.
 
+## Compare funded accounts through the same date
+
+`common_horizon` compares the normal-cost funded account (`baseline`) with
+the doubled-cost account (`alternative`). A [scheduled archive](archive.md)
+includes the same comparison under `schedule_comparison`. Overlapping or
+unscheduled snapshots do not define a funded path.
+
+Each observation is the cash balance after a complete five-session window.
+The accounts must start with equal capital and use the same consecutive
+windows. Stop both comparisons **before the first window with an unknown
+balance on either side**. A known cash balance after a drawdown halt or an
+abstention remains usable.
+
+| Field | How to read it |
+| --- | --- |
+| `status` | `complete`, `partial` or `no_common_window`. Check `total_windows` to distinguish insufficient history from an immediate interruption. |
+| `last_common_end` | Last session with two usable balances. Both accounts use this endpoint for every metric in the comparison. |
+| `first_unknown`, `first_excluded_end` | Accounts missing a balance at the first excluded window end and the date of that endpoint. Check each account's `first_halt` for the specific reason and session. |
+| `common_windows`, `excluded_windows`, `excluded_sessions` | Windows retained and the rest of the scheduled observations removed from both paths. Each omitted window covers five supplied sessions. |
+| `baseline`, `alternative` | Counts through the common endpoint, ending cash, change from starting capital, total return and peak-to-window-end drawdown. The running peak includes starting cash. |
+| `common_net_difference`, `common_return_difference_pp` | Alternative minus baseline through the common endpoint, in local currency and percentage points. |
+| `full_net_difference`, `full_return_difference_pp` | The same differences over every scheduled window. Both stay null unless the comparison is complete. |
+
+For example, if one sale is unresolved during the second of three windows,
+keep only the first window and exclude ten sessions from both accounts.
+Even a completed sale in the interrupted window falls outside these counts.
+If the first window is already unknown, the report withholds both paths'
+cash, returns, drawdowns and differences. Starting capital alone gives no
+observed return.
+
+The simulation never inserts a daily valuation, forces an exit or carries an
+earlier balance into an unknown window. The cutoff depends on later events,
+so it cannot guide a trading date or support extrapolation. Check
+`decision_coverage` separately. A known cash balance can coexist with missing
+data that affected an earlier screen.
+
 All outputs are hypothetical. Synthetic examples test mechanics only.
