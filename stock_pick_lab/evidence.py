@@ -586,7 +586,9 @@ class EvidenceMarket(Market):
 
     def reproject(self):
         """Rebuild derived views from the loaded manifest before auditing an archive."""
-        inputs = Evidence(self.evidence._source, self.evidence.as_of, self.evidence.cutoff)
+        # On a non-session date the implicit decision belongs to the last session.
+        cutoff = None if self.evidence.cutoff == self.evidence.standard_decision else self.evidence.cutoff
+        inputs = Evidence(self.evidence._source, self.evidence.as_of, cutoff)
         return inputs.market(self.min_turnover, selector=self.selector)
 
     def __init__(self, evidence, min_turnover, selector):

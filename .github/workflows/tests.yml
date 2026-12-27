@@ -28,6 +28,7 @@ jobs:
           stock-pick-lab prepare-study --evidence next.evidence.json --as-of 2025-12-15 --selector full --windows 2 --output pilot.study.json
           stock-pick-lab demo --format forecasts --market japan --output practice > practice.json
           study_id=$(python -c 'import json; print(json.load(open("practice.json"))["study_id"])')
+          stock-pick-lab pick-stocks --evidence practice/demo.evidence.json --selector full --as-of 2025-12-24 --book practice/demo.forecast-book --study-id "$study_id" --basis forecast --previous-direction rise --direction non_rise --limit 1
           stock-pick-lab review-forecasts --evidence practice/demo.evidence.json --selector full --as-of 2025-12-31 --book practice/demo.forecast-book --study-id "$study_id"
           stock-pick-lab compare-strategies --evidence demo.evidence.json --selector full --as-of 2025-12-31
           stock-pick-lab setup --agent codex --skill --apply

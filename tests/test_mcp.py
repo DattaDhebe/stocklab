@@ -41,6 +41,10 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
             "evaluate_forward": {},
             "market_overview": {},
             "screen_stocks": {"limit": 3},
+            "pick_stocks": {"ticker": "NSE:ALPHA", "limit": 3, "direction": "any",
+                            "basis": "combined", "change": "any", "updated": "any", "previous_direction": "any",
+                            "news_days": 7, "report_days": 90, "compare_sessions": 5, "gross_move_pct": .4,
+                            "min_rise_probability": 0.5, "reward_risk": 2, "cost_bps": 20, "capital": 100000},
             "analyze_stock": {"ticker": "NSE:ALPHA"},
             "backtest_picks": {"limit": 3, "horizon": 5, "cost_bps": 20.0},
         }
@@ -51,6 +55,10 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
             ("paper_plan", {"ticker": "NSE:ALPHA", "gross_move_pct": True}),
             ("paper_plan", {"ticker": "NSE:ALPHA", "gross_move_pct": -100}),
             ("screen_stocks", {"limit": 0}),
+            ("pick_stocks", {"compare_sessions": True}),
+            ("pick_stocks", {"reward_risk": 0}),
+            ("pick_stocks", {"gross_move_pct": -100}),
+            ("pick_stocks", {"direction": "buy"}),
             ("analyze_stock", {}),
             ("analyze_stock", {"ticker": "XNAS:ALPHA"}),
             ("backtest_picks", {"horizon": 0}),
@@ -91,7 +99,7 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("cost_sensitivity", decoded["paper_plan"])
         self.assertFalse(decoded["data_health"]["feed_verified"])
         for name, args in valid.items():
-            if name in {"compare_strategies", "paper_plan", "data_health", "explain_rejection"}:
+            if name in {"compare_strategies", "paper_plan", "data_health", "explain_rejection", "pick_stocks"}:
                 flags = [x for k, v in args.items() for x in (f"--{k.replace('_', '-')}", str(v))]
                 cli = [*CLI, name.replace("_", "-"), *self.snapshot, *flags]
                 raw = await asyncio.to_thread(subprocess.check_output, cli, timeout=30)
@@ -101,6 +109,32 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(decoded["analyze_stock"]["ticker"], "NSE:ALPHA")
         self.assertGreater(decoded["backtest_picks"]["windows"], 0)
         self.assertEqual(decoded["backtest_picks"]["benchmark"]["ticker"], "INDEX:NIFTY50")
+
+    async def test_forecast_comparison_stays_bound_to_the_original_book(self):
+        folder = Path(self.snapshot[1]).parent / "forecasts"
+        info = json.loads(await asyncio.to_thread(subprocess.check_output, [
+            *CLI, "demo", "--format", "forecasts", "--output", str(folder), "--market", "us"
+        ], timeout=45))
+        args = ["--as-of", "2025-12-24", "--evidence", info["evidence"], "--selector", "full",
+                "--book", info["book"], "--study-id", info["study_id"]]
+        params = StdioServerParameters(command=CLI[0], args=[*CLI[1:], "serve", *args])
+        async with stdio_client(params) as streams, ClientSession(*streams) as client:
+            await client.initialize()
+            query = {"ticker": "XNAS:SPL_THIN", "basis": "forecast"}
+            first = await client.call_tool("pick_stocks", query)
+            self.assertFalse(first.isError)
+            pick, = first.structuredContent["matches"]
+            self.assertEqual(pick["forecast_change_pp"], -20)
+            self.assertEqual(pick["current"]["direction"], "non_rise")
+            self.assertIsNone(pick["current"]["levels"])
+            self.assertFalse(pick["track_record"]["verified_accuracy"])
+            self.assertIsNotNone(pick["previous"]["levels"]["scenarios"])
+            (Path(info["book"]) / "plan.study.json").write_text("{}")
+            # SDK versions may reject or ignore undeclared options. They cannot redirect a query.
+            attempted = await client.call_tool("pick_stocks", {**query, "book": "other"})
+            self.assertTrue(attempted.isError or attempted.structuredContent == first.structuredContent)
+            again = await client.call_tool("pick_stocks", query)
+            self.assertEqual(first.structuredContent, again.structuredContent)
 
     async def test_forward_is_bound_before_clients_connect(self):
         path = Path(self.snapshot[1]).with_suffix(".snapshot.json")

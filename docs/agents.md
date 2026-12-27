@@ -1,6 +1,6 @@
 # Connect an agent to Stock Pick Lab
 
-The local MCP server gives an agent nine read-only research tools. An optional project rule or skill tells it when to call them. You can use the tools without changing any project instructions.
+The local MCP server gives an agent ten read-only research tools. An optional project rule or skill tells it when to call them. You can use the tools without changing any project instructions.
 
 ## 1. Prepare a synthetic snapshot
 
@@ -78,6 +78,7 @@ Start a fresh session and use `/mcp` in Codex or Claude Code to check the server
 | --- | --- |
 | `market_overview()` | Snapshot date and market coverage |
 | `screen_stocks(limit=5)` | Ranked candidates and exclusions |
+| `pick_stocks(basis="technical", direction="rise", compare_sessions=5, limit=2)` | Changes from five sessions ago, conditional entry, stop, target and cost scenarios |
 | `analyze_stock(ticker="XNAS:ALPHA")` | Reasons and any hypothetical risk levels |
 | `backtest_picks(limit=3, horizon=5, cost_bps=20.0)` | Historical sample, costs and comparisons |
 | `data_health()` | Input ID, venue, number of listings with complete history, coverage and limitations |
@@ -93,6 +94,14 @@ For a dated study, replace `--data /path/demo.csv` with `--evidence /path/demo.e
 > Compare the top three to their eligible pool and benchmark. Count missed entries, unresolved sales and profitable fills. What changed when costs doubled? Keep the funded account separate.
 
 The demo should report a 2025-12-31 cutoff. If the agent cannot call the tools, check its MCP status, executable path, CSV path and installed MCP extra. If the shortlist is empty, ask why the candidates failed the checks. A ranking score does not measure future success.
+
+## Compare forecasts and recent reports
+
+For [the forecast example](picks.md), start the server with the dated evidence file, `--selector full`, `--as-of 2025-12-24`, `--book` and `--study-id`. Only the person starting the server chooses the files. Restart the server to include new evidence or predictions. The CSV demo provides technical signals only.
+
+> Use pick_stocks with basis forecast, previous direction rise and current direction non_rise. Explain how the recorded probability changed. Then compare the same ticker using combined signals. Separate changes in the filings, recent news and price trend. Show the number of completed earlier calls and any missing outcomes.
+
+> Find fall signals, including excluded stocks. Then check which stocks received new reports over five sessions. Explain a mixed result and show why a long position would be withheld.
 
 ## Optional project instructions
 
@@ -110,7 +119,7 @@ stock-pick-lab setup --agent codex --apply
 | `gemini` | `GEMINI.md` |
 | `copilot` | `.github/copilot-instructions.md` |
 
-Setup appends a single marked paragraph to a UTF-8 file. Codex and Cursor share one paragraph. Repeating setup leaves it in place. Review the change and start a new session with project instructions enabled.
+Setup appends a single marked paragraph to a UTF-8 file. Codex and Cursor share one paragraph. Setup can update the previous intact paragraph on explicit application. Repeating setup leaves the current version in place. Review the change and start a new session with project instructions enabled.
 
 To use the packaged [skill](../skills/stock-pick-lab/) alone, preview and then install it. Choose `codex` for [`.agents/skills/`](https://developers.openai.com/codex/skills) or `claude` for [`.claude/skills/`](https://code.claude.com/docs/en/skills). Both commands work with the installed wheel. Neither registers the MCP connection.
 

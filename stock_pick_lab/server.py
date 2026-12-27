@@ -1,11 +1,12 @@
 """Small, fixed-snapshot MCP surface. No file or network tools."""
 
-from . import economics
+from . import economics, picks
+from .history import ForecastHistory
 from .replay import backtest
 from .research import Market
 
 
-def serve(market: Market, forward: dict | None = None) -> None:
+def serve(market: Market, forward: dict | None = None, *, history: ForecastHistory | None = None) -> None:
     try:
         from mcp.server.fastmcp import FastMCP
         from mcp.types import ToolAnnotations
@@ -17,7 +18,8 @@ def serve(market: Market, forward: dict | None = None) -> None:
 
     server = FastMCP("Stock Pick Lab", log_level="WARNING", instructions=(
         "Use data_health and market_overview first. Quote the data date, scope and limitations. "
-        "Ranks are not probabilities. Only report historical simulated results. "
+        "Use pick_stocks for direction changes, filings, news and conditional risk scenarios. "
+        "Separate recorded forecasts from research signals. Label all simulated results. "
         "Never place orders or treat synthetic data as market history."
     ))
     readonly = ToolAnnotations(readOnlyHint=True, destructiveHint=False,
@@ -64,6 +66,29 @@ def serve(market: Market, forward: dict | None = None) -> None:
     def screen_stocks(limit: StrictInt = 5) -> schema.Screen:
         """Rank eligible listings, show up to 1–50 WATCH rows and summarize exclusions."""
         return schema.Screen.model_validate(market.screen(limit))
+
+    @server.tool(annotations=readonly)
+    def pick_stocks(ticker: str | None = None, limit: StrictInt = 5, basis: picks.Basis = "combined",
+                    direction: picks.Direction = "any", change: picks.Change = "any", updated: picks.Updated = "any",
+                    previous_direction: picks.Direction = "any",
+                    compare_sessions: StrictInt | None = None, report_days: StrictInt = 120, news_days: StrictInt = 7,
+                    min_rise_probability: StrictFloat | None = None, reward_risk: StrictFloat = 2.0,
+                    capital: StrictFloat = 100000.0, cost_bps: StrictFloat | None = None,
+                    gross_move_pct: StrictFloat | None = None) -> schema.Picks:
+        """Compare latest and prior signals, filings and news. Inspect one ticker or filter the full market.
+
+        Use updated for events since the comparison date. Only recorded forecasts have probabilities.
+        Long setups include illustrative targets, stop-loss and alternative price and cost scenarios.
+        Use gross_move_pct to test one assumed percentage move at fixed and resized quantities.
+        """
+        result = picks.pick_stocks(
+            market, history=history, ticker=ticker, limit=limit, basis=basis, direction=direction, change=change,
+            updated=updated, previous_direction=previous_direction, compare_sessions=compare_sessions,
+            report_days=report_days, news_days=news_days,
+            min_rise_probability=min_rise_probability, reward_risk=reward_risk, capital=capital, cost_bps=cost_bps,
+            gross_move_pct=gross_move_pct,
+        )
+        return schema.Picks.model_validate(result)
 
     @server.tool(annotations=readonly)
     def analyze_stock(ticker: str) -> schema.Analysis:

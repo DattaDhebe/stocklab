@@ -1,14 +1,21 @@
 # Stock Pick Lab
 
-**Give your AI agent a stock screener it can explain and a historical test you can repeat.**
+**Market analysis and stock picking for AI agents.** Compare the latest signals with earlier forecasts, trace a change to company reports or price action, and stress-test a hypothetical position before drawing conclusions.
 
-[Connect an agent](docs/agents.md) · [Import prices](docs/data.md) · [Dated evidence](docs/evidence.md) · [Screening rules](docs/method.md) · [Compare strategies](docs/economics.md) · [MIT license](LICENSE)
+[Connect an agent](docs/agents.md) · [Compare stock picks](docs/picks.md) · [Import prices](docs/data.md) · [Dated evidence](docs/evidence.md) · [Screening rules](docs/method.md) · [Compare strategies](docs/economics.md) · [MIT license](LICENSE)
 
-Ask a question like this after connecting a local data file.
+Try this with the [fictional forecast example](docs/picks.md).
 
-> Which stocks passed the screen at the last close? Explain why the top two ranked differently. Compare the top three with the full eligible group over five sessions. Then double the costs and tell me what changed.
+> Which stocks changed direction since the previous forecast? Show me what changed in the latest filings and news. For each eligible rise signal, explain the entry range, stop and target. What if the stock opens too high, gaps through the stop or cannot be sold? How did earlier calls perform after costs?
 
-Stock Pick Lab reads local files. Use one exchange at a time to keep dates, quote units and costs consistent. The Python CLI works offline after installation. The optional [Model Context Protocol server](docs/agents.md) lets agents use the same calculations.
+Stock Pick Lab reads local files. Use one exchange at a time to keep dates, quote units and costs consistent. The Python CLI works offline after installation. The optional [Model Context Protocol server](docs/agents.md) gives agents the same calculations through ten read-only tools.
+
+| Research question | Start here |
+| --- | --- |
+| Is the market broad or concentrated? | Check [market breadth](docs/agents.md), benchmark strength and [issuer exposure](docs/exposure.md) across currencies. |
+| Why did a pick change? | Compare [two decision dates](docs/picks.md), including rejected stocks, conflicting evidence and missing forecasts. |
+| Could the position have been filled? | Check [lot sizes, limits and costs](docs/economics.md), [issuer notices](docs/notices.md) and unresolved exits. |
+| Did the model add value? | Audit [original predictions](docs/forecasts.md) against simple controls. Compare [profitable fills](docs/shortlist.md) separately from correct price calls. |
 
 ## Try a fictional market
 
@@ -21,6 +28,7 @@ python -m pip install ".[mcp]"
 stock-pick-lab demo --market us --output demo.csv
 stock-pick-lab overview --data demo.csv --as-of 2025-12-31 --benchmark INDEX:DEMO_US
 stock-pick-lab screen --data demo.csv --as-of 2025-12-31 --benchmark INDEX:DEMO_US --limit 3
+stock-pick-lab pick-stocks --data demo.csv --as-of 2025-12-31 --benchmark INDEX:DEMO_US --basis technical --direction rise --compare-sessions 5 --limit 2
 stock-pick-lab analyze --ticker XNAS:ALPHA --data demo.csv --as-of 2025-12-31 --benchmark INDEX:DEMO_US
 stock-pick-lab backtest --data demo.csv --as-of 2025-12-31 --benchmark INDEX:DEMO_US --limit 3 --horizon 5 --cost-bps 20
 ```
@@ -35,6 +43,7 @@ Try a second example with issuer identities, local session times, a shortened se
 stock-pick-lab demo --market uk --format evidence --output uk.evidence.json
 stock-pick-lab data-health --evidence uk.evidence.json --as-of 2025-12-31 --selector full
 stock-pick-lab screen --evidence uk.evidence.json --as-of 2025-12-31 --selector full --limit 3
+stock-pick-lab pick-stocks --evidence uk.evidence.json --as-of 2025-12-31 --selector full --direction fall
 stock-pick-lab analyze --evidence uk.evidence.json --as-of 2025-12-31 --selector full --ticker XLON:ALPHA
 stock-pick-lab compare-strategies --evidence uk.evidence.json --as-of 2025-12-31 --selector full
 ```
@@ -70,6 +79,7 @@ stock-pick-lab serve --data demo.csv --exchange XNAS --as-of 2025-12-31 --benchm
 | --- | --- |
 | `market_overview` | Data cutoff, exchange, coverage and breadth above the 50- and 200-session averages |
 | `screen_stocks` | Ranked watchlist, component scores and reasons for exclusion |
+| `pick_stocks` | Current and previous direction, report updates, forecast history, conditional entry, stop, target and six scenarios |
 | `analyze_stock` | Trend, momentum, volatility, volume, benchmark strength and hypothetical risk levels |
 | `backtest_picks` | After-cost hit rate, sample size, drawdown, uncertainty and comparisons with the eligible pool and benchmark |
 | `data_health` | Coverage, missing sessions, provenance and unresolved observations |

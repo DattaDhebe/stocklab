@@ -1,0 +1,117 @@
+# Compare stock picks across two decisions
+
+Use `pick_stocks` to answer three questions together. What does the evidence suggest today? What changed since the previous decision? How did earlier predictions for this issuer perform?
+
+The tool runs locally against one snapshot. It reads supplied prices, reviewed filings, scored news and optional [recorded forecasts](forecasts.md). It cannot download fresh reports, infer a probability from a rank, train a model or place an order.
+
+## Try a reversal in a fictional market
+
+Run this Python example after [installation](../README.md) in a directory without an existing `practice` folder. The generated forecasts alternate between two invented probabilities.
+
+```python
+import json
+import subprocess
+
+def lab(*args):
+    return json.loads(subprocess.check_output(["stock-pick-lab", *args]))
+
+demo = lab("demo", "--format", "forecasts", "--market", "us", "--output", "practice")
+inputs = ["--evidence", demo["evidence"], "--selector", "full", "--as-of", "2025-12-24",
+          "--book", demo["book"], "--study-id", demo["study_id"]]
+reversals = lab("pick-stocks", *inputs, "--basis", "forecast",
+                "--previous-direction", "rise", "--direction", "non_rise")
+for row in reversals["matches"]:
+    print(row["ticker"], row["forecast_change_pp"], row["change"])
+
+report = lab("pick-stocks", *inputs, "--ticker", "XNAS:SPL_THIN", "--gross-move-pct", "0.4")
+stock = report["matches"][0]
+print(stock["previous"]["signals"], stock["current"]["signals"])
+print(stock["track_record"]["coverage"])
+levels = stock["current"]["levels"]
+if levels:
+    print(levels["entry_low"], levels["entry_high"], levels["stop_loss"], levels["target"])
+    print(levels["scenarios"]["custom"])
+print(["stock-pick-lab", "serve", *inputs])
+```
+
+For `XNAS:SPL_THIN`, the recorded probability of a rise drops from 0.60 on December 23 to 0.40 on December 24. That is **−20 percentage points**. With the forecast alone the signal changes from `rise` to `non_rise`. The forecast cannot distinguish a flat price from a decline. The combined view still leans toward a rise. Inspect its other votes before explaining the disagreement.
+
+The last line prints the arguments for the [MCP server](agents.md). Use absolute paths when configuring a client. On startup the server verifies the study and elapsed records against the chosen snapshot, then keeps them in memory. Restart with new inputs to refresh. Local checks cannot prove when a record was created. A missing scheduled forecast stays missing even when the preceding one was favorable.
+
+You can also use the generated evidence file alone. These two commands need no forecast book.
+
+```sh
+stock-pick-lab pick-stocks --evidence practice/demo.evidence.json --selector full --as-of 2025-12-24 --direction fall
+stock-pick-lab pick-stocks --evidence practice/demo.evidence.json --selector full --as-of 2025-12-24 --updated news --compare-sessions 5
+```
+
+## Ask an agent
+
+| Question | Arguments for `pick_stocks` |
+| --- | --- |
+| Which rise signals were mixed five sessions ago? | `previous_direction="mixed", direction="rise", compare_sessions=5` |
+| Did a newly reviewed financial statement change the outlook? | `basis="reports", updated="filing", compare_sessions=10` |
+| Which stocks weakened after fresh news? | `change="weakened", updated="news", news_days=3` |
+| Which stocks have both an upward trend and a recorded rise probability of at least 0.6? | `basis="technical", direction="rise", min_rise_probability=0.6` |
+| Which forecast disappeared? | `basis="forecast", change="lost"` |
+| Which stocks show downside evidence, including screen exclusions? | `direction="fall"` |
+| Would a 0.4% move still cover costs? | `ticker="XNAS:SPL_THIN", gross_move_pct=0.4, capital=100000, reward_risk=2` |
+
+Use the CLI command `pick-stocks` with hyphens in place of underscores, for example `--previous-direction rise`. The file and study arguments belong to the CLI or server startup only.
+
+## Interpret the comparison
+
+Use the decision dates, exchange, price units and data gaps first. The original [screen](method.md) still controls eligibility. Without direction, change, update or ticker filters, results contain only `WATCH` stocks with an available opinion. Explicit filters can surface `NO_TRADE` listings for diagnosis. A CSV supports the technical view. Use [dated evidence](evidence.md) for issuer identity and disclosures.
+
+Each known input contributes +1, 0 or −1. Missing inputs contribute no vote.
+
+| Input | Positive or negative signal |
+| --- | --- |
+| Technical | Close above the 50-session average, above the 200-session average, with positive 63-session momentum. Reverse all three conditions for a decline. |
+| Filing | Year-over-year revenue growth and the change in net profit agree in sign on comparable reports. A disagreement is neutral. |
+| News | Sign of the mean supplied score for the latest visible versions of recent stories. |
+| Forecast | A recorded probability of a rise of at least 0.5 counts as positive. A lower value means flat or down. |
+
+A positive balance gives `rise`. A negative balance gives `fall` only when the votes excluding the forecast are negative in total. Otherwise the negative result is `non_rise`. A tie is `mixed`. Missing inputs or blocked history can produce `unavailable`. These are descriptive rules with equal weights. They have no verified predictive accuracy.
+
+Check `direction_counts` for the full population and `matched` before the result limit. Available signals come first. The usual sort favors eligible names and higher balances. Downside queries prioritize lower balances across eligibility groups. Ties use evidence count, the selected forecast probability when available, screen score and ticker. Read `screen_status` and `reasons` on every row.
+
+| Parameter | Meaning and default |
+| --- | --- |
+| `ticker`, `limit` | Optional exchange-qualified symbol. Show 5 matches by default, from 1 to 50. |
+| `basis` | `combined` uses all available inputs. Choose `technical`, `reports` for filing and news, or `forecast` for the recorded model alone. |
+| `direction`, `previous_direction` | `any`, `rise`, `fall`, `non_rise`, `mixed` or `unavailable`. A previous-direction filter requires a comparable previous row. |
+| `change` | `any`, `new`, `improved`, `weakened`, `unchanged`, `lost` or `unavailable`. Compares balances, then the probability change if the forecast is part of the basis. |
+| `compare_sessions` | Optional lookback of 1–10,000 supplied sessions. Defaults to the preceding scheduled forecast date with a book, otherwise one session. |
+| `updated` | `any`, `filing`, `news` or `either`. A currently visible review, relevant restatement or story must have become known after the earlier cutoff for an update to count. |
+| `report_days`, `news_days` | Filing review age up to 120 exchange-local days (1–730), subject to the evidence age limit. News published within the trailing 7 days (1–90 days of 24 hours each). |
+| `min_rise_probability` | Optional inclusive floor from 0 to 1 on the current recorded probability. Missing forecasts never pass this filter. |
+| `capital`, `cost_bps` | Scenario budget of 100,000 in local currency. Defaults to the venue fee settings or 20 round-trip basis points for CSV. Leave the override unset for itemized fees. |
+| `reward_risk`, `gross_move_pct` | Illustrative target multiple of 2 (0.1–10). Optional assumed raw price move in percent, greater than −100 and at most 1,000. |
+
+Inspect `changed_signals`, `added_signals`, `lost_signals`, `filing_updated` and `news_updated` together. A negative story expiring can improve the balance with no new information. A revised filing can leave the sign unchanged. Check the review and comparison dates inside `reports`. A change of issuer invalidates the prior comparison.
+
+## Read the price scenarios
+
+Only a `WATCH` listing with a `rise` signal receives long levels. The reference is the decision close. The next open and slipped entry must fit a ±0.5% band. The chart target adds the risk multiple times the distance from the close to the stop. A conditional size observes the lot, budget, volume and planned loss limits in the [economic policy](economics.md). Missing costs withhold funded amounts.
+
+Read the six cases under both `normal` and `doubled`. Assume an opening at the reference for the sale cases. Each row is a separate illustration.
+
+| Case | Assumption |
+| --- | --- |
+| `bull` | Sale at the illustrative target |
+| `flat` | Sale at the raw opening price, with costs still charged |
+| `bear` | Sale at the stop |
+| `adverse_gap` | Sale 5% below the stop, potentially exceeding planned risk |
+| `above_band` | Opening 1% above the reference, entry refused |
+| `illiquid_exit` | Sale blocked after entry, net result unknown |
+
+For a custom move, compare `custom.normal` with `custom.doubled_same_quantity` to isolate costs. That quantity may violate the stressed budget. Check `custom.doubled_resized` for the new size or a refusal. Breaking even covers costs but earns no profit. The five-session simulation uses its stop or fifth close and ignores the chart target. Daily bars cannot establish a sequence of intraday trades.
+
+## Learn from previous calls
+
+Read `track_record` when a book is attached. It uses the study's original budget and charges even if you change the chart assumptions. It keeps disjoint five-session windows for the current issuer, including missed, pending, excluded and abstained observations. A missed window occupies its full slot.
+
+Compare `direction.normal.scored` with the frozen prior and the always-non-rise baseline. Check the Brier score, precision and recall. Then inspect `economics.normal.calls` and `economics.doubled.calls` for completed profitable fills, unresolved exits and net results. The calls include all recorded probabilities of at least 0.5 for this issuer. A partial completed subtotal cannot replace a missing full result.
+
+Use `review.reasons` to find missing evidence, weak baseline comparisons and cost sensitivity. Run [the full shortlist review](shortlist.md) for paired controls and [the funded study](study.md) for portfolio drawdown. Freeze any proposed change before evaluating it on new data. This comparison never rewrites earlier predictions or automatically promotes a model.

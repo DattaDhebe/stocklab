@@ -11,6 +11,7 @@ from .data import collect, read_bars
 from .demo import DEMO_MARKETS, write_demo
 from .economics import compare_strategies, paper_plan
 from .evidence import load_evidence
+from .picks import BASES, CHANGES, DIRECTIONS, UPDATES, pick_stocks
 from .replay import backtest
 from .research import Market
 from .server import serve
@@ -62,6 +63,7 @@ def parser():
         ("compare-strategies", "Compare controls, shared capital and cost stress"),
         ("review-notices", "Compare two delayed issuer reviews with the original funded simulation"),
         ("screen", "Rank stocks and explain exclusions"),
+        ("pick-stocks", "Compare recent reports, forecasts, direction changes and conditional risk levels"),
         ("analyze", "Explain one listing in detail"),
         ("backtest", "Evaluate historical decisions"),
         ("capture", "Record the complete candidate set for a later comparison"),
@@ -93,11 +95,27 @@ def parser():
                              help="Defaults to target for CSV and economic for evidence")
         if name == "review-notices":
             sub.add_argument("--notices", required=True, type=Path)
-        if name == "paper-plan":
+        if name in {"paper-plan", "pick-stocks"}:
             sub.add_argument("--gross-move-pct", type=float,
                              help="Hypothetical percentage move from raw open to sale for a cost comparison")
         if name in {"evaluate", "serve", "reserve-forecast"}:
             sub.add_argument("--snapshot", required=name != "serve", type=Path)
+        if name in {"serve", "pick-stocks"}:
+            sub.add_argument("--book", type=Path, help="Preload a private forecast directory with --study-id")
+            sub.add_argument("--study-id", help="Pinned SHA-256 of the forecast plan")
+        if name == "pick-stocks":
+            sub.add_argument("--ticker", help="Inspect one EXCHANGE:SYMBOL, including excluded stocks")
+            sub.add_argument("--limit", type=int, default=5)
+            sub.add_argument("--basis", choices=BASES, default="combined")
+            sub.add_argument("--direction", choices=DIRECTIONS, default="any")
+            sub.add_argument("--previous-direction", choices=DIRECTIONS, default="any")
+            sub.add_argument("--change", choices=CHANGES, default="any")
+            sub.add_argument("--updated", choices=UPDATES, default="any")
+            sub.add_argument("--compare-sessions", type=int, help="Look back this many trading sessions")
+            sub.add_argument("--report-days", type=int, default=120)
+            sub.add_argument("--news-days", type=int, default=7)
+            sub.add_argument("--min-rise-probability", type=float, help="Require a recorded score from 0 to 1")
+            sub.add_argument("--reward-risk", type=float, default=2.0)
         if forecast:
             sub.add_argument("--book", required=True, type=Path, help="Private forecast directory")
             if name == "prepare-forecasts":
@@ -130,9 +148,9 @@ def parser():
             sub.add_argument("--limit", type=int, default=5 if name == "screen" else 3)
         if name in {"backtest", "capture"}:
             sub.add_argument("--horizon", type=int, default=5)
-        if name in {"capture", "compare-strategies", "paper-plan", "review-notices"}:
+        if name in {"capture", "compare-strategies", "paper-plan", "review-notices", "pick-stocks"}:
             sub.add_argument("--capital", type=float, help="Research budget in local currency")
-        if name in {"backtest", "capture", "compare-strategies", "paper-plan", "review-notices"}:
+        if name in {"backtest", "capture", "compare-strategies", "paper-plan", "review-notices", "pick-stocks"}:
             sub.add_argument("--cost-bps", type=float, default=20.0 if name == "backtest" else None,
                              help="Round-trip basis points, plus slippage for the economic policy")
     return root
@@ -218,8 +236,20 @@ def run(args):
         from .study import review_study
         return review_study(market, args.study, args.receipts, args.snapshots,
                             args.study_id, args.witness_key)
-    if args.command == "serve":
-        return serve(market, evaluate(market, args.snapshot) if args.snapshot else None)
+    if args.command in {"serve", "pick-stocks"}:
+        from .history import load_forecast_history
+        if (args.book is None) != (args.study_id is None):
+            raise ValueError("Supply --book and --study-id together")
+        history = load_forecast_history(market, args.book, args.study_id) if args.book else None
+        if args.command == "serve":
+            return serve(market, evaluate(market, args.snapshot) if args.snapshot else None, history=history)
+        return pick_stocks(market, history=history, ticker=args.ticker, limit=args.limit,
+                           basis=args.basis, direction=args.direction, change=args.change, updated=args.updated,
+                           previous_direction=args.previous_direction, compare_sessions=args.compare_sessions,
+                           report_days=args.report_days,
+                           news_days=args.news_days, min_rise_probability=args.min_rise_probability,
+                           reward_risk=args.reward_risk, capital=capital, cost_bps=args.cost_bps,
+                           gross_move_pct=args.gross_move_pct)
     if args.command == "overview":
         return market.overview()
     if args.command == "screen":

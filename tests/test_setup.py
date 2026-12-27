@@ -7,6 +7,20 @@ from stock_pick_lab.setup import AGENTS, RULE, setup, setup_skill
 
 
 class SetupTests(unittest.TestCase):
+    def test_previous_project_instructions_can_upgrade_without_altering_other_text(self):
+        from stock_pick_lab.setup import _LEGACY_RULE
+
+        original = b"Project rules\r\n"
+        self.path.write_bytes(original)
+        setup(self.root, "codex", apply=True)
+        old = self.path.read_bytes().replace(RULE.encode(), _LEGACY_RULE.encode())
+        self.path.write_bytes(old)
+        self.assertEqual(setup(self.root, "codex")["action"], "update")
+        self.assertEqual(self.path.read_bytes(), old)
+        self.assertTrue(setup(self.root, "codex", apply=True)["verified"])
+        self.assertIn("pick_stocks", self.path.read_text())
+        self.assertTrue(setup(self.root, "codex", apply=True, undo=True)["verified"])
+        self.assertEqual(self.path.read_bytes(), original)
     def test_packaged_skill_preview_verify_and_undo(self):
         for agent, parent in (("codex", ".agents"), ("claude", ".claude")):
             dest = self.root / parent / "skills" / "stock-pick-lab" / "SKILL.md"

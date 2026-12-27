@@ -59,6 +59,40 @@ class Screen(_Report):
     excluded_examples: list[dict]
 
 
+class Signal(_Fields):
+    date: str
+    close: float | None
+    direction: Literal["rise", "fall", "mixed", "non_rise", "unavailable"]
+    screen_status: Literal["WATCH", "NO_TRADE"]
+    signals: dict
+    reports: dict
+    forecast: dict | None
+    levels: dict | None
+
+
+class Pick(_Fields):
+    ticker: str
+    issuer: str | None
+    current: Signal
+    previous: Signal | None
+    change: str
+    changed_signals: list[str]
+    added_signals: list[str]
+    lost_signals: list[str]
+    forecast_change_pp: float | None
+    news_updated: bool
+    filing_updated: bool
+    track_record: dict | None
+
+
+class Picks(_Report):
+    signal_date: str
+    previous_date: str | None
+    matched: int
+    matches: list[Pick]
+    verified_accuracy: Literal[False]
+
+
 class Analysis(_Report, Listing):
     hypothetical_entry: str | None
 

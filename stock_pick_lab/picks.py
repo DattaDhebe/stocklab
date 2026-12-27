@@ -1,0 +1,230 @@
+"""Compare explainable research views at two original decision times."""
+
+from __future__ import annotations
+
+from collections import Counter
+from typing import Literal
+
+from .coverage import _DECISION_GAPS, decision_gap
+from .economics import _terms
+from .evidence import EvidenceMarket, _clock, _require
+from .history import ForecastHistory
+from .levels import _levels
+from .research import Market
+from .updates import disclosure_updates
+
+BASES = ("combined", "technical", "reports", "forecast")
+DIRECTIONS = ("any", "rise", "fall", "non_rise", "mixed", "unavailable")
+CHANGES = ("any", "new", "improved", "weakened", "unchanged", "lost", "unavailable")
+UPDATES = ("any", "filing", "news", "either")
+Updated = Literal["any", "filing", "news", "either"]
+Basis = Literal["combined", "technical", "reports", "forecast"]
+Direction = Literal["any", "rise", "fall", "non_rise", "mixed", "unavailable"]
+Change = Literal["any", "new", "improved", "weakened", "unchanged", "lost", "unavailable"]
+_BLOCKED = _DECISION_GAPS | {"inactive_session", "listing_ineligible", "short_history", "cutoff_missing"}
+_FIELDS = ("sma_50", "sma_200", "momentum_63_pct", "atr_14", "relative_strength_63_pct", "relative_volume")
+
+
+def _trend(close, features):
+    if not features or close is None:
+        return None
+    fast, slow, momentum = (features[k] for k in _FIELDS[:3])
+    if close > fast > slow and momentum > 0:
+        return 1
+    if close < fast < slow and momentum < 0:
+        return -1
+    return 0
+
+
+def _opinion(votes):
+    known = [v for v in votes.values() if v is not None]
+    if not known:
+        return "unavailable"
+    net = sum(known)
+    if net > 0:
+        return "rise"
+    if net < 0:
+        # A probability below half does not distinguish flat prices from a fall.
+        if sum(v or 0 for k, v in votes.items() if k != "forecast") < 0:
+            return "fall"
+        return "non_rise"
+    return "mixed"
+
+
+def _view(market, index, basis, history, report_days, news_days):
+    current = index == len(market.sessions) - 1
+    rows = market._current() if current else market.candidates(index)
+    reports = disclosure_updates(market, index, report_days=report_days, news_days=news_days)
+    forecasts = history.at(market, index) if history else {}
+    included = {"combined": ("technical", "filing", "news", "forecast"),
+                "technical": ("technical",), "reports": ("filing", "news"), "forecast": ("forecast",)}
+    result = {}
+    for r in rows:
+        key = r["ticker"]
+        facts = reports[key]
+        prediction = forecasts.get(key)
+        if prediction is not None:
+            _require(prediction["issuer"] == r.get("issuer"), "Forecast belongs to a different issuer")
+        p = prediction["probability"] if prediction else None
+        features = r["features"]
+        votes = {"technical": _trend(r["close"], features),
+                 "filing": facts["filing_signal"], "news": facts["news_signal"],
+                 "forecast": None if p is None else (1 if p >= .5 else -1)}
+        selected = {k: votes[k] for k in included[basis]}
+        blocked = _BLOCKED.intersection(r["reasons"])
+        direction = "unavailable" if blocked else _opinion(selected)
+        result[key] = r, {
+            "date": market.sessions[index].isoformat(), "close": r["close"],
+            "direction": direction, "signals": selected, "screen_status": r["status"],
+            "screen_score": r["score"], "reasons": r["reasons"],
+            "features": {k: features.get(k) for k in _FIELDS},
+            "reports": facts, "forecast": prediction,
+            "evidence_count": sum(v is not None for v in selected.values()),
+            "balance": sum(v or 0 for v in selected.values()) if direction != "unavailable" else None,
+        }
+    count = sum(r["status"] == "WATCH" for r in rows)
+    return result, decision_gap(market, index, rows, count)
+
+
+def _probability(view):
+    return view["forecast"]["probability"] if view and view["forecast"] else None
+
+
+def _arrived(item, cutoff):
+    if not item or cutoff is None:
+        return False
+    return any(_clock(item[k]) > cutoff for k in ("known_at", "comparison_known_at") if item.get(k))
+
+
+def _change(now, before, delta):
+    earlier = before["balance"] if before else None
+    latest = now["balance"]
+    if earlier is None:
+        return "new" if latest is not None else "unavailable"
+    if latest is None:
+        return "lost"
+    move = latest - earlier
+    if not move and "forecast" in now["signals"] and delta is not None:
+        move = delta
+    return "improved" if move > 0 else "weakened" if move < 0 else "unchanged"
+
+
+def _order(item, direction):
+    row = item["current"]
+    downside = direction in ("fall", "non_rise")
+    sign = 1 if downside else -1
+    score = row["screen_score"]
+    probability = _probability(row) if "forecast" in row["signals"] else None
+    return (row["balance"] is None, row["screen_status"] != "WATCH" and not downside,
+            sign * (row["balance"] or 0), -row["evidence_count"],
+            sign * probability if probability is not None else 2,
+            -score if score is not None else 1, item["ticker"])
+
+
+def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticker: str | None = None,
+                limit: int = 5, basis: Basis = "combined", direction: Direction = "any",
+                change: Change = "any", updated: Updated = "any", previous_direction: Direction = "any",
+                compare_sessions: int | None = None, report_days: int = 120,
+                news_days: int = 7, min_rise_probability: float | None = None, reward_risk: float = 2.0,
+                capital: float = 100000.0, cost_bps: float | None = None,
+                gross_move_pct: float | None = None) -> dict:
+    """Research only. Compare the same issuer without retroactively changing either screen."""
+    _require(type(limit) is int and 1 <= limit <= 50, "Choose a limit from 1 to 50")
+    _require(basis in BASES and direction in DIRECTIONS and change in CHANGES, "Unknown comparison filter")
+    _require(updated in UPDATES, "Unknown report filter")
+    _require(previous_direction in DIRECTIONS, "Unknown previous direction filter")
+    _require(compare_sessions is None or type(compare_sessions) is int and 1 <= compare_sessions <= 10000,
+             "Compare 1 to 10000 sessions back")
+    _require(min_rise_probability is None or type(min_rise_probability) in (float, int)
+             and 0 <= min_rise_probability <= 1, "Use a probability from 0 to 1")
+    _require(type(reward_risk) in (int, float) and .1 <= reward_risk <= 10,
+             "Use an illustrative reward to risk ratio from 0.1 to 10")
+    _require(gross_move_pct is None or type(gross_move_pct) in (int, float) and -100 < gross_move_pct <= 1000,
+             "gross_move_pct must be greater than -100 and at most 1000")
+    _require(ticker is None or isinstance(ticker, str) and ticker.strip(), "Use EXCHANGE:SYMBOL")
+    key = ticker.strip().upper() if ticker else None
+    if isinstance(market, EvidenceMarket):
+        market = market.reproject()
+    terms = _terms(market, cost_bps, capital)
+    latest = len(market.sessions) - 1
+    prior = (history.previous_index(market, latest) if history and compare_sessions is None
+             else latest - (compare_sessions or 1))
+    if prior is not None and prior < 0:
+        prior = None
+    args = basis, history, report_days, news_days
+    past, past_gap = _view(market, prior, *args) if prior is not None else ({}, None)
+    previous_cutoff = market.at(prior).cutoff if isinstance(market, EvidenceMarket) and prior is not None else None
+    current, gap = _view(market, latest, *args)
+    _require(key is None or key in current, "Unknown stock for this snapshot. Use EXCHANGE:SYMBOL.")
+    matches, groups = [], Counter()
+    for symbol, (row, now) in current.items():
+        groups[now["direction"]] += 1
+        if key and symbol != key:
+            continue
+        if direction != "any" and direction != now["direction"]:
+            continue
+        old, before = past.get(symbol, (None, None))
+        if before and (old.get("issuer") != row.get("issuer")
+                       or any("ambiguous_listing" in r["reasons"] for r in (old, row))):
+            before = None
+        if previous_direction != "any" and (not before or previous_direction != before["direction"]):
+            continue
+        p, previous_p = _probability(now), _probability(before)
+        if min_rise_probability is not None and (p is None or p < min_rise_probability):
+            continue
+        delta = round(100 * (p - previous_p), 10) if p is not None and previous_p is not None else None
+        movement = _change(now, before, delta)
+        if change != "any" and change != movement:
+            continue
+        filing = before is not None and _arrived(now["reports"]["filing"], previous_cutoff)
+        news = before is not None and _arrived(now["reports"]["news"], previous_cutoff)
+        if not {"any": True, "either": filing or news, "filing": filing, "news": news}[updated]:
+            continue
+        # The default list is a watchlist. Explicit downside, lost and single-ticker
+        # queries can also surface non-tradable or excluded names for research.
+        if (key is None and direction == previous_direction == change == updated == "any"
+                and (row["status"] != "WATCH" or now["direction"] == "unavailable")):
+            continue
+        changed = [k for k, v in now["signals"].items() if before and
+                   (v != before["signals"][k] or k == "forecast" and delta)]
+        matches.append({
+            "ticker": symbol, "issuer": row.get("issuer"), "current": now, "previous": before,
+            "change": movement, "changed_signals": changed, "forecast_change_pp": delta,
+            "added_signals": [k for k in changed if before["signals"][k] is None],
+            "lost_signals": [k for k in changed if now["signals"][k] is None],
+            "filing_updated": filing, "news_updated": news,
+        })
+    matches.sort(key=lambda item: _order(item, direction))
+    shown = matches[:limit]
+    for item in shown:
+        symbol = item["ticker"]
+        for index, table, view in ((latest, current, item["current"]), (prior, past, item["previous"])):
+            if view:
+                view["levels"] = (_levels(market, table[symbol][0], index, reward_risk=reward_risk,
+                                          capital=capital, cost_bps=cost_bps, gross_move_pct=gross_move_pct)
+                                  if view["direction"] == "rise" and view["screen_status"] == "WATCH" else None)
+        # Scenario overrides must never rewrite the original historical comparison.
+        item["track_record"] = history.track_record(market, symbol) if history else None
+    terms.check(market, cost_bps, capital)
+    return {
+        "context": market.context(), "method": "direction-comparison-v1", "basis": basis,
+        "filters": {"ticker": key, "limit": limit, "direction": direction, "change": change, "updated": updated,
+                    "previous_direction": previous_direction, "min_rise_probability": min_rise_probability,
+                    "compare_sessions": compare_sessions,
+                    "report_days": report_days, "news_days": news_days},
+        "previous_date": market.sessions[prior].isoformat() if prior is not None else None,
+        "signal_date": market.sessions[latest].isoformat(), "study_id": history.study_id if history else None,
+        "model_id": history.model_id if history else None,
+        "scenario_inputs": {"capital": capital, "reward_risk": reward_risk, "cost_bps": terms.bps,
+                            "gross_move_pct": gross_move_pct},
+        "current_gap": gap, "previous_gap": past_gap, "direction_counts": dict(groups),
+        "universe": len(current), "matched": len(matches), "matches": shown, "verified_accuracy": False,
+        "warnings": [
+            "Direction is a research signal. Only a recorded external model supplies a probability.",
+            "An 80% profitable-fill rate after costs is an unverified hypothesis, separate from price direction.",
+            "A non-rise includes flat prices. A downside signal never opens a short position.",
+            "Targets illustrate risk multiples. The five-session economic simulation has no profit target.",
+            "Compare original signals and known-at dates. A changed signal cannot establish improved accuracy.",
+            "Check added and lost signals. An expired or missing input can change the balance.",
+        ],
+    }

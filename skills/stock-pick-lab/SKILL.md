@@ -1,6 +1,6 @@
 ---
 name: stock-pick-lab
-description: Use Stock Pick Lab for questions about daily market breadth across global exchanges, stock watchlists, a specific exchange listing, or historical stock-picking performance on a local data snapshot.
+description: Use Stock Pick Lab for global market breadth, stock picking, rise or fall signals, changes in recorded forecasts, recent company reports and news, hypothetical entry and risk scenarios, or historical performance on local market data.
 license: MIT
 ---
 
@@ -13,6 +13,17 @@ Use the connected Stock Pick Lab tools for research only. Never place trades, re
 3. Use `analyze_stock` for measurements, contrary evidence and dated disclosures. Report missing facts as unavailable. Use `paper_plan` to discuss a hypothetical next open, lot size, stop and exit. Keep the optional two-risk target separate from the five-session economic policy. Daily candles cannot prove intraday sequencing.
 4. Use `compare_strategies` for economic comparisons or `backtest_picks` for the CSV target experiment. Compare identical dates, eligible stocks and benchmark. Check `decision_coverage` for missing inputs even when later prices are complete. Report positive net fills over completed fills, missing and unfilled counts, uncertainty, costs, drawdown and doubled-cost sensitivity. Keep shared capital separate from independent hypothetical positions.
 5. Use `evaluate_forward()` for the saved screen configured at startup. Preserve pending outcomes. A local checksum cannot verify a prediction time. Never present a simulation as a sealed forward result or use a ranking or direction score as a win rate.
+
+## Compare picks
+
+Use `pick_stocks` for a change in direction, a new report or a comparison with a prior forecast. Check `current_gap`, `previous_gap`, the two dates, issuer identity and evidence counts. Use a small limit. Inspect a single ticker to explain disagreement.
+
+- For model reversals, try `basis="forecast", previous_direction="rise", direction="non_rise"`. Report the probability change in percentage points. A non-rise includes flat prices. Never infer a model score from technical indicators or reuse a missing forecast.
+- For recent reports, try `updated="either", compare_sessions=5`. Explain review times, revisions and contrary evidence. Compare the separate votes under `basis="combined"`. An improved signal can reflect missing evidence.
+- For declines, use `direction="fall"`. Report rejection reasons. Show long levels only when supplied. Distinguish conditional size from a fill. Compare the target, flat sale, stop, gap below stop, refused opening and blocked exit at both cost levels. Keep unknown losses unknown.
+- Read `track_record` as a historical diagnostic. Include mature, missing and pending windows, baseline performance, positive calls, net results and review reasons. Report insufficient evidence explicitly. Never change or approve a model based on this view.
+
+## Practice
 
 For a practice run, the user can generate a fictional US snapshot with `stock-pick-lab demo --market us --output demo.csv` and connect `stock-pick-lab serve --data demo.csv --as-of 2025-12-31 --exchange XNAS --benchmark INDEX:DEMO_US`. Use the configured venue for other markets, for example `XLON:ALPHA`, `XTKS:ALPHA` or `NSE:ALPHA` in the corresponding regional demos. Never substitute demo results for a real market query.
 

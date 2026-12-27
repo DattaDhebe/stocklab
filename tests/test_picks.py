@@ -1,0 +1,180 @@
+"""Agent decisions from fictional point-in-time history."""
+
+import json
+import unittest
+from datetime import date, timedelta
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from stock_pick_lab.__main__ import parser, run
+from stock_pick_lab.data import read_bars
+from stock_pick_lab.demo import write_demo
+from stock_pick_lab.evidence import load_evidence
+from stock_pick_lab.forecasts import write_forecast_demo
+from stock_pick_lab.history import load_forecast_history
+from stock_pick_lab.picks import _opinion, pick_stocks
+from stock_pick_lab.research import Market
+from tests.test_evidence import fixture
+
+
+class PickTests(unittest.TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.file = self.root / "market.evidence.json"
+
+    def load(self, data):
+        self.file.write_text(json.dumps(data))
+        return load_evidence(self.file, date.fromisoformat(data["sessions"][-1]["date"])).market()
+
+    def test_current_and_previous_rise_forecast_and_fall_in_score(self):
+        info = write_forecast_demo(self.root / "demo", "us")
+        day = date(2025, 12, 24)
+        market = load_evidence(info["evidence"], day).market(selector="full")
+        book = Path(info["book"])
+        history = load_forecast_history(market, book, info["study_id"])
+        report = pick_stocks(market, history=history, ticker="XNAS:SPL_THIN", basis="forecast")
+        pick, = report["matches"]
+        self.assertEqual(pick["current"]["forecast"]["probability"], .4)
+        self.assertEqual(pick["previous"]["forecast"]["probability"], .6)
+        self.assertAlmostEqual(pick["forecast_change_pp"], -20)
+        self.assertEqual(pick["current"]["direction"], "non_rise")
+        self.assertEqual(pick["previous"]["direction"], "rise")
+        self.assertEqual(pick["change"], "weakened")
+        reversal = pick_stocks(market, history=history, basis="forecast", previous_direction="rise",
+                               direction="non_rise", change="weakened")
+        self.assertEqual([item["ticker"] for item in reversal["matches"]], ["XNAS:SPL_THIN"])
+        self.assertEqual(pick["changed_signals"], ["forecast"])
+        self.assertIsNone(pick["current"]["levels"])
+        self.assertIsNotNone(pick["previous"]["levels"]["target"])
+        self.assertEqual(report["previous_date"], "2025-12-23")
+        self.assertEqual(pick_stocks(market, history=history, min_rise_probability=.7)["matches"], [])
+        self.assertEqual(pick_stocks(market, history=history, basis="forecast", direction="fall")["matches"], [])
+        args = ["pick-stocks", "--as-of", day.isoformat(), "--evidence", info["evidence"],
+                "--book", str(book), "--study-id", info["study_id"], "--selector", "full",
+                "--basis", "forecast", "--ticker", "XNAS:SPL_THIN"]
+        self.assertEqual(report, run(parser().parse_args(args)))
+
+    def test_previous_is_the_actual_visible_cross_section(self):
+        data = fixture(count=205)
+        stock = data["listings"][0]
+        data["sentiment"] = [{"id": "late", "ticker": stock["ticker"], "issuer": stock["issuer"],
+                              "published_at": data["sessions"][-2]["open"],
+                              "received_at": data["sessions"][-1]["close"], "score": -1}]
+        market = self.load(data)
+        before = market.screen(3)
+        report = pick_stocks(market, ticker=stock["ticker"], basis="reports")
+        pick, = report["matches"]
+        self.assertEqual(pick["current"]["direction"], "fall")
+        self.assertEqual(pick["previous"]["direction"], "unavailable")
+        self.assertIsNone(pick["previous"]["reports"]["news"])
+        self.assertTrue(pick["news_updated"])
+        self.assertEqual(pick_stocks(market, updated="news")["matched"], 1)
+        self.assertEqual(pick_stocks(market, updated="filing")["matched"], 0)
+        self.assertEqual(pick["changed_signals"], ["news"])
+        self.assertEqual(pick["added_signals"], ["news"])
+        self.assertEqual(pick["change"], "new")
+        self.assertIsNone(pick["current"]["levels"])
+        self.assertEqual(pick_stocks(market, basis="combined")["matches"][0]["current"]["direction"], "mixed")
+        self.assertEqual(before, market.screen(3))
+
+    def test_net_negative_forecast_is_not_a_decline_when_other_votes_cancel(self):
+        votes = {"technical": 1, "news": -1, "forecast": -1, "filing": None}
+        self.assertEqual(_opinion(votes), "non_rise")
+        self.assertEqual(_opinion(dict(votes, filing=-1)), "fall")
+
+    def test_expired_bad_news_is_distinct_from_new_support(self):
+        data = fixture(count=205)
+        stock = data["listings"][0]
+        known = data["sessions"][-6]["decision"]
+        data["sentiment"] = [{"id": "old", "ticker": stock["ticker"], "issuer": stock["issuer"],
+                              "published_at": known, "received_at": known, "score": -1}]
+        market = self.load(data)
+        pick, = pick_stocks(market, ticker=stock["ticker"])["matches"]
+        self.assertEqual(pick["change"], "improved")
+        self.assertFalse(pick["news_updated"])
+        self.assertEqual(pick["lost_signals"], ["news"])
+        self.assertEqual(pick["added_signals"], [])
+
+    def test_non_session_cutoff_withholds_dated_signal(self):
+        data = fixture(count=205)
+        day = self.load(data).as_of + timedelta(days=1)
+        stale = load_evidence(self.file, day).market()
+        self.assertEqual(stale.evidence.input_id, stale.reproject().evidence.input_id)
+        pick, = pick_stocks(stale, ticker=data["listings"][0]["ticker"])["matches"]
+        self.assertEqual(pick["current"]["reasons"], ["cutoff_missing"])
+        self.assertEqual(pick["current"]["direction"], "unavailable")
+        self.assertIsNone(pick["current"]["levels"])
+
+    def test_qualified_risk_chart_and_price_trend_without_a_model(self):
+        for venue in (("XLON", "Europe/London", "GBP"), ("NSE", "Asia/Kolkata", "INR"),
+                      ("XTKS", "Asia/Tokyo", "JPY"), ("XNAS", "America/New_York", "USD")):
+            market = self.load(fixture(*venue))
+            report = pick_stocks(market, basis="technical", direction="rise", reward_risk=3,
+                                 compare_sessions=3)
+            pick, = report["matches"]
+            now = pick["current"]
+            self.assertIsNone(now["forecast"])
+            self.assertFalse(report["verified_accuracy"])
+            self.assertEqual(now["direction"], "rise")
+            self.assertEqual(pick["change"], "unchanged")
+            self.assertEqual(report["previous_date"], market.sessions[-4].isoformat())
+            levels = now["levels"]
+            self.assertAlmostEqual(levels["target"], now["close"] + 3 * (now["close"] - levels["stop_loss"]))
+            self.assertGreater(levels["quantity"], 0)
+            self.assertEqual(pick_stocks(market, basis="forecast")["matches"], [])
+
+    def test_decline_is_visible_without_a_long_entry(self):
+        data = fixture()
+        for i, row in enumerate(data["bars"][::2]):
+            price = 140 - i * .1 + i % 2 * .03
+            row.update(open=price, high=price + .2, low=price - .2, close=price)
+        market = self.load(data)
+        pick, = pick_stocks(market, direction="fall")["matches"]
+        self.assertEqual(pick["current"]["direction"], "fall")
+        self.assertEqual(pick["current"]["screen_status"], "NO_TRADE")
+        self.assertIsNone(pick["current"]["levels"])
+        self.assertEqual(pick_stocks(market)["matches"], [])
+
+    def test_newly_reviewed_financials_are_not_backdated(self):
+        data = fixture(count=210)
+        sessions = data["sessions"]
+        latest = sessions[-1]["close"]
+        known = sessions[-4]["open"]
+        fields = {"ticker": data["listings"][0]["ticker"], "issuer": "CITY", "period": "quarter",
+                  "basis": "test", "currency": "USD", "scope": "group",
+                  "published_at": known, "received_at": known, "reviewed_at": known}
+        data["filings"] = [
+            {**fields, "period_end": "2024-09-30", "revenue": 100, "net_profit": 10},
+            {**fields, "period_end": "2025-09-30", "reviewed_at": latest, "revenue": 150, "net_profit": 13},
+        ]
+        m = self.load(data)
+        pick, = pick_stocks(m, basis="reports", updated="filing", change="new")["matches"]
+        self.assertTrue(pick["filing_updated"])
+        self.assertEqual(pick["current"]["direction"], "rise")
+        self.assertEqual(pick["changed_signals"], ["filing"])
+        self.assertEqual(pick["current"]["reports"]["filing"]["revenue_growth_yoy"], .5)
+        self.assertIsNone(pick["previous"]["levels"])
+
+    def test_csv_and_stale_session_never_invent_reports_or_probabilities(self):
+        path = self.root / "d.csv"
+        write_demo(path, "us")
+        bars = read_bars(path)
+        market = Market(bars, date(2025, 12, 31))
+        self.assertEqual(pick_stocks(market, basis="reports")["matches"], [])
+        self.assertEqual(pick_stocks(market, min_rise_probability=0)["matches"], [])
+        stale = Market(bars, date(2026, 1, 1))
+        result = pick_stocks(stale, ticker="XNAS:ALPHA")["matches"][0]
+        self.assertEqual(result["current"]["direction"], "unavailable")
+        self.assertIsNone(result["current"]["levels"])
+        self.assertEqual(result["current"]["reasons"], ["cutoff_missing"])
+
+    def test_reject_filters_and_no_unrelated_ticker(self):
+        market = self.load(fixture())
+        for kwargs in ({"compare_sessions": 0}, {"compare_sessions": True}, {"news_days": 0},
+                       {"basis": "unknown"}, {"limit": 51}, {"min_rise_probability": float("nan")},
+                       {"ticker": "NSE:007.A"}, {"reward_risk": -1}, {"report_days": 0},
+                       {"cost_bps": -1}, {"capital": 0}, {"direction": "buy"}):
+            with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
+                pick_stocks(market, **kwargs)

@@ -13,7 +13,7 @@ AGENTS = {
     "copilot": ".github/copilot-instructions.md",
 }
 
-RULE = (
+_LEGACY_RULE = (
     "For stock research, use Stock Pick Lab if available. Check market_overview "
     "for the data date and coverage before screen_stocks or analyze_stock. "
     "Preserve WATCH and NO_TRADE. Explain exclusions and hypothetical risk levels. "
@@ -21,14 +21,23 @@ RULE = (
     "backtest_picks and report sample size, costs and baseline. Flag synthetic "
     "data and missing evidence. Research only. Never place orders."
 )
+RULE = (
+    "For stock research, check Stock Pick Lab data_health and market_overview for the cutoff and coverage. "
+    "Use pick_stocks to compare previous and current signals, dated reports, forecast history, and "
+    "hypothetical entry, stop, target and gap scenarios. Preserve WATCH and NO_TRADE. "
+    "Explain exclusions with explain_rejection. Only recorded forecasts have probabilities. "
+    "Use compare_strategies for economic evidence and backtest_picks for the CSV target simulation. "
+    "Report completed profitable fills, costs, drawdown, benchmark, missing data and uncertainty. "
+    "Label fictional inputs. Research only. Never place orders."
+)
 _MARKER = "<!-- stock-pick-lab:"
 
 
-def _block(origin: str, newline: str) -> str:
+def _block(origin: str, newline: str, rule: str = RULE) -> str:
     # Record how to restore an empty file or a missing final newline on undo.
     separator = {"created": "", "empty": "", "append": newline, "join": newline * 2}
     return separator[origin] + newline.join(
-        (f"{_MARKER}begin {origin} -->", RULE, f"{_MARKER}end -->", "")
+        (f"{_MARKER}begin {origin} -->", rule, f"{_MARKER}end -->", "")
     )
 
 
@@ -39,9 +48,11 @@ def _plan(before: str | None, undo: bool) -> str | None:
             for origin in ("created", "empty", "append", "join"):
                 for newline in ("\n", "\r\n"):
                     left, found, right = text.partition(_block(origin, newline))
+                    if not found:
+                        left, found, right = text.partition(_block(origin, newline, _LEGACY_RULE))
                     if found:
                         if not undo:
-                            return before
+                            return left + _block(origin, newline) + right
                         if left and right and not left.endswith("\n"):
                             left += newline
                         if origin == "created" and not left and not right:
@@ -109,7 +120,7 @@ def setup(project: Path, agent: str, apply: bool = False, undo: bool = False) ->
     changed = before != after
     action = "unchanged"
     if changed:
-        action = "remove" if undo else "add"
+        action = "remove" if undo else "update" if _MARKER in (before or "") else "add"
         if apply:
             _write(path, before, after)
     return {
