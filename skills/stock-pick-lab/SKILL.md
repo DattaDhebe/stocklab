@@ -1,12 +1,12 @@
 ---
 name: stock-pick-lab
-description: Use Stock Pick Lab for global market breadth, stock picking, rise or fall signals, changes in recorded forecasts, recent company reports and news, hypothetical entry and risk scenarios, or historical performance on local market data.
+description: Use StockLab for global market breadth, stock picking, rise or fall signals, changes in recorded forecasts, recent company reports and news, hypothetical entry and risk scenarios, or historical performance on local market data.
 license: MIT
 ---
 
-# Stock Pick Lab
+# StockLab
 
-Use the connected Stock Pick Lab tools for research only. Never place trades, request brokerage credentials, or imply a promised return. If the tools are missing, say which connection is needed. Never fabricate results.
+Use the connected StockLab tools for research only. Never place trades, request brokerage credentials, or imply a promised return. If the tools are missing, say which connection is needed. Never fabricate results.
 
 1. Check `data_health()` and `market_overview()`. State the venue, decision time, selector, price units and benchmark. Label synthetic observations. Distinguish supplied coverage from the whole exchange. Withhold a current assessment on stale or incomplete data. Keep venues and currencies separate.
 2. Use `screen_stocks(limit=5)` or the requested limit. Preserve `WATCH`, `NO_TRADE` and empty lists. Inspect a specific exclusion with `explain_rejection(ticker="XNAS:SPL_FALL")`. Use exact qualified tickers including leading zeros. Scores express relative order only.

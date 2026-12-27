@@ -1,0 +1,128 @@
+* {box-sizing:border-box}
+:root {color-scheme:light;--ink:#103833;--muted:#48635f;--line:#d3e2dc;--accent:#04634f;--mint:#78efc4;--gold:#ffd582}
+body {margin:0;background:#f4f8f4;color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+[hidden] {display:none!important}
+.sr {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+.wrap {max-width:1180px;width:92%;margin-inline:auto}
+.bar,nav,.logo,.sponsor,.controls {display:flex;align-items:center;gap:16px}
+.bar {justify-content:space-between}
+header {background:white;border-bottom:1px solid var(--line)}
+header .bar {height:74px}
+a {color:var(--accent);font-weight:650;text-underline-offset:4px}
+a:hover {text-decoration:underline}
+header a,footer a {font-size:14px;text-decoration:none}
+.logo {gap:9px;font-size:23px;letter-spacing:-1.1px;font-weight:800;color:var(--ink)}
+.sponsor {gap:6px;border-radius:24px;border:1px solid #bbd8cc;padding:5px 15px}
+.sponsor span {font-size:21px}
+h1,h2,p,fieldset {margin:0}
+.label,.scope {font:600 12px/1.5 ui-monospace,Consolas,monospace;letter-spacing:1.3px;text-transform:uppercase}
+.label {color:var(--accent)}
+.intro {margin:40px 0 7px}
+h1 {font-size:clamp(34px,4.7vw,62px);line-height:1.12;letter-spacing:-.055em}
+.lead {color:var(--muted);font-size:clamp(16px,1.4vw,18px);margin:12px 0 28px}
+.desk {display:grid;grid-template-columns:minmax(0,1.5fr) minmax(340px,1fr);gap:20px}
+.panel,details {border-radius:21px;background:white;border:1px solid var(--line);padding:clamp(20px,2.4vw,32px)}
+.panel {min-width:0}
+.plot {background:#0a302c;color:#f5fff9;border:0;display:flex;flex-direction:column}
+button,input {font:inherit}
+button,summary,.cost label,.choice {cursor:pointer}
+button {border:none;background:none;font-weight:650}
+:focus-visible,.cost input:focus-visible+span {outline:3px solid #2870e5;outline-offset:4px}
+.controls {flex-wrap:wrap;gap:10px}
+.plot h2 {font-size:clamp(19px,1.6vw,22px);letter-spacing:-.035em}
+.cost {border:0;padding:0;display:flex}
+.cost legend {color:#cae1db;font-size:13px;margin-bottom:4px}
+.cost label {display:flex}
+.cost input {position:absolute;opacity:0;width:1px;height:1px}
+.cost span {padding:8px 13px;border:1px solid #64817b;font-weight:650;font-size:14px}
+.cost label:first-of-type span {border-radius:9px 0 0 9px}
+.cost label:last-child span {border-radius:0 9px 9px 0}
+.cost input:checked+span {color:#062e26;background:var(--mint);border-color:var(--mint)}
+.scope {color:#b0cec6;letter-spacing:.4px;margin-top:7px;text-transform:none}
+#chart {display:block;width:100%;height:205px;flex:auto;margin:12px 0 8px;overflow:visible}
+table {border-collapse:collapse;width:100%;font:500 15px/1.4 system-ui,sans-serif;font-variant-numeric:tabular-nums;text-align:right}
+th,td {padding:10px 0 10px 5px;border-bottom:1px solid #ffffff29}
+th:first-child {text-align:left;padding-left:0}
+thead th {font-size:13px;font-weight:500;color:#c6ded7}
+tbody tr:first-child {color:var(--mint)}
+tbody tr:last-child {color:var(--gold)}
+th i {width:20px;display:inline-block;border-top:3px solid;vertical-align:middle;margin-right:8px}
+tr:last-child th i {border-top-style:dashed}
+.fine {color:#c1d7cf;font-size:13px;margin-top:18px}
+.quiz,form {display:flex;flex-direction:column}
+#reset {color:var(--muted);font-size:14px;padding:6px}
+#reset:hover {text-decoration:underline}
+.track {display:flex;gap:6px;margin:14px 0 23px}
+.track i {background:#dce9e4;flex:1;height:5px;border-radius:5px}
+.track .active {background:#42c68e}
+.track .done {background:var(--accent)}
+.quiz h2 {font-size:clamp(22px,2vw,27px);line-height:1.26;letter-spacing:-.04em;margin:0 0 20px}
+.quiz h2:focus {outline:none}
+form {flex:1}
+.choice {display:flex;gap:11px;align-items:center;border:1px solid #c9d9d2;border-radius:12px;margin-bottom:10px;padding:13px;font-size:15px;font-weight:550}
+.choice:has(:checked),.choice:hover {border-color:#138965;background:#edfff7}
+input[type=radio] {margin:0;accent-color:#086950;width:18px;height:18px;flex:none}
+input[type=text] {display:block;width:100%;border:1px solid #94b7ac;border-radius:10px;padding:12px;margin:7px 0;color:var(--ink)}
+#feedback {color:#943820;font-size:15px;margin:8px 0 20px}
+#feedback.success {color:var(--accent)}
+.action {margin-top:auto;border-radius:11px;background:var(--accent);color:white;padding:14px 20px}
+.action:hover {background:#084e40}
+details {margin-top:20px;padding-block:19px;border-radius:15px}
+summary {font-weight:650}
+details p {margin:18px 0}
+pre {white-space:pre-wrap;overflow-wrap:anywhere;font-size:14px;padding:18px;background:#eef6f2;border-radius:10px}
+#copied {margin-left:10px}
+footer {color:var(--muted);font-size:13px;padding:22px 0 36px;flex-wrap:wrap}
+@media(max-width:860px) {
+  .desk {grid-template-columns:minmax(0,1fr)}
+  .intro {margin-top:26px}
+  #chart {height:160px}
+  .lead {margin-bottom:18px}
+  .track {margin:7px 0 14px}
+}
+@media(max-width:580px) {
+  .guide {display:none}
+  .wrap {width:94%}
+  .logo {font-size:20px}
+  .sponsor {font-size:13px;padding:4px 10px}
+  header .bar {height:62px;gap:6px}
+  .panel {padding:16px}
+  .plot {padding:14px}
+  .label {letter-spacing:.6px;font-size:11px}
+  .cost {align-items:center;width:100%}
+  .cost legend {float:left;margin-right:auto}
+  .scope {font-size:11px}
+  table {font-size:13px}
+  thead th {font-size:12px}
+  th i {width:13px;margin-right:4px}
+  tbody th {white-space:nowrap;font-size:12px}
+  .fine {margin-top:10px}
+  #chart {height:136px}
+  .desk {gap:13px}
+}
+.language {text-decoration:underline}
+#result {margin-bottom:16px}
+#card {display:block;width:100%;height:auto;border-radius:12px}
+.tools {display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+.tools button {border:1px solid #94b7ac;color:var(--accent);font-size:14px;flex:1 0 auto;border-radius:10px;padding:10px 12px}
+.tools button:hover {background:#edfff7}
+#share-status,#share-text {font-size:14px;overflow-wrap:anywhere;margin-top:8px}
+#share-status {color:var(--accent)}
+#share-status:empty {margin:0}
+@media(max-width:580px) {
+  header .bar,nav {height:auto;flex-wrap:wrap;gap:10px}
+  header .bar {padding-block:10px}
+  nav {justify-content:space-between;flex-grow:1}
+  .cost {flex-wrap:wrap;row-gap:6px}
+  .cost legend {margin-block:8px}
+  .cost span {padding-inline:9px}
+  html:lang(es) tbody th {white-space:normal}
+  html:lang(es) thead th {overflow-wrap:anywhere}
+  html:lang(es) table {table-layout:fixed}
+  html:lang(es) th:first-child {width:24%}
+  html:lang(es) th:nth-child(2) {width:27%}
+  html:lang(es) th:nth-child(3) {width:23%}
+}
+@media(max-width:360px) {
+  html:lang(es) td {font-size:12px}
+}

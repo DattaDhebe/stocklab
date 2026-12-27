@@ -1,4 +1,4 @@
-# Connect an agent to Stock Pick Lab
+# Connect an agent to StockLab
 
 The local MCP server gives an agent ten read-only research tools by default. An optional project rule or skill tells it when to call them. You can use the tools without changing any project instructions.
 
@@ -78,7 +78,7 @@ The client starts the process. No public endpoint or broker login is required. Y
 
 Start a fresh session and use `/mcp` in Codex or Claude Code to check the server. Try this request.
 
-> Use Stock Pick Lab on the synthetic demo. Show the date and breadth of the sample. Screen up to five stocks, explain XNAS:ALPHA and test the top three over five sessions at 20 basis points. Compare net results with the baseline and identify any missing evidence.
+> Use StockLab on the synthetic demo. Show the date and breadth of the sample. Screen up to five stocks, explain XNAS:ALPHA and test the top three over five sessions at 20 basis points. Compare net results with the baseline and identify any missing evidence.
 
 | Tool | Evidence to check |
 | --- | --- |

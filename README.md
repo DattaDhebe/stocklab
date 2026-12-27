@@ -2,16 +2,20 @@
 
 **Free, open-source stock research for people and AI agents.** See which stocks passed the screen, what changed since the last forecast and how the picks compared with a benchmark after costs. Runs locally with Python 3.11+. MIT licensed. No account or broker connection required.
 
+[**Try the challenge in English →**](https://dattadhebe.github.io/stocklab/) · [**Probar el reto en español →**](https://dattadhebe.github.io/stocklab/es/)
+
+Do the three highest-ranked stocks still beat the full group when trading costs double? Compare two simulations using fictional prices. Solve three questions to download a result card or copy a summary with a link. Everything runs in your browser, with no sign-in or installation.
+
 [Connect an agent](docs/agents.md) · [Compare stock picks](docs/picks.md) · [Import prices](docs/data.md) · [Dated evidence](docs/evidence.md) · [Screening rules](docs/method.md) · [Compare strategies](docs/economics.md) · [MIT license](LICENSE)
 
 [![StockLab benchmark demo showing simulated top-three, eligible pool and index returns, drawdown and completed trades on fictional prices](docs/assets/benchmark.svg)](docs/dashboard.md)
 
 ### Open your first dashboard
 
-Install the [public review build](https://github.com/DattaDhebe/stocklab/pull/1) in a virtual environment. The dashboard and the short command are available on this branch while review is open.
+In a Python 3.11+ virtual environment, install StockLab and generate a dashboard with fictional US prices.
 
 ```sh
-python -m pip install "https://github.com/DattaDhebe/stocklab/archive/refs/heads/research/dated-evidence.zip"
+python -m pip install "https://github.com/DattaDhebe/stocklab/archive/refs/heads/main.zip"
 stocklab dashboard --demo us
 ```
 
@@ -93,7 +97,7 @@ Try asking the agent to look for **contradictory signals** before summarizing a 
 Use Python 3.11 or newer in a virtual environment. The short command `stocklab` and the original `stock-pick-lab` command run the same toolkit. Existing MCP settings and Python imports continue to work.
 
 ```sh
-git clone --branch research/dated-evidence https://github.com/DattaDhebe/stocklab.git
+git clone https://github.com/DattaDhebe/stocklab.git
 cd stocklab
 python -m pip install ".[mcp]"
 stocklab demo --market us --output demo.csv
@@ -178,6 +182,8 @@ This is a research tool. It has no bundled live feeds, certified exchange calend
 
 ## Develop
 
+[Help a first-time user troubleshoot overlapping CSV files](https://github.com/DattaDhebe/stocklab/issues/2) · [Project roadmap](https://github.com/DattaDhebe/DattaDhebe/blob/main/ROADMAP.md)
+
 ```sh
 python -m pip install ".[mcp,witness]"
 python -m unittest discover -s tests -v
@@ -186,3 +192,5 @@ python -m unittest discover -s tests -v
 Keep local prices and account information out of contributions. Include a small fictional example and a regression test for each change to a calculation. Document any change to the screening or replay rules.
 
 Created by [Datta Dhebe](https://github.com/DattaDhebe). Released under the [MIT license](LICENSE).
+
+**Sponsor StockLab** · [Monthly](https://github.com/sponsors/DattaDhebe) · [One-time](https://github.com/sponsors/DattaDhebe?frequency=one-time) · [Brave Rewards (BAT)](https://github.com/DattaDhebe#brave-rewards)

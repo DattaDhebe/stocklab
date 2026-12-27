@@ -4,7 +4,7 @@ The screen answers two questions. Which listings meet the same daily criteria on
 
 ## Decide which prices count
 
-Choose a completed session in the exchange's local calendar. Stock Pick Lab builds a timeline from the dates present on the chosen stock exchange through that cutoff. Index rows cannot create extra trading days. A mixed-venue file requires `--exchange`.
+Choose a completed session in the exchange's local calendar. StockLab builds a timeline from the dates present on the chosen stock exchange through that cutoff. Index rows cannot create extra trading days. A mixed-venue file requires `--exchange`.
 
 A stock first appears on its first recorded date. If its later history is incomplete, it remains in the population with an exclusion reason. For breadth, the denominator includes every listing with 200 consecutive observations on the venue timeline, even if the stock fails a trend or liquidity check. The overview shows how many listings are missing or too short. Breadth describes the supplied sample.
 
