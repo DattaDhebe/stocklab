@@ -13,7 +13,7 @@ from typing import NamedTuple
 from . import forecasts
 from .arithmetic import research_arithmetic
 from .data import _identity
-from .economics import HORIZON, _decimal, _fill, _size, _terms
+from .economics import HORIZON, _check_fill, _decimal, _fill, _size, _terms
 from .evidence import EvidenceMarket, _require
 from .provenance import ReplayVersionError
 from .shortlist import _direction, _Directions, _Ledger
@@ -28,6 +28,7 @@ class _Forecast(NamedTuple):
     profit_probability: float | None
     sale_rise_probability: float | None
     original_rank: int | None
+    joint_reason: str | None
 
 
 _Reservation = tuple[str, Mapping[str, _Forecast]]
@@ -60,7 +61,9 @@ def _grade(market, index, ticker, item, terms, budget):
     period = market.sessions[index + 1:index + HORIZON + 1]
     outcome = _direction(market._outcome_market(period[-1]), row, day, period, terms)
     plan = _size(market, row, day, terms, budget)
-    return outcome, _fill(market, plan, day, period, terms)
+    fill = _fill(market, plan, day, period, terms)
+    _check_fill(fill, day, period=period, ticker=ticker)
+    return outcome, fill
 
 
 def _call_result(probability, direction, fill):
@@ -89,6 +92,7 @@ class ForecastHistory:
     _records: Mapping[int, _Reservation]
     current_signal: Mapping[str, str] | None
     profit_reference: Mapping | None
+    joint_policy: str | None
 
     def _check(self, market, index):
         _require(_stamp(market) == self._market, "Forecast history belongs to a different market or cutoff")
@@ -119,6 +123,9 @@ class ForecastHistory:
                     original_rank=row.original_rank, above_profit_prior=above,
                     kept_for_funding=row.original_rank is not None and above is True,
                 )
+                if self.joint_policy:
+                    prediction.update(joint_reason=row.joint_reason,
+                                      kept_for_joint=None if row.joint_reason is None else row.joint_reason == "kept")
             result[ticker] = prediction
         return result
 
@@ -206,7 +213,7 @@ class ForecastHistory:
                 outcome, fill = _grade(market, index, ticker, item, terms, budget)
                 for group in groups if p >= .5 else ("scored",):
                     prices[case][group].add(p, outcome)
-                    books[case][group].add(fill)
+                    books[case][group].pair(p, outcome, fill)
         normal.check(market, cost_bps, capital)
         metrics = {c: {k: prices[c][k].report(self._prior) for k in groups} for c in cases}
         priced = issuer is not None and normal.bps is not None
@@ -221,6 +228,8 @@ class ForecastHistory:
             "reference_per_offer": float(budget), "cost_bps": normal.bps,
             "coverage": {key: counts[key] for key in fields.split()},
             "direction": metrics, "economics": money,
+            "price_outcomes": {c: {k: books[c][k].price_outcomes(money[c][k]["net"] is not None)
+                                   for k in groups} for c in cases},
             "review": _review(issuer, counts, metrics, money, normal.bps),
             "verified_forward": False, "verified_accuracy": False, "automatic_promotion": False,
             "scope": "One issuer, disjoint five-session windows. Calls include every score at least 0.5.",
@@ -275,7 +284,8 @@ def _rows(record, labels):
         sale = record.get("profit_scores", {}).get(ticker, {})
         yield labels.setdefault(ticker, ticker), _Forecast(
             labels.setdefault(issuer, issuer), status, float(p) if p is not None else None, sizing,
-            sale.get("profit_probability"), sale.get("sale_rise_probability"), ranks.get(ticker))
+            sale.get("profit_probability"), sale.get("sale_rise_probability"), ranks.get(ticker),
+            record.get("joint_verdicts", {}).get(ticker))
 
 
 def load_forecast_history(market: EvidenceMarket, book: Path, study_id: str) -> ForecastHistory:
@@ -301,7 +311,8 @@ def load_forecast_history(market: EvidenceMarket, book: Path, study_id: str) -> 
                    if index is not None else None)
         return ForecastHistory(study_id, plan["model_id"], plan["rise_prior"], plan["settings"]["capital"],
                                stamp, schedule, MappingProxyType(records), current,
-                               MappingProxyType(plan["profit_reference"]) if "profit_reference" in plan else None)
+                               MappingProxyType(plan["profit_reference"]) if "profit_reference" in plan else None,
+                               plan.get("joint_policy"))
     except ReplayVersionError:
         raise
     except (*forecasts._BAD_INPUT, ValueError, OSError):

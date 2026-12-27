@@ -55,6 +55,59 @@ The filter removes it. The filtered account has no completed sales and
 its win rate is **unknown**. The demonstration illustrates how the rule
 can cost money. It provides no estimate of real performance.
 
+## Test profit and sale price together
+
+Suppose the price model puts the chance of selling above entry at 35%,
+while the profit model puts the chance of a net win at 55%. You can
+register a third account to study disagreements like this. It keeps a
+stock only if **all three checks** pass.
+
+1. The net-win probability exceeds the training profit rate.
+2. The sale-rise probability is at least 0.50.
+3. The net-win probability is at most the sale-rise probability.
+
+This is an experimental filter. A dividend can make the position
+profitable even when the sale price falls. An excluded forecast remains
+in the original study. Each account starts with the same capital and
+sees the same three offers in the same order. None calls up rank four.
+The direction study and the original profit-only comparison continue
+unchanged.
+
+Try this in the Python session above. Use a new folder for each book.
+
+```python
+demo = lab("demo", "--format", "joint", "--market", "us", "--output", "joint-example")
+args = ["--selector", "full", "--evidence", demo["evidence"],
+        "--book", demo["book"], "--study-id", demo["study_id"]]
+removed = lab("pick-stocks", *args, "--as-of", "2025-12-24", "--profit-filter", "joint_removed")
+for pick in removed["matches"]:
+    view = pick["current"]["forecast"]
+    print(pick["ticker"], view["kept_for_funding"], view["joint_reason"])
+
+audit = lab("review-forecasts", *args, "--as-of", demo["as_of"])
+joint = audit["funded_profit"]["joint"]
+print(joint["coverage"]["verdicts"], joint["blocked_by"])
+for cost in ("normal", "doubled"):
+    case = joint[cost]
+    if case:
+        for baseline in ("vs_original", "vs_filtered"):
+            print(cost, baseline, case[baseline]["common_horizon"])
+```
+
+On December 24 the profit-only account keeps `XNAS:SPL_THIN`.
+The joint rule excludes it with `below_half`. Each original offer gets
+one reason in order of precedence. Missing estimates come first, then
+the profit hurdle, the 0.50 sale-price floor and the comparison between
+the estimates. The separate boundary counts can overlap. An offer
+outside the original three has no joint verdict.
+
+To run the test with your own evidence, add `--joint` alongside
+`--profit-reference` at registration below. The plan commits to this
+choice and each reservation freezes the verdicts and surviving list.
+You cannot add the comparison to an earlier book. Keep the original
+wheel for every study because changing the replay code changes its
+implementation identifier.
+
 ## Prepare a separate forecast test
 
 Start with the [forecast registration procedure](forecasts.md#freeze-the-experiment).
@@ -115,7 +168,11 @@ forecast input format 2. The sample below abbreviates the population.
 
 Include all three fields for **every** original candidate. An eligible
 name may abstain on any target independently. Rejected names require
-three nulls. Run `forecast-status`, `reserve-forecast` and
+three nulls. Use finite JSON probabilities from 0 to 1. Inputs must
+round-trip through a Python float without changing the decimal value.
+Preflight and reservation reject values such as `0.499999999999999999`
+that would silently change a decision at the 0.50 boundary.
+Run `forecast-status`, `reserve-forecast` and
 `review-forecasts` with the same arguments as in the direction workflow.
 A reservation commits to the scores and the surviving original names.
 Witnessing requires a signed registration and a signed receipt for each
@@ -158,8 +215,33 @@ classification threshold is separate from this rule.
   the number of distinct dates. Small groups are descriptive only.
 - **Attribution.** The `reconciliation.bridge` adds the cash effects of
   omitted, shared and added sales through the last jointly valued close.
-  Shared positions can change size. Grouping the original trades by
-  their scores cannot measure later changes in available cash.
+  Inspect `shared_changes` for counts of changes in size, prices, sale
+  dates, exit reasons, sale direction or net-win status. A single sale
+  can change in several ways. Inside the joint report, `vs_original`
+  and `vs_filtered` each use their own common end date. In either
+  bridge, `original` denotes the named baseline and `filtered` denotes
+  the joint account.
+
+### Did the model improve, or did the outcomes change?
+
+Read `classification_change` in the bridge separately for `profit` and
+`sale_rise`. Each comparison uses the scored sales of each account
+through the same end date. All changes are fractions, calculated as
+the alternative minus its baseline. If either account has no scored
+sales the changes are null.
+
+| Field | Interpretation |
+| --- | --- |
+| `accuracy_change` | Change in correct predictions divided by scored sales for each account. |
+| `negative_share_change` | Change in accuracy achieved by always predicting a non-win or non-rise. |
+| `excess_accuracy_change` | Remaining change after subtracting the change in the negative share. |
+
+For example, a model that always predicts a non-win scores 60% when
+six of ten sales lose and the other four win. If a filter keeps only
+the six losses, accuracy rises by 40 percentage points. The negative
+share explains all 40 points and the account has zero profitable
+sales. Even a positive excess change can reflect selection. Check
+actual net results, coverage and uncertainty on independent evidence.
 
 Use a fresh independent population to evaluate any new rule. These
 reports never authorize trading, certify calibration or promote a model.

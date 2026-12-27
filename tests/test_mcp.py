@@ -151,7 +151,7 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
     async def test_profit_filters_compare_only_the_model_bound_at_startup(self):
         folder = Path(self.snapshot[1]).parent / "profit"
         demo = json.loads(await asyncio.to_thread(subprocess.check_output, [
-            *CLI, "demo", "--format", "funded", "--market", "us", "--output", str(folder)
+            *CLI, "demo", "--format", "joint", "--market", "us", "--output", str(folder)
         ], timeout=45))
         args = ["--as-of", "2025-12-24", "--evidence", demo["evidence"], "--selector", "full",
                 "--book", demo["book"], "--study-id", demo["study_id"]]
@@ -170,6 +170,11 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertLessEqual(item["original_rank"], 3)
                 self.assertGreater(item["profit_probability"], expected["profit_reference"]["profit_prior"])
                 self.assertTrue(item["kept_for_funding"])
+            excluded = await client.call_tool("pick_stocks", {"profit_filter": "joint_removed"})
+            self.assertFalse(excluded.isError)
+            by_ticker = {m["ticker"]: m["current"]["forecast"] for m in excluded.structuredContent["matches"]}
+            self.assertFalse(by_ticker["XNAS:SPL_THIN"]["kept_for_joint"])
+            self.assertTrue(by_ticker["XNAS:SPL_THIN"]["kept_for_funding"])
             invalid = await client.call_tool("pick_stocks", {"profit_filter": "buy"})
             self.assertTrue(invalid.isError)
 

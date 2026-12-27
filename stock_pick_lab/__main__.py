@@ -39,10 +39,13 @@ def parser():
     root = argparse.ArgumentParser(prog="stock-pick-lab", description=__doc__)
     root.add_argument("--version", action="version", version=__version__)
     commands = root.add_subparsers(dest="command", required=True)
-    demo = commands.add_parser("demo", help="Generate synthetic daily bars")
+    demo = commands.add_parser("demo", help="Generate fictional market data or a forecast study")
     demo.add_argument("--output", type=Path, required=True)
     demo.add_argument("--market", choices=DEMO_MARKETS, default="india")
-    demo.add_argument("--format", choices=("csv", "evidence", "forecasts", "funded"), default="csv")
+    demo.add_argument("--format", choices=("csv", "evidence", "forecasts", "funded", "joint", "intraday"),
+                      default="csv")
+    minutes = commands.add_parser("audit-intraday", help="Verify a recorded setup against local minute bars")
+    minutes.add_argument("--input", type=Path, required=True)
     importer = commands.add_parser("collect", help="Normalize local CSV exports")
     importer.add_argument("inputs", type=Path, nargs="+")
     importer.add_argument("--output", type=Path, required=True)
@@ -151,6 +154,8 @@ def parser():
                 sub.add_argument("--rise-prior", type=float, required=True)
                 sub.add_argument("--profit-reference", type=Path,
                                  help="Freeze a separate net-profit and sale-price study from training counts")
+                sub.add_argument("--joint", action="store_true",
+                                 help="Also test the joint profit and sale-price filter (requires --profit-reference)")
                 sub.add_argument("--cadence", type=int, choices=(1, 5), default=5)
             else:
                 sub.add_argument("--study-id", required=True)
@@ -190,13 +195,24 @@ def parser():
 
 def run(args):
     if args.command == "demo":
-        if args.format in ("forecasts", "funded"):
+        if args.format in ("forecasts", "funded", "joint"):
             from .forecasts import write_forecast_demo
-            return write_forecast_demo(args.output, args.market, funded=args.format == "funded")
+            return write_forecast_demo(args.output, args.market, funded=args.format == "funded",
+                                       joint=args.format == "joint")
+        if args.format == "intraday":
+            from .intraday import demo_intraday
+            data = demo_intraday(args.market)
+            with args.output.open("x", encoding="utf-8") as stream:
+                json.dump(data, stream, indent=2, allow_nan=False)
+            return {"synthetic": True, "input": str(args.output), "ticker": data["ticker"]}
         if args.format == "evidence":
             from .demo import write_evidence_demo
             return write_evidence_demo(args.output, args.market)
         return write_demo(args.output, args.market)
+    if args.command == "audit-intraday":
+        from .intraday import audit_intraday
+        from .validation import _read
+        return audit_intraday(_read(args.input, preserve_precision=True))
     if args.command == "collect":
         return collect(args.inputs, args.output, args.ticker, reuse=args.reuse)
     if args.command == "extend-evidence":
@@ -260,7 +276,7 @@ def run(args):
         from .forecasts import prepare_forecasts
         return prepare_forecasts(market, args.book, args.windows, args.model_id, args.trained_through,
                                  args.rise_prior, capital=capital, cadence=args.cadence,
-                                 profit_reference=args.profit_reference)
+                                 profit_reference=args.profit_reference, joint=args.joint)
     if args.command == "reserve-forecast":
         from .forecasts import reserve_forecast
         return reserve_forecast(market, args.book, args.study_id, args.snapshot, args.forecasts)

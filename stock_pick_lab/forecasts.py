@@ -39,15 +39,19 @@ def _save(path, data):
     return hashlib.sha256(raw).hexdigest()
 
 
-def _spec(market, windows, model, trained, prior, capital, cadence, reference=None):
+def _spec(market, windows, model, trained, prior, capital, cadence, reference=None, joint=False):
     _hex(model, 64)
     _require(type(cadence) is int and cadence in (1, HORIZON), "Expected a one or five session cadence")
     _require(type(trained) is date and trained <= market.as_of, "Training must finish by the base session")
     _require(type(prior) in (float, int) and 0 <= prior <= 1, "Invalid training rise rate")
+    _require(type(joint) is bool and (not joint or reference is not None),
+             "The joint comparison requires a profit reference and a boolean flag")
     plan = _plan(market, windows, capital, cadence=cadence)
     if reference is not None:
         plan.update(profit_reference=check_profit_reference(reference, market.as_of),
                     profit_policy="funded-top-three-above-prior-v1")
+    if joint:
+        plan["joint_policy"] = "top-three-above-prior-sale-half-ordered-v1"
     return {**plan, "primary": "calls", "experiment": _VERSION, "model_id": model,
             "trained_through": trained.isoformat(), "rise_prior": prior, "cadence": cadence,
             "minimum_score": .5, "funding": "independent_slots", "opening_buffer_seconds": 30,
@@ -56,11 +60,11 @@ def _spec(market, windows, model, trained, prior, capital, cadence, reference=No
 
 def prepare_forecasts(market: EvidenceMarket, book: Path, windows: int, model_id: str,
                       trained_through: date, prior: float, *, capital=100000.0, cadence=5,
-                      profit_reference: Path | None = None) -> dict:
+                      profit_reference: Path | None = None, joint: bool = False) -> dict:
     """Create an exclusive directory for one frozen experiment."""
     _require(isinstance(market, EvidenceMarket), "Supply dated evidence")
     reference = load_profit_reference(profit_reference, market.as_of) if profit_reference is not None else None
-    plan = _spec(market.reproject(), windows, model_id, trained_through, prior, capital, cadence, reference)
+    plan = _spec(market.reproject(), windows, model_id, trained_through, prior, capital, cadence, reference, joint)
     book = Path(book)
     book.mkdir(mode=0o700)
     return {"plan": plan, "study_id": _save(book / _PLAN, plan), "registered": False}
@@ -113,7 +117,8 @@ def _open_study(market, book, study_id, now):
     base = market.sessions.index(_day(plan["through"]))
     prefix = market.at(base).market(market.min_turnover, selector=market.selector)
     expected = _spec(prefix, plan["windows"], plan["model_id"], _day(plan["trained_through"]),
-                     plan["rise_prior"], plan["settings"]["capital"], plan["cadence"], plan.get("profit_reference"))
+                     plan["rise_prior"], plan["settings"]["capital"], plan["cadence"], plan.get("profit_reference"),
+                     "joint_policy" in plan)
     _require(_encode(plan) == _encode(expected), "Study settings, input history or calendar changed")
     days = list(market.evidence._source.calendar)
     indexes = range(base + 1, base + 2 + (plan["windows"] - 1) * plan["cadence"], plan["cadence"])
@@ -198,6 +203,12 @@ def _reservation(market, plan, study_id, index, snapshot, request, started):
         kept = [key for key in original["selected"]
                 if (q := profit_scores[key]["profit_probability"]) is not None and q > reference["profit_prior"]]
         result.update(profit_scores=profit_scores, profit_shortlist=kept)
+        if "joint_policy" in plan:
+            from .funding import joint_verdict
+
+            reasons = {key: joint_verdict(**profit_scores[key], profit_prior=reference["profit_prior"])
+                       for key in original["selected"]}
+            result.update(joint_verdicts=reasons, joint_shortlist=[k for k, v in reasons.items() if v == "kept"])
     return result
 
 
@@ -270,7 +281,8 @@ def forecast_status(market: EvidenceMarket, book: Path, study_id: str, *,
             _require(market.as_of in dates and _paths(book, market.as_of)[0] not in present,
                      "Choose an unrecorded signal date")
             index = dates[market.as_of]
-            record = _reservation(market, plan, study_id, index, _read(snapshot), _read(forecasts), now)
+            record = _reservation(market, plan, study_id, index, _read(snapshot),
+                                  _read(forecasts, preserve_precision=True), now)
             expires = _clock(record["snapshot"]["captured_utc"]) + _WINDOW
             size = len(_encode(record)) + 1
             count = len(record["snapshot"]["candidates"])
@@ -325,7 +337,8 @@ def reserve_forecast(market: EvidenceMarket, book: Path, study_id: str,
         if reuse:
             previous, receipt = _checked(market, plan, study_id, days, index, paths, started)
             started = _clock(previous["started_utc"])
-        record = _reservation(market, plan, study_id, index, _read(snapshot), _read(forecasts), started)
+        record = _reservation(market, plan, study_id, index, _read(snapshot),
+                              _read(forecasts, preserve_precision=True), started)
         _unchanged(book, present)
         if reuse:
             _require(_encode(record) == _encode(previous), "Changed forecast for a reserved date")
@@ -352,6 +365,7 @@ def reserve_forecast(market: EvidenceMarket, book: Path, study_id: str,
                 "eligible": len(record["probabilities"]),
                 "scored": sum(p is not None for p in record["probabilities"].values()),
                 **({"kept_for_funding": len(record["profit_shortlist"])} if "profit_reference" in plan else {}),
+                **({"kept_for_joint": len(record["joint_shortlist"])} if "joint_policy" in plan else {}),
                 "capacity": capacity, "verified_forward": False}
     except _BAD_INPUT:
         raise ValueError("Malformed forecast, snapshot or study") from None
@@ -443,10 +457,12 @@ def review_forecasts(market: EvidenceMarket, book: Path, study_id: str, *,
             from .funding import audit_funding
 
             trial = audit_funding(market, funding, capital=plan["settings"]["capital"],
-                                  reference=reference, open_dates=frozenset(open_dates))
+                                  reference=reference, open_dates=frozenset(open_dates), joint="joint_policy" in plan)
             all_mature = mature == plan["windows"]
             if not all_mature:
                 trial["blocked_by"].append("study_in_progress")
+                if "joint" in trial:
+                    trial["joint"]["blocked_by"].append("study_in_progress")
             results["funded_profit"] = {**trial, "reference": reference, "all_windows_mature": all_mature}
         _unchanged(book, present)
     except _BAD_INPUT:
@@ -484,11 +500,12 @@ def review_forecasts(market: EvidenceMarket, book: Path, study_id: str, *,
     }
 
 
-def write_forecast_demo(output: Path, venue: str, *, funded=False) -> dict:
+def write_forecast_demo(output: Path, venue: str, *, funded=False, joint=False) -> dict:
     """Create a complete fictional book. Accept only the built-in market generator."""
     from .demo import write_evidence_demo
     from .evidence import load_evidence
 
+    funded = funded or joint
     folder = Path(output)
     folder.mkdir(mode=0o700)
     evidence, book = folder / "demo.evidence.json", folder / "demo.forecast-book"
@@ -503,13 +520,15 @@ def write_forecast_demo(output: Path, venue: str, *, funded=False) -> dict:
     if funded:
         reference = folder / "demo.training.json"
         _save(reference, {
-            "format": 1, "model_id": _digest(["fictional-sale-scores-v1"]), "trained_through": str(days[base]),
+            "format": 1, "model_id": _digest(["fictional-joint-v1" if joint else "fictional-sale-scores-v1"]),
+            "trained_through": str(days[base]),
             "dates": [{"date": str(days[base - 20]), "known_on": str(days[base - 15]),
                        "completed": 2, "wins": 1, "sale_rises": 1},
                       {"date": str(days[base - 10]), "known_on": str(days[base - 5]),
                        "completed": 10, "wins": 3, "sale_rises": 5}],
         })
-    result = prepare_forecasts(training, book, 6, model, days[base], .5, cadence=1, profit_reference=reference)
+    result = prepare_forecasts(training, book, 6, model, days[base], .5, cadence=1,
+                               profit_reference=reference, joint=joint)
     for offset in range(6):
         i = base + 1 + offset
         decision = market.at(i).cutoff
@@ -524,8 +543,12 @@ def write_forecast_demo(output: Path, venue: str, *, funded=False) -> dict:
             if funded:
                 profit = sale = None
                 if row["status"] == "WATCH":
-                    profit = (.4, .55, None, .7)[(offset + j) % 4]
-                    sale = (.65, .35)[(offset + j) % 2]
+                    if joint:
+                        pairs = ((.45, .65), (.55, .35), (None, .65), (.7, .75), (.4, .65), (.55, .35))
+                        profit, sale = pairs[(offset + j) % len(pairs)]
+                    else:
+                        profit = (.4, .55, None, .7)[(offset + j) % 4]
+                        sale = (.65, .35)[(offset + j) % 2]
                 item.update(profit_probability=profit, sale_rise_probability=sale)
             supplied["forecasts"].append(item)
         record = _reservation(market, result["plan"], result["study_id"], i, snapshot, supplied, decision)

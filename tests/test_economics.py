@@ -169,7 +169,8 @@ class FillTest(unittest.TestCase):
         self.assertTrue(tape.outcome()["opening_proxy"]["eligible"])
         for opening, reason in [(101, "open_gap"), (100.46, "slipped_gap")]:
             # Only the open should be read before a price rejection.
-            tape.series["XNAS:A"][tape.sessions[-5]] = type("Opening", (), {"open": opening})()
+            tape.series["XNAS:A"][tape.sessions[-5]] = type(
+                "Opening", (), {"open": opening, "date": tape.sessions[-5], "key": "XNAS:A"})()
             fill = tape.outcome()
             self.assertEqual(fill["reason"], reason)
             self.assertEqual(fill["opening_proxy"],

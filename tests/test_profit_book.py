@@ -49,6 +49,81 @@ class ProfitBookTests(unittest.TestCase):
         with patch.object(forecasts, "_now", return_value=c.market.at(i).cutoff):
             return forecasts.reserve_forecast(c.view(i), c.book, c.study_id, *files)
 
+    def register_joint(self):
+        c = self.case
+        previous = c.study_id
+        c.book = c.root / "joint"
+        result = run(parser().parse_args([
+            "prepare-forecasts", "--evidence", str(c.evidence), "--selector", "full",
+            "--book", str(c.book), "--as-of", str(c.days[252]), "--windows", "2",
+            "--model-id", c.model_id, "--trained-through", str(c.days[249]), "--rise-prior", ".46",
+            "--profit-reference", str(self.reference), "--joint",
+        ]))
+        c.study_id = result["study_id"]
+        self.assertNotEqual(previous, c.study_id)
+        self.assertIn("joint_policy", result["plan"])
+
+    def test_joint_registration_and_two_successive_decisions_are_bound_to_the_book(self):
+        c = self.case
+        self.register_joint()
+        self.assertEqual(self.reserve(253, .42, .5)["kept_for_joint"], 1)
+        pending = c.review(253)["funded_profit"]["joint"]
+        self.assertIn("study_in_progress", pending["blocked_by"])
+        self.assertIsNone(pending["normal"])
+        second = self.reserve(258, .63, .61)
+        self.assertEqual((second["kept_for_funding"], second["kept_for_joint"]), (1, 0))
+        self.assertTrue(self.reserve(258, .63, .61)["reused"])
+        current = c.view(258)
+        query = {"history": load_forecast_history(current, c.book, c.study_id), "ticker": self.symbol}
+        item, = pick_stocks(current, **query, profit_filter="joint_removed")["matches"]
+        self.assertTrue(item["previous"]["forecast"]["kept_for_joint"])
+        self.assertEqual(item["previous"]["forecast"]["joint_reason"], "kept")
+        self.assertFalse(item["current"]["forecast"]["kept_for_joint"])
+        self.assertEqual(item["current"]["forecast"]["joint_reason"], "profit_above_sale_rise")
+        self.assertFalse(pick_stocks(current, **query, profit_filter="joint_kept")["matched"])
+        report = c.review()
+        self.assertEqual(report["funded_profit"]["joint"]["coverage"]["survivors"], 1)
+        self.assertEqual(report["primary"], "disjoint.calls")
+        self.assertFalse(report["verified_accuracy"])
+        path = c.book / f"{c.days[258]}.reservation.json"
+        saved = json.loads(path.read_bytes())
+        for change in ({"joint_shortlist": [self.symbol]}, {"joint_verdicts": {self.symbol: "kept"}}):
+            path.write_text(json.dumps({**saved, **change}))
+            with self.assertRaises(ValueError):
+                load_forecast_history(current, c.book, c.study_id)
+            with self.assertRaises(ValueError):
+                c.review()
+
+    def test_no_retrospective_joint_comparison_or_filter(self):
+        c = self.case
+        for flag in (True, 1, "yes"):
+            with self.assertRaises(ValueError):
+                forecasts.prepare_forecasts(c.base, c.root / "bad", 2, c.model_id, c.days[249], .46,
+                                            joint=flag, profit_reference=None if flag is True else self.reference)
+        self.assertFalse((c.root / "bad").exists())
+        self.reserve(253, .49, .81)
+        self.assertNotIn("joint", c.review()["funded_profit"])
+        current = c.view(253)
+        history = load_forecast_history(current, c.book, c.study_id)
+        self.assertNotIn("kept_for_joint", history.at(current, 253)[self.symbol])
+        with self.assertRaisesRegex(ValueError, "joint"):
+            pick_stocks(current, history=history, profit_filter="joint_kept")
+
+    def test_forecast_does_not_round_through_a_frozen_threshold(self):
+        c = self.case
+        self.register_joint()
+        market = c.view(253)
+        snapshot, request = self.make_files(253, .45, .5)
+        original = request.read_text()
+        for number in ("0.499999999999999999", "1.00000000000000001", "-1e-500"):
+            request.write_text(original.replace('"sale_rise_probability": 0.5', '"sale_rise_probability": ' + number))
+            with patch.object(forecasts, "_now", return_value=c.market.at(253).cutoff):
+                with self.assertRaisesRegex(ValueError, "precision"):
+                    forecasts.forecast_status(market, c.book, c.study_id, snapshot=snapshot, forecasts=request)
+                with self.assertRaisesRegex(ValueError, "precision"):
+                    forecasts.reserve_forecast(market, c.book, c.study_id, snapshot, request)
+        self.assertEqual(len(list(c.book.iterdir())), 1)
+
     def test_control_and_challenger_share_the_same_ranked_snapshot(self):
         c = self.case
         self.assertEqual(self.plan["profit_reference"]["profit_prior"], .4)

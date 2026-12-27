@@ -146,6 +146,44 @@ class ProfitMetricsTests(unittest.TestCase):
         self.assertEqual(bridge["shared"]["net_effect"], .02)
         self.assertEqual(bridge["net_effect"], .02)
 
+    def test_accuracy_bridge_separates_outcome_mix_from_classifier_changes(self):
+        first = sale(0, "-10", "99", .4, None)
+        win = sale(7, "10", "101", .45, .55)
+        new = sale(7, "20", "102", .45, .55)
+        new[2].quantity = 20
+        new[2].day += timedelta(days=1)
+        result = reconcile_sales([first, win], [new], REFERENCE)
+        matched = result["shared_changes"]
+        self.assertEqual((matched["quantity"], matched["entry"], matched["exit"], matched["day"]), (1, 0, 1, 1))
+        shift = result["classification_change"]
+        self.assertEqual(shift["profit"]["accuracy_change"], -.5)
+        self.assertEqual(shift["profit"]["negative_share_change"], -.5)
+        self.assertEqual(shift["profit"]["excess_accuracy_change"], 0)
+        self.assertEqual(shift["sale_rise"]["accuracy_change"], 0)
+        self.assertEqual((shift["sale_rise"]["original_scored"], shift["sale_rise"]["filtered_scored"]), (1, 1))
+        loss = sale(7, "-5", "101", .45, .55)
+        comparison = reconcile_sales([win], [loss], REFERENCE)
+        self.assertEqual(comparison["shared_changes"]["win_status"], 1)
+        self.assertEqual(comparison["classification_change"]["profit"]["negative_share_change"], 1)
+        empty = reconcile_sales([win], [], REFERENCE)["classification_change"]["profit"]
+        for key in ("accuracy_change", "negative_share_change", "excess_accuracy_change"):
+            self.assertIsNone(empty[key])
+        good, bad = sale(0, "1", "101", .6, .5), sale(7, "-2", "99", .7, .6)
+        shift = reconcile_sales([good, bad], [good], REFERENCE)["classification_change"]["profit"]
+        self.assertEqual(shift["accuracy_change"], .5)
+        self.assertEqual(shift["negative_share_change"], -.5)
+        self.assertEqual(shift["excess_accuracy_change"], 1)
+
+    def test_false_completion_cannot_enter_classification_or_cash(self):
+        for fields in ({"reason": "entry_capacity", "entry_blocker": "capacity"},
+                       {"reason": "exit_capacity_or_limit", "exit_capacity": {"blocked_by": "volume"}}):
+            signal, issuer, fill, scores = sale(0, "5", "101", .5, .5)
+            row = signal, issuer, replace(fill, **fields), scores
+            with self.assertRaises(ValueError):
+                sales_report([row], REFERENCE)
+            with self.assertRaises(ValueError):
+                reconcile_sales([], [row], REFERENCE)
+
     def test_listing_reuse_does_not_merge_exposure_or_match_other_issuers(self):
         original = sale(0, "9", "101", 1, 1)
         replacement = sale(14, "-20", "98", 0, 0, issuer="BETA")

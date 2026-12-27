@@ -11,7 +11,7 @@ from typing import NamedTuple
 from .arithmetic import research_arithmetic
 from .charges import ChargeBill
 from .data import _identity
-from .economics import _Fill
+from .economics import _check_fill, _Fill
 from .evidence import _label, _require
 from .replay import _wilson
 from .shortlist import _Directions, _probability, _ratio
@@ -25,6 +25,11 @@ class _Sale(NamedTuple):
     rose: bool
     profit_probability: float | None
     sale_rise_probability: float | None
+    quantity: int
+    entry: Decimal
+    exit: Decimal
+    day: date
+    reason: str
 
 
 def _money(amount):
@@ -77,9 +82,9 @@ def _read(sales, venues):
                  "Use one venue and canonical stock tickers")
         identity = signal, fill.ticker, issuer
         _require(identity not in result, "Duplicate signal, ticker and issuer")
-        _require(type(fill.quantity) is int and fill.quantity > 0 and _money(fill.entry) > 0
-                 and _money(fill.exit) > 0 and _money(fill.outlay) > 0 and _money(fill.profit) >= -fill.outlay,
-                 "Invalid sale prices, size or net cash")
+        _check_fill(fill, signal)
+        for amount in (fill.entry, fill.exit, fill.outlay, fill.profit):
+            _money(amount)
         _require(isinstance(scores, dict) and {"profit_probability", "sale_rise_probability"} <= scores.keys(),
                  "Supply both forecasts or explicit abstentions")
         p, q = scores["profit_probability"], scores["sale_rise_probability"]
@@ -90,7 +95,8 @@ def _read(sales, venues):
         if rose is None:  # Simple synthetic fills without unit changes.
             rose = fill.exit > fill.entry
         _require(type(rose) is bool, "Invalid sale price direction")
-        result[identity] = _Sale(fill.profit, _gross(fill), rose, p, q)
+        result[identity] = _Sale(fill.profit, _gross(fill), rose, p, q, fill.quantity,
+                                 fill.entry, fill.exit, fill.day, fill.reason)
     return result
 
 
@@ -110,8 +116,10 @@ def _classification(observations, prior):
     n, positives = measured["known"], measured["rises"]
 
     def summary(metrics, calls, hits):
-        return {"scored": n, "correct": hits + (n - positives) - (calls - hits),
+        negatives_correct = (n - positives) - (calls - hits)
+        return {"scored": n, "correct": hits + negatives_correct,
                 "positive_calls": calls, "correct_positive_calls": hits,
+                "negative_calls": n - calls, "correct_negative_calls": negatives_correct,
                 "precision": _ratio(hits, calls), "recall": _ratio(hits, positives),
                 "accuracy": metrics["accuracy"], "brier": metrics["brier"]}
 
@@ -183,6 +191,30 @@ def sales_report(sales, reference) -> dict:
         }
 
 
+def _accuracy_change(before, after, field, event):
+    """Split the change in accuracy into class mix and gain over predicting all negatives."""
+    def counts(rows):
+        scored = negative = excess = 0
+        for row in rows:
+            probability = getattr(row, field)
+            if probability is None:
+                continue
+            scored += 1
+            positive = event(row)
+            negative += not positive
+            if probability >= .5:
+                excess += 1 if positive else -1
+        return scored, negative, excess
+
+    n, a, b = counts(before.values())
+    m, x, y = counts(after.values())
+    # Subtract counts at a common denominator before rounding the final rate.
+    return {"original_scored": n, "filtered_scored": m,
+            "accuracy_change": _ratio((x + y) * n - (a + b) * m, m * n),
+            "negative_share_change": _ratio(x * n - a * m, m * n),
+            "excess_accuracy_change": _ratio(y * n - b * m, m * n)}
+
+
 def reconcile_sales(original, filtered, reference) -> dict:
     """Attribute changes in closed cash to omitted, resized shared and additional sales."""
     with research_arithmetic():
@@ -206,10 +238,18 @@ def reconcile_sales(original, filtered, reference) -> dict:
         for sale in before.values():
             p = sale.profit_probability
             groups["abstained" if p is None else "above_prior" if p > prior else "other"].append(sale)
+        changes = {field: sum(getattr(before[k], field) != getattr(after[k], field) for k in shared)
+                   for field in ("quantity", "entry", "exit", "day", "reason", "rose")}
+        changes["win_status"] = sum((before[k].profit > 0) != (after[k].profit > 0) for k in shared)
         return {
             **component(before.keys() | after.keys()),
             "omitted": component(before.keys() - after.keys()), "shared": component(shared),
             "added": component(after.keys() - before.keys()),
+            "shared_changes": changes,
+            "classification_change": {
+                "profit": _accuracy_change(before, after, "profit_probability", lambda sale: sale.profit > 0),
+                "sale_rise": _accuracy_change(before, after, "sale_rise_probability", lambda sale: sale.rose),
+            },
             "profit_prior": prior, "by_profit_prior": {key: _totals(rows) for key, rows in groups.items()},
             "scope": "Filtered minus original closed net. Original sales are grouped by profit probability "
                      "strictly above prior, at or below prior, and abstentions.",

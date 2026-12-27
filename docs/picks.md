@@ -95,7 +95,7 @@ Check `direction_counts` for the full population and `matched` before the result
 | `report_days`, `news_days` | Filing review age up to 120 exchange-local days (1–730), subject to the evidence age limit. News published within the trailing 7 days (1–90 days of 24 hours each). |
 | `min_rise_probability` | Optional inclusive floor from 0 to 1 on the current recorded probability. Missing forecasts never pass this filter. |
 | `min_profit_probability` | Inclusive floor from 0 to 1 on the separate recorded probability of a net win. Requires a [profit reference](profit.md). |
-| `profit_filter` | `any` by default. Use `above_prior`, `at_or_below_prior` or `abstained` across eligible names. Use `kept` or `removed` for the original three before sizing. |
+| `profit_filter` | `any` by default. Use `above_prior`, `at_or_below_prior` or `abstained` across eligible names. Use `kept` or `removed` for the original three before sizing. Books registered with `--joint` also support `joint_kept` and `joint_removed`. |
 | `capital`, `cost_bps` | Scenario budget of 100,000 in local currency. Defaults to the venue fee settings or 20 round-trip basis points for CSV. Leave the override unset for itemized fees. |
 | `reward_risk`, `gross_move_pct` | Illustrative target multiple of 2 (0.1–10). Optional assumed raw price move in percent, greater than −100 and at most 1,000. |
 
@@ -111,6 +111,14 @@ filters select rows for inspection. They leave the original rankings,
 registered threshold and outcome history unchanged. The per-stock
 `track_record` still describes fifth-close calls. Use `review-forecasts`
 for the separately funded accounts.
+
+For the [joint comparison](profit.md#test-profit-and-sale-price-together),
+compare the current and previous `joint_reason` and `kept_for_joint`.
+Null means the stock was outside the original offers. A passing
+forecast can still be skipped or unfilled. To check past calls for
+the same issuer, inspect `track_record.price_outcomes.normal.calls`.
+It pairs the fifth close with the corresponding sale and counts
+correct calls that lost money or recovered after a stop.
 
 Only a `WATCH` listing with a `rise` signal receives long levels. The reference is the decision close. The next open and slipped entry must fit a ±0.5% band. The chart target adds the risk multiple times the distance from the close to the stop. A conditional size observes the lot, budget, volume and planned loss limits in the [economic policy](economics.md). Missing costs withhold funded amounts.
 

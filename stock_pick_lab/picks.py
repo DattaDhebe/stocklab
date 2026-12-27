@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
-from typing import Literal
+from typing import Literal, get_args
 
 from .arithmetic import research_arithmetic
 from .coverage import _DECISION_GAPS, decision_gap
@@ -21,8 +21,9 @@ CHANGES = ("any", "new", "improved", "weakened", "unchanged", "lost", "unavailab
 UPDATES = ("any", "filing", "news", "either")
 RESULTS = ("any", "win", "loss", "breakeven", "unfilled", "unresolved", "skipped", "non_call", "unavailable")
 ACCURACIES = ("any", "correct", "incorrect", "unknown")
-PROFIT_FILTERS = ("any", "above_prior", "at_or_below_prior", "abstained", "kept", "removed")
-ProfitFilter = Literal["any", "above_prior", "at_or_below_prior", "abstained", "kept", "removed"]
+ProfitFilter = Literal["any", "above_prior", "at_or_below_prior", "abstained", "kept", "removed",
+                       "joint_kept", "joint_removed"]
+PROFIT_FILTERS = get_args(ProfitFilter)
 PriorResult = Literal["any", "win", "loss", "breakeven", "unfilled", "unresolved", "skipped", "non_call", "unavailable"]
 PriorAccuracy = Literal["any", "correct", "incorrect", "unknown"]
 Updated = Literal["any", "filing", "news", "either"]
@@ -107,6 +108,7 @@ def _profit_match(view, selection, minimum):
     return {"any": True, "above_prior": item["above_profit_prior"] is True,
             "at_or_below_prior": item["above_profit_prior"] is False,
             "abstained": probability is None, "kept": item["kept_for_funding"],
+            "joint_kept": item.get("kept_for_joint") is True, "joint_removed": item.get("kept_for_joint") is False,
             "removed": item["original_rank"] is not None and not item["kept_for_funding"]}[selection]
 
 
@@ -176,6 +178,8 @@ def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticke
     if profit_filter != "any" or min_profit_probability is not None:
         _require(history is not None and history.profit_reference is not None,
                  "Profit filters need a forecast book prepared with a profit reference")
+        if profit_filter in ("joint_kept", "joint_removed"):
+            _require(history.joint_policy, "Use a forecast book registered with the joint comparison")
     historical_filter = prior_accuracy != "any" or prior_result != "any"
     _require(not historical_filter or history is not None, "Prior outcomes require a forecast book and study ID")
     _require(compare_sessions is None or type(compare_sessions) is int and 1 <= compare_sessions <= 10000,
@@ -276,6 +280,7 @@ def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticke
         "forecast_implementation": implementation_pin() if history else None,
         "forecast_window_at_load": dict(history.current_signal) if history and history.current_signal else None,
         "profit_reference": dict(history.profit_reference) if history and history.profit_reference else None,
+        **({"joint_policy": history.joint_policy} if history and history.joint_policy else {}),
         "scenario_inputs": {"capital": capital, "reward_risk": reward_risk, "cost_bps": terms.bps,
                             "gross_move_pct": gross_move_pct},
         "current_gap": gap, "previous_gap": past_gap, "direction_counts": dict(groups),

@@ -32,6 +32,14 @@ def _outcome_view(market: Market, end: date) -> Market:
     return market._outcome_market(end) if hasattr(market, "_outcome_market") else market
 
 
+def _bar_at(bars, ticker, day):
+    """Treat a misplaced quote as missing, even if its price looks plausible."""
+    bar = bars.get(day)
+    if getattr(bar, "date", None) == day and getattr(bar, "key", None) == ticker:
+        return bar
+    return None
+
+
 @dataclass(frozen=True)
 class _Terms:
     bps: float | None
@@ -72,7 +80,7 @@ class _Terms:
     def benchmark_return(self, market, period) -> float | None:
         market = _outcome_view(market, period[-1])
         bars = market.series.get(market.benchmark, {})
-        if self.bps is None or any(day not in bars for day in period):
+        if self.bps is None or any(_bar_at(bars, market.benchmark, d) is None for d in period):
             return None
         if hasattr(market, "evidence") and not all(
                 market.evidence.calendar_allows_fill(day) for day in period):
@@ -164,7 +172,10 @@ def _size(market, row, day, terms, budget, risk_limit=None):
     ticker = row["ticker"]
     volume = row.get("volume")
     if volume is None:
-        volume = market.series[ticker][day].volume
+        signal_bar = _bar_at(market.series.get(ticker, {}), ticker, day)
+        if signal_bar is None:
+            raise ValueError("Missing or mismatched signal bar for sizing")
+        volume = signal_bar.volume
     lot = _lot(row.get("lot_size", terms.lot_size))
     plan = {"ticker": ticker, "issuer": row.get("issuer"), "close": row["close"], "stop": row["stop"],
               "lot_size": lot, "volume": volume, "prior_volume_cap": volume // (100 * lot) * lot,
@@ -375,9 +386,10 @@ class _Fill:
 
     @property
     def net(self):
-        return float(self.profit / self.outlay) if self.profit is not None else None
+        return float(self.profit / self.outlay) if self.status == "completed" and self.profit is not None else None
 
     def report(self):
+        _check_fill(self)
         return {"ticker": self.ticker, "status": self.status, "reason": self.reason,
                 "date": self.day.isoformat(), "quantity": self.quantity,
                 "opening_proxy": {"eligible": None if self.proxy_quantity is None else self.proxy_quantity > 0,
@@ -386,13 +398,68 @@ class _Fill:
                 **({"exit_capacity": self.exit_capacity} if self.exit_capacity is not None else {}),
                 "entry": float(self.entry) if self.entry is not None else None,
                 "exit": float(self.exit) if self.exit is not None else None,
-                  "sale_above_entry": self.sale_above_entry,
-                  "gross_pnl": float(self.gross_pnl) if self.gross_pnl is not None else None,
+                "sale_above_entry": self.sale_above_entry,
+                "gross_pnl": float(self.gross_pnl) if self.gross_pnl is not None else None,
                 "net_pct": _pct(self.net),
                 **({"buy_charges": self.buy_charges.report()} if self.buy_charges else {}),
                 **({"sell_charges": self.sell_charges.report()} if self.sell_charges else {}),
                 **({"charge_timing": self.charge_timing} if self.charge_timing else {}),
                 "label_available_at": self.label_available_at.isoformat() if self.label_available_at else None}
+
+
+def _check_capacity(capacity):
+    # Ex-date splits may change the share count between purchase and sale.
+    if (not isinstance(capacity, dict) or capacity.get("blocked_by") is not None
+            or type(capacity.get("required_shares")) is not int
+            or type(capacity.get("available_shares")) is not int
+            or not 0 < capacity["required_shares"] <= capacity["available_shares"]):
+        raise ValueError("Completed sale contradicts exit capacity")
+    if "reported_volume" in capacity or "earlier_shares" in capacity:
+        volume, used = capacity.get("reported_volume"), capacity.get("earlier_shares")
+        if (type(volume) is not int or type(used) is not int or used < 0
+                or volume // 100 - used != capacity["available_shares"]):
+            raise ValueError("Exit capacity contradicts session volume")
+
+
+def _check_fill(fill, signal=None, *, period=None, ticker=None):
+    """Validate a result before counting labels or releasing hypothetical cash."""
+    if (not isinstance(fill, _Fill) or type(fill.day) is not date
+            or ticker is not None and fill.ticker != ticker):
+        raise ValueError("Invalid fill or changed listing")
+    if fill.status != "completed":
+        # A blocked exit may retain an entry debit and an attempted sale price.
+        # Neither supplies a realized outcome.
+        if (fill.status not in ("skipped", "unfilled", "unresolved")
+                or any(x is not None for x in (fill.profit, fill.gross_pnl, fill.sale_above_entry))):
+            raise ValueError("Only a completed sale can carry realized outcomes")
+        if fill.status != "unresolved" and (fill.entry is not None or fill.exit is not None
+                                             or fill.outlay or fill.turnover):
+            raise ValueError("A skipped or unfilled purchase cannot carry execution amounts")
+        return
+    if (fill.reason not in ("time", "stop", "issuer_notice_exit")
+            or fill.entry_blocker is not None or type(fill.quantity) is not int or fill.quantity <= 0
+            or fill.proxy_quantity is not None and (type(fill.proxy_quantity) is not int
+                                                     or fill.proxy_quantity != fill.quantity)):
+        raise ValueError("Completed sale contradicts execution or quantity")
+    if (any(type(v) is not Decimal or not v.is_finite() for v in
+            (fill.entry, fill.exit, fill.outlay, fill.profit))
+            or min(fill.entry, fill.exit, fill.outlay) <= 0 or fill.profit < fill.outlay.copy_negate()
+            or fill.gross_pnl is not None and (type(fill.gross_pnl) is not Decimal
+                                                or not fill.gross_pnl.is_finite() or fill.gross_pnl < fill.profit)
+            or fill.sale_above_entry is not None and type(fill.sale_above_entry) is not bool):
+        raise ValueError("Invalid completed sale prices or cash outcome")
+    if fill.exit_capacity is not None:
+        _check_capacity(fill.exit_capacity)
+    if (signal is not None and fill.day <= signal
+            or period is not None and (fill.day not in period or fill.reason == "time" and fill.day != period[-1])):
+        raise ValueError("Completed sale outside the expected window")
+    review = fill.notice_reviewed_on
+    if fill.reason == "issuer_notice_exit":
+        if (type(review) is not date or review >= fill.day or signal is not None and review <= signal
+                or period is not None and (review, fill.day) not in pairwise(period)):
+            raise ValueError("Notice sale requires an earlier review and the next session")
+    elif review is not None:
+        raise ValueError("Unexpected notice on a completed sale")
 
 
 def _mature_sessions(market):
@@ -436,10 +503,10 @@ def _fill(market, plan, signal, period, terms, *, vintage=None, notice_dates=Non
     previous = signal
     for i, day in enumerate(period):
         result.day = day
-        if day not in bars:
+        bar = _bar_at(bars, key, day)
+        if bar is None:
             result.reason = "missing_session"
             return result
-        bar = bars[day]
         opening = _decimal(bar.open)
         if identity is not None:
             receipts.append(identity.received[key][day])
@@ -579,6 +646,7 @@ def _fill(market, plan, signal, period, terms, *, vintage=None, notice_dates=Non
             # outcome date distinct from the time the evidence was available.
             receipts.append(identity._source.calendar[period[-1]].decision)
             result.label_available_at = max(receipts)
+        _check_fill(result, signal, period=period, ticker=key)
         return result
     raise AssertionError("A full window must end in a classified outcome")
 
@@ -623,6 +691,9 @@ class _Stats:
     negative: float = 0
 
     def add(self, fills, slots, *, cash=None):
+        fills = tuple(fills)
+        for fill in fills:
+            _check_fill(fill)
         self.abstentions += not fills
         before, wins = self.states["completed"], self.wins
         amount = 0.0
@@ -682,8 +753,8 @@ class _Stats:
         }
 
 
-def _prior_returns(series, days):
-    if len(days) < 61 or any(d not in series for d in days):
+def _prior_returns(series, days, ticker):
+    if len(days) < 61 or any(_bar_at(series, ticker, d) is None for d in days):
         return None
     return [series[b].close / series[a].close - 1 for a, b in pairwise(days)]
 
@@ -747,7 +818,7 @@ class _Portfolio:
             ticker = row["ticker"]
             issuer = row.get("issuer") or ticker
             sector = row.get("sector")
-            returns = _prior_returns(signals.get(ticker, {}), days)
+            returns = _prior_returns(signals.get(ticker, {}), days, ticker)
             reason = self.block
             if not reason:
                 if issuer in issuers:
@@ -781,6 +852,11 @@ class _Portfolio:
         fills = [f for f in offers if f is not None]
         for rank, plan, dates in plans:
             fill = _fill(market, plan, day, period, terms, vintage=vintage, notice_dates=dates)
+            _check_fill(fill, day, period=period, ticker=plan["ticker"])
+            if fill.status == "completed":
+                review = next((d for d in period if d < fill.day and d in dates), None) if dates else None
+                if fill.notice_reviewed_on != review or fill.quantity != plan["quantity"]:
+                    raise ValueError("Completed sale contradicts reservation or notice schedule")
             offers[rank] = fill
             fills.append(fill)
         self.stats.add(fills, 1, cash=self.cash)
@@ -798,7 +874,7 @@ class _Portfolio:
         self.exposure.append(float(sum(f.outlay for f in fills) / self.cash))
         self.turnover += sum(f.turnover for f in fills)
         for fill in fills:
-            if fill.profit is not None:
+            if fill.status == "completed":
                 self.cash += fill.profit
                 self.gains += max(0, fill.profit)
                 self.losses += max(0, -fill.profit)

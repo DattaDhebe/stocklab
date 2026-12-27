@@ -43,8 +43,14 @@ def _fixture():
             features[key] = (close / data["sma_200"] - 1, data["sma_50"] / data["sma_200"] - 1,
                              data["atr_14"] / close)
             plan = _size(market, row, decision, terms[0], Decimal(10_000))
-            normal, stress = [_fill(market, plan, decision, horizon, t) for t in terms]
-            if normal.status != "completed" or stress.status != "completed":
+            normal = _fill(market, plan, decision, horizon, terms[0])
+            # A sensitivity check reprices an identical purchase. Reapplying the
+            # original cash budget at higher cost can silently change the lot.
+            fixed = {k: v for k, v in plan.items() if k != "budget"}
+            fixed["quantity"] = normal.quantity
+            stress = _fill(market, fixed, decision, horizon, terms[1])
+            if (normal.status != "completed" or stress.status != "completed"
+                    or (stress.quantity, stress.reason, stress.day) != (normal.quantity, normal.reason, normal.day)):
                 raise ValueError("Synthetic reference lot failed to settle")
             rows.append({"date": key[0], "ticker": key[1], "state": "completed",
                          "net": normal.net, "double_net": stress.net, "probability": None,

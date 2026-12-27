@@ -83,6 +83,7 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
         Prior accuracy and result filter the most recent fully elapsed study window, including missing dates.
         Correct direction and profitable fills are different outcomes.
         Profit filters need a separate model. Kept and removed refer to the original three before sizing.
+        Use joint_kept or joint_removed for books registered to test both profit and sale price. Check joint_reason.
         Long setups include illustrative targets, stop-loss and alternative price and cost scenarios.
         Use gross_move_pct to test one assumed percentage move at fixed and resized quantities.
         """

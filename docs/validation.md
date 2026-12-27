@@ -116,7 +116,9 @@ python -m stock_pick_lab.model_check
 
 This separate self-test accepts no inputs. It generates four fictional
 listings on a weekday calendar, screens the full pool weekly, and simulates
-five-session reference lots with normal and doubled costs. A label becomes
+five-session reference lots with normal and doubled costs. The stress
+case reprices the original quantity on the same exit date, even if
+the higher debit would exceed the original budget. A label becomes
 available only after the fifth session. The same chronological boundaries,
 whole-date purges and evidence thresholds apply. The generator stops before
 the holdout. No fitted parameters are saved.

@@ -14,6 +14,8 @@ from .economics import (
     _GAP,
     HORIZON,
     POLICY,
+    _bar_at,
+    _check_fill,
     _decimal,
     _fill,
     _limited,
@@ -88,9 +90,10 @@ def _direction(market, row, day, period, terms):
     except ValueError:
         return "unknown"
     bars = market.series.get(key, {})
-    if any(d not in bars or bars[d].volume <= 0 for d in period):
+    path = [_bar_at(bars, key, d) for d in period]
+    if any(bar is None or bar.volume <= 0 for bar in path):
         return "unknown"
-    first = bars[period[0]]
+    first = path[0]
     opening, close, stop = map(_decimal, (first.open, row["close"], row["stop"]))
     slipped = opening * (1 + terms.slip)
     if first.low == first.high or _limited(market, key, period[0], opening, slipped):
@@ -98,7 +101,7 @@ def _direction(market, row, day, period, terms):
     if (opening <= stop or stop < slipped * Decimal("0.90")
             or any(abs(price - close) > close * _GAP for price in (opening, slipped))):
         return "unfilled"
-    terminal = _decimal(bars[period[-1]].close)
+    terminal = _decimal(path[-1].close)
     return "rise" if terminal > slipped else "flat" if terminal == slipped else "fall"
 
 
@@ -162,10 +165,11 @@ class _Directions:
         }
 
 
-class _Ledger:
+class _Fills:
     def __init__(self):
         self.states = Counter()
         self.gains = self.losses = self.outlay = Decimal(0)
+        self.gross = Decimal(0)
         self.wins = self.breakeven = 0
 
     def add(self, fill):
@@ -176,20 +180,66 @@ class _Ledger:
             self.breakeven += fill.profit == 0
             self.gains += max(0, fill.profit)
             self.losses += max(0, -fill.profit)
+            if self.gross is not None:
+                self.gross = self.gross + fill.gross_pnl if fill.gross_pnl is not None else None
 
     @property
     def net(self):
         return self.gains - self.losses
 
-    def counts(self, sessions):
-        return {"offered": self.states.total(), "idle": _SLOTS * sessions - self.states.total(),
+    def _counts(self):
+        return {"offered": self.states.total(),
                 **{state: self.states[state] for state in ("completed", "unfilled", "skipped", "unresolved")}}
+
+    def _outcomes(self):
+        return {"wins": self.wins, "breakeven": self.breakeven,
+                "losses": self.states["completed"] - self.wins - self.breakeven}
+
+    def breakdown(self, available):
+        return {
+            **self._counts(), **self._outcomes(),
+            "gross_after_slippage": float(self.gross) if available else None,
+            "costs": float(self.gross - self.net) if available else None,
+            "net": float(self.net) if available else None,
+        }
+
+
+class _Ledger(_Fills):
+    """Keep the price path and sale of each offer paired, without retaining rows."""
+
+    def __init__(self):
+        super().__init__()
+        self.by_direction = {state: _Fills() for state in ("rise", "flat", "fall", "unknown", "unfilled")}
+        self.matched = self.correct = self.correct_but_lost = self.stopped_then_rose = 0
+
+    def pair(self, probability, direction, fill):
+        self.add(fill)
+        self.by_direction[direction].add(fill)
+        if fill.status == "completed" and direction in ("rise", "flat", "fall"):
+            rose = direction == "rise"
+            correct = (probability >= .5) == rose
+            self.matched += 1
+            self.correct += correct
+            self.correct_but_lost += correct and fill.profit < 0
+            self.stopped_then_rose += rose and fill.reason == "stop"
+
+    def price_outcomes(self, available):
+        available = available and self.gross is not None
+        return {
+            "offered": self.states.total(), "completed": self.states["completed"],
+            "matched_sales": self.matched, "correct": self.correct,
+            "correct_but_lost": self.correct_but_lost, "stopped_then_rose": self.stopped_then_rose,
+            "amounts_available": available,
+            "by_direction": {key: group.breakdown(available) for key, group in self.by_direction.items()},
+        }
+
+    def counts(self, sessions):
+        return {**self._counts(), "idle": _SLOTS * sessions - self.states.total()}
 
     def report(self, sessions):
         n = self.states["completed"]
         return {
-            **self.counts(sessions), "wins": self.wins, "breakeven": self.breakeven,
-            "losses": n - self.wins - self.breakeven, "hit_rate": _ratio(self.wins, n),
+            **self.counts(sessions), **self._outcomes(), "hit_rate": _ratio(self.wins, n),
             "wilson_95_pct": _wilson(self.wins, n), "outlay": float(self.outlay), "net": float(self.net),
             "expectancy": float(self.net / n) if n else None,
             "profit_factor": float(self.gains / self.losses) if self.losses else None,
@@ -274,6 +324,8 @@ class _Schedule:
                           for case, arms in self.direction.items()},
             "execution_counts": {case: {k: book.counts(recorded_mature) for k, book in books.items()}
                                  for case, books in self.ledgers.items()},
+            "price_outcomes": {case: {k: book.price_outcomes(not blocked) for k, book in books.items()}
+                               for case, books in self.ledgers.items()},
             "economics_blocked_by": blocked, "economics": economics or None,
         }
 
@@ -295,10 +347,11 @@ def _grade(market, day, period, watch, reservation, cases, budget, schedules):
                 continue
             plan = _size(market, row, day, terms, budget)
             fill = _fill(market, plan, day, period, terms)
+            _check_fill(fill, day, period=period, ticker=key)
             for schedule in schedules:
                 for k in chosen:
                     schedule.direction[case][k].add(p, price)
-                    schedule.ledgers[case][k].add(fill)
+                    schedule.ledgers[case][k].pair(p, price, fill)
 
 
 @research_arithmetic()

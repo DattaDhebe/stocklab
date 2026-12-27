@@ -18,15 +18,54 @@ from .economics import (
 )
 from .evidence import EvidenceMarket, _require
 from .profit_metrics import reconcile_sales, sales_report
-from .replay import _path
+from .replay import _matched, _path
 from .validation import paired_uncertainty
 
 _SCORES = ("profit_probability", "sale_rise_probability")
 _PRIORS = ("profit_prior", "sale_rise_prior")
+_BASELINES = ("original", "filtered")
+_VERDICTS = ("missing_both", "missing_profit", "missing_sale_rise", "below_prior", "at_prior",
+             "below_half", "profit_above_sale_rise", "kept")
 
 
 def _probability(p):
     return type(p) in (int, float) and 0 <= p <= 1
+
+
+def joint_verdict(profit_probability, sale_rise_probability, profit_prior) -> str:
+    """Classify one original offer before sizing. Only 'kept' enters the joint account."""
+    p, q = profit_probability, sale_rise_probability
+    _require(_probability(profit_prior) and all(value is None or _probability(value) for value in (p, q)),
+             "Expected a profit prior and two probabilities or explicit abstentions")
+    if p is None:
+        return "missing_both" if q is None else "missing_profit"
+    if q is None:
+        return "missing_sale_rise"
+    if p <= profit_prior:
+        return "at_prior" if p == profit_prior else "below_prior"
+    if q < .5:
+        return "below_half"
+    return "profit_above_sale_rise" if p > q else "kept"
+
+
+def _joint_offers(original, scores, prior, coverage):
+    kept = []
+    if scores is None:
+        return kept
+    for row in original:
+        pair = scores[row["ticker"]]
+        p, q = pair["profit_probability"], pair["sale_rise_probability"]
+        verdict = joint_verdict(p, q, prior)
+        coverage["verdicts"][verdict] += 1
+        # These diagnostics can overlap. The verdict is one mutually exclusive outcome.
+        coverage["profit_prior_ties"] += p == prior
+        coverage["sale_half_ties"] += q == .5
+        if p is not None and q is not None:
+            coverage["equal_scores"] += p == q
+            coverage["profit_above_sale_rise"] += p > q
+        if verdict == "kept":
+            kept.append(row)
+    return kept
 
 
 def _indexes(market, schedule):
@@ -78,9 +117,11 @@ def _sales(rows, reference, missing):
 
 
 class _Case:
-    def __init__(self, capital, terms):
+    def __init__(self, capital, terms, joint):
         self.terms = terms
-        self.accounts = {name: _Portfolio(capital) for name in ("original", "filtered")}
+        self.accounts = {name: _Portfolio(capital) for name in _BASELINES}
+        if joint:
+            self.accounts["joint"] = _Portfolio(capital)
         self.sales = {name: [] for name in self.accounts}
         self.benchmark = []
 
@@ -88,7 +129,7 @@ class _Case:
         day = market.sessions[index]
         self.benchmark.append(self.terms.benchmark_return(benchmark_view, period) if market.benchmark else None)
         for name, account in self.accounts.items():
-            if name == "filtered" and scores is None:
+            if name != "original" and scores is None:
                 _missed(account, day, period)
                 continue
             rows = offers[name]
@@ -98,21 +139,26 @@ class _Case:
                     pair = dict(scores[row["ticker"]]) if scores is not None else dict.fromkeys(_SCORES)
                     self.sales[name].append((day, row["issuer"], fill, pair))
 
-    def report(self, reference, missing):
-        original, filtered = self.accounts["original"], self.accounts["filtered"]
-        common = _common_horizon(original, filtered, ("original", "filtered"))
+    def _compare(self, before, after, reference):
+        baseline, alternative = self.accounts[before], self.accounts[after]
+        common = _common_horizon(baseline, alternative, (before, after))
         count = common["common_windows"]
         reconciliation = None
         if count:
-            last = original.marks[count - 1].signal
-            prefix = {name: [sale for sale in sales if sale[0] <= last] for name, sales in self.sales.items()}
+            last = baseline.marks[count - 1].signal
+            prefix = [[sale for sale in self.sales[name] if sale[0] <= last] for name in (before, after)]
             reconciliation = {
                 "through": common["last_common_end"], "windows": count, "complete": common["status"] == "complete",
-                "bridge": reconcile_sales(prefix["original"], prefix["filtered"], reference),
+                "bridge": reconcile_sales(*prefix, reference),
             }
+        return {"common_horizon": common, "reconciliation": reconciliation}
+
+    def report(self, reference, missing):
+        original, filtered = self.accounts["original"], self.accounts["filtered"]
         cash = [0.0] * len(self.benchmark)
         paired = {"filtered_vs_original": paired_uncertainty(filtered.stats.windows, original.stats.windows)}
-        for name, account in self.accounts.items():
+        for name in _BASELINES:
+            account = self.accounts[name]
             paired[name + "_vs_cash"] = paired_uncertainty(account.stats.windows, cash)
             paired[name + "_vs_benchmark"] = paired_uncertainty(account.stats.windows, self.benchmark)
         filtered_report = filtered.report()
@@ -121,15 +167,62 @@ class _Case:
         return {
             **self.terms.report(), "original": original.report(), "filtered": filtered_report,
             "benchmark": _path(self.benchmark), "cash": _path(cash), "paired": paired,
-            "common_horizon": common, "reconciliation": reconciliation,
-            "sales": {name: _sales(rows, reference, missing) for name, rows in self.sales.items()},
+            **self._compare("original", "filtered", reference),
+            "sales": {name: _sales(self.sales[name], reference, missing) for name in _BASELINES},
         }
+
+    def joint_report(self, reference, missing):
+        joint = self.accounts["joint"]
+        account = joint.report()
+        if missing:
+            account["selection_frequency_pct"] = None
+        windows = joint.stats.windows
+        result = {
+            "account": account, "sales": _sales(self.sales["joint"], reference, missing),
+            "paired_vs_cash": paired_uncertainty(windows, [0.] * len(windows)),
+            "paired_vs_benchmark": paired_uncertainty(windows, self.benchmark),
+        }
+        for name in _BASELINES:
+            baseline = self.accounts[name].stats.windows
+            result["vs_" + name] = {
+                **self._compare(name, "joint", reference),
+                "matched": _matched(windows, baseline), "paired": paired_uncertainty(windows, baseline),
+            }
+        return result
+
+
+def _joint_study(cases, reports, coverage, counts, priors, missed, blockers):
+    issues = list(blockers)
+    coverage.update(original_offers=counts["original_offers"], missing_offers=counts["missing_offers"],
+                    survivors=coverage["verdicts"]["kept"])
+    result = {
+        "rule": "profit_probability > profit_prior and sale_rise_probability >= 0.5 "
+                "and profit_probability <= sale_rise_probability",
+        "coverage": coverage, "blocked_by": issues,
+        "scope": "A separate third account uses both frozen forecasts on the original three offers. "
+                 "The profit-only rule remains the filtered baseline.",
+        "verified_accuracy": False, "verified_forward": False, "automatic_promotion": False,
+        "limitations": [
+            "Experimental exclusion only. Dividends can support a profit without a rise in sale price.",
+            "Verdicts cover recorded original offers on mature disjoint dates. Boundary counts can overlap.",
+            "Both comparisons subtract the named baseline from the joint account. Each uses its own common end.",
+            "In each reconciliation bridge, original means the named baseline and filtered means joint.",
+        ],
+    }
+    for cost, case in cases.items():
+        outcome = case.joint_report(priors, missed) if reports[cost] is not None else None
+        result[cost] = outcome
+        for name in _BASELINES:
+            if outcome and outcome["vs_" + name]["common_horizon"]["status"] != "complete":
+                issues.append(f"incomplete_{cost}_joint_vs_{name}")
+    return result
 
 
 @research_arithmetic()
 def audit_funding(market: EvidenceMarket, schedule: dict, *, capital, reference: dict,
-                  open_dates=frozenset()) -> dict:
+                  open_dates=frozenset(), joint: bool = False) -> dict:
     """Replay caller-verified reservations, anchored on the first scheduled signal."""
+    _require(type(joint) is bool, "Expected a boolean joint study flag")
     _require(isinstance(market, EvidenceMarket) and market.sessions[-1] == market.as_of
              and market.evidence.cutoff == market.evidence.standard_decision,
              "Use the configured decision on a completed session")
@@ -143,7 +236,9 @@ def audit_funding(market: EvidenceMarket, schedule: dict, *, capital, reference:
                  for d in open_dates), "Only the pending current reservation can be open")
     opened = {day.isoformat() for day in open_dates}
     terms = _terms(market, None, capital)
-    cases = {"normal": _Case(capital, terms), "doubled": _Case(capital, replace(terms, multiple=2))}
+    cases = {"normal": _Case(capital, terms, joint), "doubled": _Case(capital, replace(terms, multiple=2), joint)}
+    joint_counts = {"verdicts": dict.fromkeys(_VERDICTS, 0), "profit_prior_ties": 0, "sale_half_ties": 0,
+                    "equal_scores": 0, "profit_above_sale_rise": 0}
     dates, pending, missing, missed, gaps = [], [], [], [], []
     counts = dict.fromkeys(("original_offers", "filtered_offers", "abstained", "at_or_below_prior",
                             "missing_offers"), 0)
@@ -183,9 +278,11 @@ def audit_funding(market: EvidenceMarket, schedule: dict, *, capital, reference:
                 else:
                     counts["at_or_below_prior"] += 1
         counts["filtered_offers"] += len(filtered)
+        offers = {"original": original, "filtered": filtered}
+        if joint:
+            offers["joint"] = _joint_offers(original, scores, priors["profit_prior"], joint_counts)
         if terms.bps is None:
             continue
-        offers = {"original": original, "filtered": filtered}
         period = market.sessions[i + 1:next_signal + 1]
         history, vintage = market.signal_series(i), market.at(next_signal)
         # Freeze the comparator at the same decision as each funded account.
@@ -215,7 +312,7 @@ def audit_funding(market: EvidenceMarket, schedule: dict, *, capital, reference:
             blockers.append(f"incomplete_{name}_funding")
         if report["benchmark"]["total_return_pct"] is None:
             blockers.append(f"incomplete_{name}_benchmark")
-    return {
+    result = {
         "kind": "funded_profit_hurdle", "policy": POLICY, "funding": FUNDED_POLICY,
         "rule": "profit_probability > profit_prior", "reference": priors, "horizon_sessions": HORIZON,
         "capital": capital, "currency": market.evidence.currency, "blocked_by": blockers,
@@ -229,11 +326,14 @@ def audit_funding(market: EvidenceMarket, schedule: dict, *, capital, reference:
         "decision_coverage": decision_coverage(len(dates), gaps, open_dates=opened), **reports,
         "verified_accuracy": False, "verified_forward": False, "automatic_promotion": False,
         "warnings": [
-            "Offer counts cover mature disjoint windows. Both accounts retain original rank order.",
+            "Offer counts cover mature disjoint windows. All accounts retain original rank order.",
             "Original offers are reconstructed from dated evidence, including days without forecasts.",
             "Classifier coverage counts all completed sales, including missing reservations.",
-            "Only net-profit scores filter offers. Sale direction and later outcomes never select stocks.",
+            "Only net-profit scores filter the profit-only account. No selection uses later outcomes.",
             "Sales describe completed fills. Reconciliation ends at the last jointly valued window.",
             "These hypothetical window-end values can miss intraperiod drawdowns.",
         ],
     }
+    if joint:
+        result["joint"] = _joint_study(cases, reports, joint_counts, counts, priors, missed_set, blockers)
+    return result

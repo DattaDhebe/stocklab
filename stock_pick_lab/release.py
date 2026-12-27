@@ -21,7 +21,7 @@ from .snapshot import _encode, _unique
 _PART = r"(?:0|[1-9][0-9]*)"
 _VERSION = rf"{_PART}\.{_PART}\.{_PART}(?:(?:a|b|rc){_PART})?(?:\.post{_PART})?(?:\.dev{_PART})?"
 _AUXILIARY = {
-    "__main__", "collection", "exposure", "levels", "model_check", "notices", "picks",
+    "__main__", "collection", "exposure", "intraday", "levels", "model_check", "notices", "picks",
     "release", "server", "setup", "tool_results", "updates",
 }
 _MAX_ARCHIVE = 12_000_000

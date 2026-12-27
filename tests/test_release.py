@@ -73,6 +73,7 @@ class ReleaseTests(unittest.TestCase):
             self.entries["stock_pick_lab/charges.py"].replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
         )
         self.entries["stock_pick_lab/server.py"] = b"raise AssertionError('archive executed')\n"
+        self.entries["stock_pick_lab/intraday.py"] = b"raise AssertionError('minute audit executed')\n"
         self.build()
         originals = {p: p.read_bytes() for p in self.root.rglob("*") if p.is_file()}
         for path, kind in ((self.record, "economic_snapshot"), (self.plan, "study_plan"),

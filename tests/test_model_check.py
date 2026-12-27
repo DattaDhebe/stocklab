@@ -46,6 +46,20 @@ class SyntheticModelTests(unittest.TestCase):
         self.assertAlmostEqual(scores["logistic"]["net"]["brier"], 0.24064980555, places=9)
         self.assertAlmostEqual(scores["logistic"]["double_net"]["log_loss"], 0.69510712904, places=9)
 
+    def test_cost_stress_reprices_the_original_lot(self):
+        fills = []
+        replay = model_check._fill
+
+        def capture(*args):
+            fill = replay(*args)
+            fills.append((fill.ticker, fill.quantity, fill.reason, fill.day))
+            return fill
+
+        with patch.object(model_check, "_fill", side_effect=capture):
+            trial, _ = model_check._fixture()
+        self.assertEqual(len(fills), 2 * len(trial["rows"]))
+        self.assertEqual(sum(a != b for a, b in zip(fills[::2], fills[1::2], strict=True)), 0)
+
     def test_outer_outcomes_cannot_change_fitted_or_calibrated_scores(self):
         trial, features = deepcopy(self.fixture)
         for row in trial["rows"]:

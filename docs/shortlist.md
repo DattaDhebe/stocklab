@@ -105,6 +105,52 @@ selection in either cost case withholds the schedule's monetary results.
 and idle counts for recorded mature sessions. An unknown price for a
 name outside every list affects the wider direction review only.
 
+### Match the fifth close to the sale
+
+Open `disjoint.price_outcomes.normal.calls` to see how each price
+outcome relates to the fill for that same offer. The comparison is
+available for all four lists, both cost assumptions and both schedules.
+The wider `direction.scored` population includes names outside those
+lists and has no corresponding set of simulated purchases.
+
+Each recorded mature offer appears once in `by_direction`. The five
+rows are `rise`, `flat`, `fall`, `unknown` and `unfilled`. Each shows
+the number offered and counts of completed, unfilled, skipped and
+unresolved simulations. Completed sales split into wins, losses and
+break-even results. A known rise can have an unfilled purchase if the
+budget cannot buy one lot. A missing fifth bar can leave an earlier
+stop sale in the `unknown` row. A bar filed under the wrong session or
+ticker also leaves the price path unknown.
+
+- `matched_sales` counts only completed sales with a known fifth-close
+  direction. Compare this count with both `offered` and `completed`.
+- `correct` counts matched forecasts that called a rise at 0.50 or
+  above, or a non-rise below 0.50, and got that outcome.
+- `correct_but_lost` counts those correct forecasts with strictly
+  negative net cash. A correct non-rise can still lose money on a
+  simulated long purchase in a comparison list.
+- `stopped_then_rose` counts stop sales where the fifth close exceeded
+  the slipped purchase price, regardless of the forecast. In the opening
+  example, the same offer contributes to both this count and
+  `correct_but_lost`.
+
+When `amounts_available` is true, each row shows `gross_after_slippage`
+including settled distributions, explicit `costs` and `net` in local
+currency. Add the five net amounts to reconcile the corresponding
+economic result, including sales without a known fifth close. The
+simulator uses decimal amounts before reporting numbers. Empty rows
+contribute zero. If the schedule withholds economics or a group's
+gross amount is unavailable, all three amounts in that group are
+null. Counts remain visible. Check the schedule's coverage for missed
+recordings, which have no attributable offers.
+
+For one issuer, `track_record.price_outcomes.normal.scored` pairs every
+mature scored opportunity on its disjoint schedule. Use `calls` for the
+positive subset or `doubled` to stress costs. These groups are independent
+of three-name list membership. Each follows its corresponding issuer
+net eligibility, including missing mature recordings, uncertain identity
+and unresolved allocations.
+
 ## Python integration
 
 `freeze_shortlists(watch, probabilities)` returns the four ticker lists

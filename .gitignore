@@ -27,6 +27,8 @@ private/
 *.direction.json
 *.exposure.json
 *.notices.json
+*.intraday.json
+*.training.json
 *.forecasts.json
 *.reservation.json
 *.receipt.json
