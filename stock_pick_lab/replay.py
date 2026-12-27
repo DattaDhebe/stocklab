@@ -167,8 +167,11 @@ def _matched(picks: list, other: list) -> dict:
     }
 
 
-def backtest(market: Market, limit: int = 3, horizon: int = 5, cost_bps: float = 20.0) -> dict:
+def backtest(market: Market, limit: int = 3, horizon: int = 5, cost_bps: float = 20.0,
+             *, include_series: bool = False) -> dict:
     """Compare ranked WATCH picks against all WATCH stocks and an optional benchmark."""
+    if type(include_series) is not bool:
+        raise ValueError("include_series must be a boolean")
     if type(limit) is not int or not 1 <= limit <= 50:
         raise ValueError("limit must be an integer from 1 to 50")
     if type(horizon) is not int or not 1 <= horizon <= 252:
@@ -187,7 +190,8 @@ def backtest(market: Market, limit: int = 3, horizon: int = 5, cost_bps: float =
     recent = deque(maxlen=5)
     empty = 0
     gaps = []
-    for i in range(lookback - 1, len(dates) - horizon, horizon):
+    signals = range(lookback - 1, len(dates) - horizon, horizon)
+    for i in signals:
         period = dates[i + 1 : i + 1 + horizon]
         candidates = market.candidates(i)
         watch = [r for r in candidates if r["status"] == "WATCH"]
@@ -224,7 +228,7 @@ def backtest(market: Market, limit: int = 3, horizon: int = 5, cost_bps: float =
                         "resolved-trade statistics may be biased by missing data.")
     if gaps:
         warnings.append("Missing decision inputs may change the watchlist. See decision_coverage.")
-    return {
+    report = {
         "limit": limit, "horizon_sessions": horizon, "round_trip_cost_bps": cost_bps,
         "windows": windows, "windows_without_watch": empty,
         "decision_coverage": decision_coverage(windows, gaps),
@@ -238,3 +242,11 @@ def backtest(market: Market, limit: int = 3, horizon: int = 5, cost_bps: float =
         "vs_benchmark": _matched(picks.windows, benchmark_returns) if market.benchmark else None,
         "recent_picks": list(recent), "warnings": warnings,
     }
+    if include_series:
+        report["series"] = {
+            "start": report["first_signal"],
+            "dates": [dates[i + horizon].isoformat() for i in signals],
+            "normal": {f"top_{limit}": picks.windows, "eligible_pool": pool.windows,
+                       "benchmark": benchmark_returns if market.benchmark else None},
+        }
+    return report

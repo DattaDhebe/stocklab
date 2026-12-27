@@ -50,6 +50,40 @@ example trains no model. Try `uk`, `japan` or `india` with a new output
 folder. See [the results guide](shortlist.md) for the difference between a
 correct forecast and a profitable sale.
 
+## Trace a frozen pick
+
+Use the same `review` from the example. To inspect the last dated decision,
+run the following in the same Python session.
+
+```python
+audit = review["window_audit"]
+last = audit["windows"][-1]
+print(last["signal_date"], last["entry_utc"], last["matures_on"], last["registration"])
+for selection in last["selections"]:
+    print(selection["ticker"], selection["ranks"], selection["probability"], selection["outcomes"])
+```
+
+The CLI returns the latest ten elapsed dates in chronological order. Add
+`--window-limit 0` for totals only, up to `--window-limit 100` for more dates,
+or `--signal-date YYYY-MM-DD` for a particular elapsed signal. Display filters
+preserve the study totals, `evidence_id` and `window_audit.sha256`. The digest
+covers the full ordered collection, including omitted dates.
+
+Each window records the exchange dates and UTC clocks for the signal,
+recording deadline, next eligible opening and fifth decision. Check whether
+the forecast was recorded, missed or still open. A missed date can mature
+without a forecast. A pending pick has no outcome yet. An abstention can
+belong to a recorded screen with empty shortlists.
+
+The four ordered lists share one selection per issuer listing. Each selection
+retains its original ranks and probability. A score of 0.50 meets the
+direction threshold. Compare `outcomes.normal` and `outcomes.doubled` for
+the price label, execution status, quantity, exit reason and after-cost
+result. Only completed sales have `net_win`. Check
+`disjoint.economics_blocked_by` before quoting portfolio comparisons.
+Overlapping windows are included in `all`. Read [the outcome guide](shortlist.md)
+for the exact denominators.
+
 ## Freeze the experiment
 
 Start with a [dated evidence file](evidence.md) for a completed base

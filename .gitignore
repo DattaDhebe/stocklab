@@ -37,3 +37,6 @@ private/
 *.receipt.pending
 *.forecast-book/
 .ruff_cache/
+stocklab.html
+*.stocklab.html
+*.stocklab.svg

@@ -17,6 +17,9 @@ Use the connected Stock Pick Lab tools for research only. Never place trades, re
 
 ## Compare picks
 
+- When `review_forecasts()` is available, trace the original ranks in `window_audit`. Check recording status, fifth-session maturity and the disjoint sample before comparing direction with after-cost wins. Pending picks, missed dates and unsold holdings have no win label. Use the full totals even when detail is limited.
+- For a visual benchmark, the local CLI can produce `stocklab dashboard --demo us` on fictional data. For supplied data use the requested exchange, cutoff and benchmark. Compare normal and doubled costs and note missing windows. Never treat a historical screen as a verified forward result.
+
 Use `call_filter="called"` for the original ranked rise calls. Compare `added`, `retained` and `removed` across two records for the same issuer. Missing records cannot establish a change. Explain how the recorded rank and the latest combined direction differ.
 
 - For conflicting evidence, try `pick_stocks(direction="rise", rsi_trend="fading")`. Compare `rsi_momentum` at both decision dates. Keep flat prices, equal readings and unavailable history distinct. This measurement adds no vote. When the same section appears in `replay_horizons()`, compare profit and sale-rise errors against the refit on identical sales. Check fallbacks, follow-up periods and both costs before discussing improvements.

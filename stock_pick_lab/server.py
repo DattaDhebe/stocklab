@@ -10,7 +10,7 @@ from .research import Market
 def serve(market: Market, forward: dict | None = None, *, history: ForecastHistory | None = None,
           quotes: dict | None = None, horizon_replay: dict | None = None, reactions: dict | None = None,
           sales: dict | None = None, minute_replay: dict | None = None, feedback_index=None,
-          quantity_index=None) -> None:
+          quantity_index=None, forecast_review: dict | None = None) -> None:
     try:
         from mcp.server.fastmcp import FastMCP
         from mcp.types import ToolAnnotations
@@ -68,6 +68,29 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
             "diagnostic_status": "unavailable", "diagnostic_blockers": ["no_snapshot"],
             "verified_accuracy": False,
         })
+
+    if forecast_review is not None:
+        from .forecasts import _reservation_set_id
+        if history is None:
+            raise ValueError("Forecast review requires a configured book")
+        history._check(market, len(market.sessions) - 1)
+        records = [(market.sessions[i].isoformat(), digest) for i, (digest, _) in history._records.items()]
+        if (forecast_review.get("context") != market.context()
+                or forecast_review.get("study_id") != history.study_id
+                or forecast_review.get("open_dates") != list(history.open_dates)
+                or forecast_review.get("reservation_set_id") != _reservation_set_id(history.study_id, records)):
+            raise ValueError("Forecast review and history disagree at startup")
+        saved_review = schema.ForecastReview.model_validate(forecast_review).model_copy(deep=True)
+
+        @server.tool(annotations=readonly)
+        def review_forecasts() -> schema.ForecastReview:
+            """Trace frozen five-session shortlists and simulated outcomes from the startup book.
+
+            Count open, missed and pending signals before quoting disjoint.calls. Separate direction
+            from net wins. Check normal and doubled costs, coverage and limitations. Display filters
+            leave study totals unchanged. This review cannot verify accuracy or place trades.
+            """
+            return saved_review
 
     if sales is not None:
         if sales.get("context") != market.context():

@@ -68,6 +68,7 @@ def _priors(reference):
 def _read(sales, venues):
     _require(type(sales) in (list, tuple), "Expected completed sales")
     result = {}
+    listings = set()
     for row in sales:
         _require(type(row) in (tuple, list) and len(row) == 4, "Invalid sale fields")
         signal, issuer, fill, scores = row
@@ -80,8 +81,12 @@ def _read(sales, venues):
         venues.add(venue)
         _require(venue != "INDEX" and fill.ticker == f"{venue}:{symbol}" and len(venues) == 1,
                  "Use one venue and canonical stock tickers")
+        # A venue can reuse a ticker on another date. A single account
+        # cannot sell two identities for the same original listing and date.
+        listing = signal, fill.ticker
+        _require(listing not in listings, "Duplicate signal and ticker")
+        listings.add(listing)
         identity = signal, fill.ticker, issuer
-        _require(identity not in result, "Duplicate signal, ticker and issuer")
         _check_fill(fill, signal)
         for amount in (fill.entry, fill.exit, fill.outlay, fill.profit):
             _money(amount)

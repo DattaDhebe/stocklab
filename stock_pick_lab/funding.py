@@ -12,6 +12,7 @@ from .economics import (
     FUNDED_POLICY,
     HORIZON,
     POLICY,
+    _check_fill,
     _common_horizon,
     _Portfolio,
     _terms,
@@ -87,7 +88,8 @@ def _indexes(market, schedule):
 def _check_scores(scores, watch):
     if scores is None:
         return
-    _require(scores.keys() == {r["ticker"] for r in watch}, "Expected exactly the original WATCH population")
+    _require(len(scores) == len(watch) and scores.keys() == {r["ticker"] for r in watch},
+             "Expected exactly the original WATCH population")
     for row in scores.values():
         _require(isinstance(row, dict) and row.keys() == set(_SCORES)
                  and all(p is None or _probability(p) for p in row.values()),
@@ -133,6 +135,51 @@ def _reconcile_windows(account, sales):
         raise ValueError("Unmatched sales cannot reconcile with the funded schedule")
 
 
+def _funded_window(account, market, index, period, rows, terms, history, vintage, number):
+    """Match the sale ledger to the signal, the recorded refusals and the cash return."""
+    day = market.sessions[index]
+    identities = [(r["ticker"], r["issuer"]) for r in rows]
+    stats = account.stats
+    states, reasons = stats.states.copy(), stats.reasons.copy()
+    cash, block = account.cash, account.block
+    abstentions = stats.abstentions + (not rows)
+    fills = account.step(market, index, period, rows, terms, history, vintage)
+    completed = []
+    for (ticker, issuer), fill in zip(identities, fills, strict=True):
+        _check_fill(fill, day, period=period, ticker=ticker, terms=terms, allow_notice=False)
+        _require(fill.status == "skipped" or fill._receipt is not None,
+                 "Cannot reconcile a funded execution without the original simulation record")
+        if block and (fill.status, fill.reason) != ("skipped", block):
+            raise ValueError("Funded offer contradicts the earlier portfolio halt")
+        states[fill.status] += 1
+        reasons[fill.reason] += 1
+        if fill.status == "completed":
+            # Even an early stop is a five-session label in this study.
+            _require(fill.label_available_at == vintage.standard_decision,
+                     "Expected a label at the original fifth decision")
+            completed.append((issuer, fill))
+    known = block != "unknown_exposure" and not states["unresolved"]
+    rate = sum(f.profit > 0 for _, f in completed) / len(completed) if known and completed else None
+    # Use the account's running addition order on every supported Python version.
+    change = 0. if known else None
+    if known:
+        for _, fill in completed:
+            change += float(fill.profit / cash)
+    _require(len(account.marks) == len(stats.windows) == len(stats.hit_rates) == number,
+             "Funded observations do not reconcile with the mature schedule")
+    mark = account.marks[-1]
+    _require(mark.signal == day and mark.sessions == tuple(period)
+             and known == (account.block != "unknown_exposure")
+             and mark.cash == (account.cash if known else None)
+             and mark.wins == stats.wins and mark.completed == states["completed"]
+             and mark.skipped == states["skipped"] and mark.unfilled == states["unfilled"]
+             and mark.abstentions == stats.abstentions == abstentions
+             and states == stats.states and reasons == stats.reasons
+             and stats.windows[-1] == change and stats.hit_rates[-1] == rate,
+             "Funded offers and cash returns do not reconcile with the recorded window")
+    return completed
+
+
 class _Case:
     def __init__(self, capital, terms, joint):
         self.terms = terms
@@ -149,12 +196,11 @@ class _Case:
             if name != "original" and scores is None:
                 _missed(account, day, period)
                 continue
-            rows = offers[name]
-            fills = account.step(market, index, period, rows, self.terms, history, vintage)
-            for row, fill in zip(rows, fills, strict=True):
-                if fill.status == "completed":
-                    pair = dict(scores[row["ticker"]]) if scores is not None else dict.fromkeys(_SCORES)
-                    self.sales[name].append((day, row["issuer"], fill, pair))
+            sales = _funded_window(account, market, index, period, offers[name], self.terms,
+                                   history, vintage, len(self.benchmark))
+            for issuer, fill in sales:
+                pair = scores[fill.ticker] if scores is not None else dict.fromkeys(_SCORES)
+                self.sales[name].append((day, issuer, fill, pair))
 
     def _compare(self, before, after, reference):
         baseline, alternative = self.accounts[before], self.accounts[after]
@@ -261,6 +307,7 @@ def audit_funding(market: EvidenceMarket, schedule: dict, *, capital, reference:
     dates, pending, missing, missed, gaps = [], [], [], [], []
     counts = dict.fromkeys(("original_offers", "filtered_offers", "abstained", "at_or_below_prior",
                             "missing_offers"), 0)
+    reservations = []
     next_signal = 0
     for i in indexes:
         day = market.sessions[i]
@@ -300,10 +347,15 @@ def audit_funding(market: EvidenceMarket, schedule: dict, *, capital, reference:
         offers = {"original": original, "filtered": filtered}
         if joint:
             offers["joint"] = _joint_offers(original, scores, priors["profit_prior"], joint_counts)
-        if terms.bps is None:
-            continue
-        period = market.sessions[i + 1:next_signal + 1]
-        history, vintage = market.signal_series(i), market.at(next_signal)
+        if terms.bps is not None:
+            # Keep at most three pairs per disjoint signal. No outcome should
+            # be seen before the final eligible forecast has been frozen.
+            frozen = None if scores is None else {r["ticker"]: dict(scores[r["ticker"]]) for r in original}
+            reservations.append((i, offers, frozen))
+
+    for i, offers, scores in reservations:
+        period = market.sessions[i + 1:i + HORIZON + 1]
+        history, vintage = market.signal_series(i), market.at(i + HORIZON)
         # Freeze the comparator at the same decision as each funded account.
         benchmark_view = vintage.market(market.min_turnover, selector=market.selector)
         for case in cases.values():

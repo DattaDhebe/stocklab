@@ -5,6 +5,10 @@ entry. The audit asks two separate questions. Did the fifth close exceed
 the simulated buy price? Did a purchase make money after its protective
 stop, charges and any settled distributions?
 
+[Trace a frozen pick](forecasts.md#trace-a-frozen-pick) to see the original
+ranking and both grades on the same listing. The [benchmark dashboard](dashboard.md)
+uses a separate historical screen and does not grade reserved forecasts.
+
 For example, suppose a stock opens at 100.00, touches a stop at 98.00
 and closes the fifth session at 102.00. With five basis points of
 slippage the reference entry is 100.05. A forecast of a rise is correct

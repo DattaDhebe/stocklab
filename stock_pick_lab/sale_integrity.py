@@ -7,9 +7,19 @@ from sys import float_info
 from .arithmetic import research_arithmetic
 from .economics import _GAP, _sensitivity_bill
 from .evidence import _clock, _day, _require
-from .sale_labels import _same, sale_labels
+from .sale_labels import _reported, _same, sale_labels
 
 _BLOCKERS = ("locked", "volume", "price_limit", "target_retry_not_yet_known")
+_RECEIPT = {
+    "status", "reason", "day", "entry_day", "entry", "exit", "quantity", "exit_quantity", "outlay",
+    "distributions", "costs", "buy_charges", "sell_charges", "charge_timing", "net_pnl", "net_return",
+    "gross_return", "sale_rise", "win", "label_available_at", "target_trigger_day", "retry_days", "attempts",
+    "adjustments", "initial_stop", "initial_target", "prior_volume_cap", "planned_quantity", "sale_labels",
+}
+_OPTIONAL = {"held_quantity", "target_refusal_received_at", "retry_opened_at"}
+_ATTEMPT = {"date", "reason", "raw", "slipped", "opening", "stop", "target", "stop_gap_per_share",
+            "target_capped", "target_cap_per_share", "available_shares", "required_shares", "blocked_by",
+            "opened_at", "after_refusal"}
 
 
 def _whole(value):
@@ -23,6 +33,33 @@ def _price(value):
 def _date(value):
     _require(type(value) is str, "Missing exit receipt date")
     return _day(value)
+
+
+def _grade(sale):
+    """Keep exact booked labels and displayed returns on the same side of zero."""
+    labels = sale["sale_labels"]
+    _require(labels.keys() == {"version", "price_rise", "gross_price_pnl", "charges", "settled_income",
+                               "price", "economic"} and _same(labels["version"], 1) and type(labels["price"]) is dict,
+             "Missing price or economic grade")
+    gross = Fraction(_reported(labels.get("gross_price_pnl")))
+    fees = Fraction(_reported(labels.get("charges")))
+    income = Fraction(_reported(labels.get("settled_income")))
+    _require(min(fees, income) >= 0 and labels.get("price_rise") is sale["sale_rise"] is (gross > 0),
+             "Inconsistent price grade or settlement")
+    price = gross - fees
+    net = price + income
+    _require(sale["win"] is (net > 0), "Inconsistent economic grade")
+    for key, amount in (("price", price), ("economic", net)):
+        record = labels[key]
+        state = "win" if amount > 0 else "loss" if amount < 0 else "breakeven"
+        _require(record.keys() == {"result", "net_pnl", "net_return_pct"} and record["result"] == state
+                 and _reported(record["net_pnl"]) == amount,
+                 "Inconsistent settled sale label")
+    for value, amount in ((sale["net_pnl"], net), (sale["net_return"], net), (sale["gross_return"], gross),
+                          (labels["price"].get("net_return_pct"), price),
+                          (labels["economic"].get("net_return_pct"), net)):
+        _require(type(value) in (float, int) and -float_info.max <= value <= float_info.max
+                 and (value > 0) == (amount > 0) and (value < 0) == (amount < 0), "Inconsistent sale return")
 
 
 def _shares(sale, purchase, exit_day):
@@ -55,7 +92,7 @@ def _shares(sale, purchase, exit_day):
 def _trail(sale, start, end, funded, adjustments):
     attempts = sale.get("attempts")
     _require(type(attempts) is list and 1 <= len(attempts) <= 90
-             and all(type(a) is dict for a in attempts), "Missing exit attempts")
+             and all(type(a) is dict and a.keys() <= _ATTEMPT for a in attempts), "Missing or disputed exit attempts")
     target = attempts[0].get("reason") == "target"
     timed = "target_refusal_received_at" in sale or "retry_opened_at" in sale
     _require("target_trigger_day" in sale
@@ -125,6 +162,9 @@ def check_receipt(sale, *, funded=False):
     """Check the complete execution evidence before reading a simulator outcome."""
     _require(isinstance(sale, dict) and sale.get("status") == "completed" and type(sale.get("reason")) is str,
              "Expected a completed exit receipt")
+    # Do not silently discard an approval, reservation, partial fill or
+    # secondary execution state attached to an otherwise complete receipt.
+    _require(_RECEIPT <= sale.keys() <= _RECEIPT | _OPTIONAL, "Incomplete or disputed exit receipt")
     start, end = _date(sale.get("entry_day")), _date(sale.get("day"))
     _require(start <= end and all(_whole(sale.get(k)) for k in
                                  ("quantity", "exit_quantity", "planned_quantity", "prior_volume_cap"))
@@ -136,6 +176,7 @@ def check_receipt(sale, *, funded=False):
              and type(sale["sale_labels"].get("economic")) is dict,
              "Unverified exit labels or billing")
     _clock(sale.get("label_available_at"))
+    _grade(sale)
     _trail(sale, start, end, funded, _shares(sale, start, end))
 
 

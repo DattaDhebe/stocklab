@@ -386,6 +386,15 @@ class _SaleAmounts(NamedTuple):
     settled_income: Decimal
 
 
+class _Receipt(NamedTuple):
+    """Keep the simulator's original decision separate from the mutable report fields."""
+
+    signal: date
+    period: tuple[date, ...]
+    terms: _Terms
+    observed: tuple
+
+
 @dataclass
 class _Fill:
     ticker: str
@@ -409,6 +418,14 @@ class _Fill:
     sale_above_entry: bool | None = None
     gross_pnl: Decimal | None = None
     _amounts: _SaleAmounts | None = None
+    _receipt: _Receipt | None = field(default=None, repr=False)
+
+    def _observed(self):
+        capacity = None if self.exit_capacity is None else tuple(self.exit_capacity.items())
+        return (self.ticker, self.status, self.reason, self.day, self.quantity, self.proxy_quantity,
+                self.entry_blocker, self.notice_reviewed_on, self.entry, self.exit, capacity,
+                self.outlay, self.turnover, self.label_available_at, self.buy_charges, self.sell_charges,
+                self.charge_timing, self._amounts)
 
     @property
     def net(self):
@@ -416,6 +433,7 @@ class _Fill:
 
     def sale_fields(self):
         """Only label executed sales with a full cash breakdown, never rounded returns."""
+        _check_fill(self)
         amounts = self._amounts
         if amounts is None:
             return {}
@@ -429,7 +447,7 @@ class _Fill:
         return {"sale_labels": labels}
 
     def report(self):
-        _check_fill(self)
+        labels = self.sale_fields()
         return {"ticker": self.ticker, "status": self.status, "reason": self.reason,
                 "date": self.day.isoformat(), "quantity": self.quantity,
                 "opening_proxy": {"eligible": None if self.proxy_quantity is None else self.proxy_quantity > 0,
@@ -441,20 +459,25 @@ class _Fill:
                 "sale_above_entry": self.sale_above_entry,
                 "gross_pnl": float(self.gross_pnl) if self.gross_pnl is not None else None,
                 "net_pct": _pct(self.net),
-                **self.sale_fields(),
+                **labels,
                 **({"buy_charges": self.buy_charges.report()} if self.buy_charges else {}),
                 **({"sell_charges": self.sell_charges.report()} if self.sell_charges else {}),
                 **({"charge_timing": self.charge_timing} if self.charge_timing else {}),
                 "label_available_at": self.label_available_at.isoformat() if self.label_available_at else None}
 
 
-def _check_capacity(capacity):
+def _check_capacity(capacity, *, blocked=False):
     # Ex-date splits may change the share count between purchase and sale.
-    if (not isinstance(capacity, dict) or capacity.get("blocked_by") is not None
+    if (not isinstance(capacity, dict) or "blocked_by" not in capacity
             or type(capacity.get("required_shares")) is not int
             or type(capacity.get("available_shares")) is not int
-            or not 0 < capacity["required_shares"] <= capacity["available_shares"]):
-        raise ValueError("Completed sale contradicts exit capacity")
+            or not 0 < capacity["required_shares"] or capacity["available_shares"] < 0):
+        raise ValueError("Invalid exit capacity")
+    reason = capacity["blocked_by"]
+    if ((reason not in ("volume", "locked", "price_limit") if blocked else reason is not None)
+            or reason != "locked" and (reason == "volume") != (
+                capacity["required_shares"] > capacity["available_shares"])):
+        raise ValueError("Sale status contradicts exit capacity")
     if "reported_volume" in capacity or "earlier_shares" in capacity:
         volume, used = capacity.get("reported_volume"), capacity.get("earlier_shares")
         if (type(volume) is not int or type(used) is not int or used < 0
@@ -462,20 +485,170 @@ def _check_capacity(capacity):
             raise ValueError("Exit capacity contradicts session volume")
 
 
-def _check_fill(fill, signal=None, *, period=None, ticker=None):
+_REFUSALS = ("open_gap", "slipped_gap", "entry_risk", "size_below_lot", "entry_capacity")
+_SKIPS = ("size_below_lot", "invalid_stop", "issuer_notice", "budget_limit", "sector_limit",
+          "sector_unavailable", "duplicate_issuer", "correlation_unknown", "correlation_limit",
+          "drawdown_limit", "unknown_exposure")
+_UNKNOWN = ("costs_unknown", "issuer_changed", "missing_session", "actions_unknown", "action_timing",
+            "unsupported_split", "invalid_dividend", "dividend_unresolved", "unsupported_action",
+            "entry_locked_or_limited", "exit_capacity_or_limit", "charges_exceed_proceeds")
+
+
+def _check_refusal(fill, signal, period):
+    """An opening proxy can pass before a volume refusal. It is never an executed share."""
+    proxy, blocker = fill.proxy_quantity, fill.entry_blocker
+    if (fill.quantity != 0 or fill.entry is not None or fill.exit is not None or fill.outlay or fill.turnover
+            or any(x is not None for x in (fill.buy_charges, fill.sell_charges, fill.charge_timing,
+                                           fill.exit_capacity, fill.notice_reviewed_on))):
+        raise ValueError("Skipped or unfilled receipt cannot carry shares or execution amounts")
+    if fill.status == "skipped":
+        valid = (fill.reason in _SKIPS and (signal is None or fill.day == signal) and proxy is None
+                 and (blocker is None or fill.reason == "size_below_lot" and blocker == "prior_volume"))
+    else:
+        valid = (fill.reason in _REFUSALS and (period is None or fill.day == period[0])
+                 and (signal is None or fill.day > signal))
+        if fill.reason == "entry_capacity":
+            valid = valid and blocker == "capacity" and proxy is not None and proxy > 0
+        else:
+            valid = valid and proxy in (0, None) and (
+                blocker is None or fill.reason == "size_below_lot" and blocker == "prior_volume")
+    if not valid:
+        raise ValueError("Cannot reconcile refusal with the signal or opening decision")
+
+
+def _check_unknown(fill, signal, period):
+    reason = fill.reason
+    if (reason not in _UNKNOWN or signal is not None and fill.day < signal
+            or period is not None and (fill.day != signal if reason in ("issuer_changed", "costs_unknown")
+                                       else fill.day not in period)):
+        raise ValueError("Unresolved receipt contradicts decision or date")
+    if fill.entry is None:
+        locked = reason == "entry_locked_or_limited"
+        if (reason in ("exit_capacity_or_limit", "charges_exceed_proceeds", "dividend_unresolved")
+                or reason in ("issuer_changed", "costs_unknown") and fill.quantity != 0
+                or period is not None and reason not in ("issuer_changed", "costs_unknown") and fill.day != period[0]
+                or fill.outlay or fill.turnover or any(x is not None for x in (
+                    fill.exit, fill.buy_charges, fill.sell_charges, fill.charge_timing,
+                    fill.exit_capacity, fill.notice_reviewed_on))
+                or locked and (fill.entry_blocker not in ("locked", "price_limit")
+                               or not fill.quantity or fill.proxy_quantity != fill.quantity)
+                or not locked and (fill.proxy_quantity is not None or fill.entry_blocker is not None)):
+            raise ValueError("Unresolved purchase contains contradictory execution fields")
+        return
+    if (not fill.quantity or fill.proxy_quantity != fill.quantity or fill.entry_blocker is not None
+            or type(fill.entry) is not Decimal or not fill.entry.is_finite() or fill.entry <= 0
+            or not 0 < fill.turnover or not 0 < fill.outlay
+            or reason in ("costs_unknown", "issuer_changed", "entry_locked_or_limited")):
+        raise ValueError("Unknown exposure needs a valid purchase")
+    if fill.notice_reviewed_on is not None and (period is None or (fill.notice_reviewed_on, fill.day)
+                                               not in pairwise(period)):
+        raise ValueError("Unresolved notice exit requires a prior review")
+    if reason == "charges_exceed_proceeds":
+        _check_capacity(fill.exit_capacity)
+        if (type(fill.exit) is not Decimal or not fill.exit.is_finite() or fill.exit <= 0
+                or not isinstance(fill.sell_charges, ChargeBill)):
+            raise ValueError("Unverified disposal charge")
+    else:
+        if fill.exit is not None or fill.sell_charges is not None or fill.charge_timing is not None:
+            raise ValueError("No sale price or charges on a blocked exit")
+        if reason == "exit_capacity_or_limit":
+            _check_capacity(fill.exit_capacity, blocked=True)
+        elif fill.exit_capacity is not None:
+            raise ValueError("Unexpected exit attempt on an unresolved observation")
+
+
+def _check_amounts(fill, terms, period):
+    amounts = fill._amounts
+    if amounts is None:
+        # Compact statistical rows can lack a bill. A simulator receipt cannot.
+        if fill._receipt is not None or terms is not None:
+            raise ValueError("Cannot reconcile sale without execution amounts")
+        return
+    if (not isinstance(amounts, _SaleAmounts) or fill.exit_capacity is None
+            or fill.proxy_quantity != fill.quantity
+            or any(type(v) is not Decimal or not v.is_finite() or v < 0 for v in amounts)
+            or min(amounts.buy_gross, amounts.sell_gross) <= 0 or amounts.sell_cost > amounts.sell_gross):
+        raise ValueError("Cannot reconcile sale amounts with execution")
+    buy, sell, purchase, disposal, income = amounts
+    shares = fill.exit_capacity["required_shares"]
+    if terms is not None:
+        same = fill.day == period[0] if period is not None else fill.exit_capacity.get("earlier_shares") == fill.quantity
+        if (terms.bps is None or buy != fill.entry * fill.quantity * terms.scale
+                or sell != fill.exit * shares * terms.scale
+                or fill.exit_capacity.get("earlier_shares") != (fill.quantity if same else 0)
+                or same and (fill.reason != "stop" or shares != fill.quantity or income)):
+            raise ValueError("Cannot reconcile execution prices or share counts")
+        if terms.charges:
+            schedule = terms.charges
+            buy_bill = schedule.assess("buy", buy, terms.multiple)
+            sell_bill = (schedule.sale_after_buy(buy, sell, terms.multiple) if same
+                         else schedule.assess("sell", sell, terms.multiple))
+            timing = ("same_session" if same else "separate_sessions") if schedule.session else None
+            if ((buy_bill, sell_bill, timing) != (fill.buy_charges, fill.sell_charges, fill.charge_timing)
+                    or (purchase, disposal) != (buy_bill.total, sell_bill.total)):
+                raise ValueError("Cannot reconcile itemized execution charges")
+        else:
+            with localcontext(prec=_SALE_PRECISION):
+                if (any(x is not None for x in (fill.buy_charges, fill.sell_charges, fill.charge_timing))
+                        or purchase != buy * terms.buy_cost or disposal != sell * terms.sell_cost):
+                    raise ValueError("Cannot reconcile proportional execution charges")
+    with localcontext(prec=_SALE_PRECISION):
+        if (fill.turnover != buy + sell or fill.outlay != buy + purchase
+                or fill.profit != sell - disposal + income - fill.outlay
+                or fill.sale_above_entry is not (sell > buy)
+                or fill.gross_pnl is not None and fill.gross_pnl != sell + income - buy):
+            raise ValueError("Cannot reconcile sale turnover, fees, income and net outcome")
+
+
+@research_arithmetic()
+def _check_fill(fill, signal=None, *, period=None, ticker=None, terms=None, allow_notice=True):
     """Validate a result before counting labels or releasing hypothetical cash."""
-    if (not isinstance(fill, _Fill) or type(fill.day) is not date
-            or ticker is not None and fill.ticker != ticker):
-        raise ValueError("Invalid fill or changed listing")
+    if (not isinstance(fill, _Fill) or vars(fill).keys() != _Fill.__dataclass_fields__.keys()
+            or type(fill.day) is not date or type(fill.ticker) is not str or not fill.ticker
+            or type(fill.status) is not str or type(fill.reason) is not str
+            or type(fill.quantity) is not int or fill.quantity < 0
+            or fill.proxy_quantity is not None and (type(fill.proxy_quantity) is not int or fill.proxy_quantity < 0)
+            or any(type(v) is not Decimal or not v.is_finite() or v < 0 for v in (fill.turnover, fill.outlay))
+            or fill.exit_capacity is not None and not isinstance(fill.exit_capacity, dict)
+            or ticker is not None and fill.ticker != ticker or type(allow_notice) is not bool
+            or not allow_notice and (fill.reason == "issuer_notice_exit" or fill.notice_reviewed_on is not None)
+            or terms is not None and not isinstance(terms, _Terms)
+            or period is not None and not isinstance(period, (tuple, list))):
+        raise ValueError("Cannot reconcile fill fields, listing or execution policy")
+    for bill in (fill.buy_charges, fill.sell_charges):
+        if bill is not None and (not isinstance(bill, ChargeBill) or type(bill.total) is not Decimal
+                                 or not bill.total.is_finite() or bill.total < 0
+                                 or any(type(v) is not Decimal or not v.is_finite() or v < 0 for _, v in bill.lines)
+                                 or sum((v for _, v in bill.lines), Decimal(0)) != bill.total):
+            raise ValueError("Cannot reconcile itemized charges with the fill")
+    receipt = fill._receipt
+    if receipt is not None:
+        if (not isinstance(receipt, _Receipt) or receipt.observed != fill._observed()
+                or signal is not None and receipt.signal != signal
+                or period is not None and receipt.period != tuple(period)
+                or terms is not None and receipt.terms != terms):
+            raise ValueError("Cannot reconcile fill with its original simulated decision")
+        signal, period, terms = receipt.signal, receipt.period, receipt.terms
+    # A longer observation audit can also supply a genuine early stop.
+    # Its longer maturity clock never extends the five-session trading window.
+    if (signal is not None and type(signal) is not date
+            or period is not None and (len(period) < HORIZON or any(type(d) is not date for d in period)
+                                       or any(a >= b for a, b in pairwise(period))
+                                       or signal is not None and signal >= period[0]
+                                       or len(period) > HORIZON and (
+                                           fill.reason != "stop" or fill.day not in period[:HORIZON]))):
+        raise ValueError("Cannot reconcile fill with expected sessions")
     if fill.status != "completed":
         # A blocked exit may retain an entry debit and an attempted sale price.
         # Neither supplies a realized outcome.
         if (fill.status not in ("skipped", "unfilled", "unresolved")
-                or any(x is not None for x in (fill.profit, fill.gross_pnl, fill.sale_above_entry, fill._amounts))):
+                or any(x is not None for x in (fill.profit, fill.gross_pnl, fill.sale_above_entry,
+                                              fill._amounts, fill.label_available_at))):
             raise ValueError("Only a completed sale can carry realized outcomes")
-        if fill.status != "unresolved" and (fill.entry is not None or fill.exit is not None
-                                             or fill.outlay or fill.turnover):
-            raise ValueError("A skipped or unfilled purchase cannot carry execution amounts")
+        if fill.status == "unresolved":
+            _check_unknown(fill, signal, period)
+        else:
+            _check_refusal(fill, signal, period)
         return
     if (fill.reason not in ("time", "stop", "issuer_notice_exit")
             or fill.entry_blocker is not None or type(fill.quantity) is not int or fill.quantity <= 0
@@ -496,11 +669,12 @@ def _check_fill(fill, signal=None, *, period=None, ticker=None):
         raise ValueError("Completed sale outside the expected window")
     review = fill.notice_reviewed_on
     if fill.reason == "issuer_notice_exit":
-        if (type(review) is not date or review >= fill.day or signal is not None and review <= signal
+        if (receipt is None or type(review) is not date or review >= fill.day or signal is not None and review <= signal
                 or period is not None and (review, fill.day) not in pairwise(period)):
             raise ValueError("Notice sale requires an earlier review and the next session")
     elif review is not None:
         raise ValueError("Unexpected notice on a completed sale")
+    _check_amounts(fill, terms, period)
 
 
 def _mature_sessions(market):
@@ -519,7 +693,23 @@ def _limited(market, ticker, day, reference, fill):
     return not low < reference < high or not low < fill < high
 
 
+@research_arithmetic()
 def _fill(market, plan, signal, period, terms, *, vintage=None, notice_dates=None):
+    """Bind every disposition, including a refusal, to its decision and terms."""
+    qty = plan.get("quantity")
+    executable = "budget" in plan or bool(qty)
+    if (type(qty) is not int or qty < 0 or qty > 2**31 - 1
+            or executable and (plan.get("status") != "WATCH" or plan.get("reason") != "conditional_open")
+            or not executable and (plan.get("status") != "NO_TRADE"
+                                   or plan.get("reason") not in ("invalid_stop", "size_below_lot", "costs_unknown"))):
+        raise ValueError("Cannot reconcile conditional order with its original disposition")
+    result = _simulate_fill(market, plan, signal, period, terms, vintage=vintage, notice_dates=notice_dates)
+    result._receipt = _Receipt(signal, tuple(period), terms, result._observed())
+    _check_fill(result, signal, period=period, ticker=plan["ticker"], terms=terms, allow_notice=bool(notice_dates))
+    return result
+
+
+def _simulate_fill(market, plan, signal, period, terms, *, vintage=None, notice_dates=None):
     """Read only the exposure prefix for actions, never resize from observed fill volume."""
     key = plan["ticker"]
     independent = "budget" in plan
@@ -697,7 +887,6 @@ def _fill(market, plan, signal, period, terms, *, vintage=None, notice_dates=Non
             # outcome date distinct from the time the evidence was available.
             receipts.append(identity._source.calendar[period[-1]].decision)
             result.label_available_at = max(receipts)
-        _check_fill(result, signal, period=period, ticker=key)
         return result
     raise AssertionError("A full window must end in a classified outcome")
 
@@ -721,6 +910,8 @@ def evaluate_choices(market: Market, capture: dict) -> dict:
         terms.check(market, capture["cost_bps"], capture["capital"])
         return {"status": "pending", "sessions_needed": HORIZON - len(period), "outcomes": []}
     fills = [_fill(market, plan, day, period, terms) for plan in expected["choices"]]
+    for fill, plan in zip(fills, expected["choices"], strict=True):
+        _check_fill(fill, day, period=period, ticker=plan["ticker"], terms=terms, allow_notice=False)
     terms.check(market, capture["cost_bps"], capture["capital"])
     summary = _Stats()
     summary.add(fills, capture["limit"])
@@ -929,7 +1120,11 @@ class _Portfolio:
         fills = [f for f in offers if f is not None]
         for rank, plan, dates in plans:
             fill = _fill(market, plan, day, period, terms, vintage=vintage, notice_dates=dates)
-            _check_fill(fill, day, period=period, ticker=plan["ticker"])
+            _check_fill(fill, day, period=period, ticker=plan["ticker"], terms=terms, allow_notice=bool(dates))
+            if (not fill._receipt or not plan["quantity"] and fill.reason != plan["reason"]
+                    or plan["quantity"] and (fill.status == "skipped" or fill.reason == "size_below_lot"
+                                             or fill.proxy_quantity not in (None, 0, plan["quantity"]))):
+                raise ValueError("Cannot reconcile simulated disposition with the shared reservation")
             if fill.outlay and fill.outlay > plan["reserved"]:
                 raise ValueError("Entry debit exceeds the original reservation")
             if fill.status == "completed":
@@ -1070,12 +1265,20 @@ class _Scenario:
         plans = [_size(market, row, day, terms, budget) for row in selections["eligible_pool"]]
         self.portfolio.step(market, index, period, selections["top_3"], terms, signals, vintage)
         fills = {p["ticker"]: _fill(market, p, day, period, terms) for p in plans}
+        for key, fill in fills.items():
+            _check_fill(fill, day, period=period, ticker=key, terms=terms, allow_notice=False)
         for name, selected in selections.items():
             slots = _SLOTS[name] or max(1, len(selected))
             self.books[name].add([fills[r["ticker"]] for r in selected], slots)
         self.cash.append(0.)
         if market.benchmark:
             self.index.append(terms.benchmark_return(market, period))
+
+    def series(self, benchmark):
+        """Expose the same independent-slot fractional returns used in the comparisons."""
+        names = ("top_3", "eligible_pool", "trend_3", "random_3")
+        return {**{name: self.books[name].windows for name in names},
+                "benchmark": self.index if benchmark else None}
 
     def report(self, benchmark):
         comparisons = {}
@@ -1109,8 +1312,10 @@ class _Scenario:
 
 @research_arithmetic()
 def compare_strategies(market: Market, cost_bps: float | None = None,
-                       capital: float = 100000.0) -> dict:
+                       capital: float = 100000.0, *, include_series: bool = False) -> dict:
     """Compare the same frozen full cross sections under two independent cost scenarios."""
+    if type(include_series) is not bool:
+        raise ValueError("include_series must be a boolean")
     terms = _terms(market, cost_bps, capital)
     normal, doubled = _Scenario(terms, capital), _Scenario(replace(terms, multiple=2), capital)
     lookback = getattr(market, "lookback", LOOKBACK)
@@ -1153,7 +1358,7 @@ def compare_strategies(market: Market, cost_bps: float | None = None,
         warnings.append("Some signals had incomplete data. Comparisons can include cash on those dates.")
     context = market.context()
     terms.check(market, cost_bps, capital)
-    return {
+    result = {
         "policy": POLICY, "context": context, "kind": "historical_simulation",
         "verified_accuracy": False, "hypothesis_pct": 80, "horizon_sessions": HORIZON,
         "windows": len(signals), "eligible": eligible, "excluded": excluded,
@@ -1165,3 +1370,10 @@ def compare_strategies(market: Market, cost_bps: float | None = None,
         "common_horizon": _common_horizon(normal.portfolio, doubled.portfolio),
         "warnings": warnings,
     }
+    if include_series:
+        result["series"] = {
+            "start": result["first_signal"],
+            "dates": [days[i + HORIZON].isoformat() for i in signals],
+            "normal": normal.series(market.benchmark), "doubled": doubled.series(market.benchmark),
+        }
+    return result

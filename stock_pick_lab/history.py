@@ -18,7 +18,7 @@ from .economics import HORIZON, _check_fill, _decimal, _fill, _size, _terms
 from .evidence import EvidenceMarket, _require
 from .horizons import HORIZONS
 from .provenance import ReplayVersionError
-from .shortlist import _direction, _Directions, _Ledger
+from .shortlist import _check_direction, _direction, _Directions, _Ledger
 from .validation import _digest
 
 
@@ -64,9 +64,10 @@ def _grade(market, index, ticker, item, terms, budget):
     day = market.sessions[index]
     period = market.sessions[index + 1:index + HORIZON + 1]
     outcome = _direction(market._outcome_market(period[-1]), row, day, period, terms)
+    _check_direction(outcome)
     plan = _size(market, row, day, terms, budget)
     fill = _fill(market, plan, day, period, terms)
-    _check_fill(fill, day, period=period, ticker=ticker)
+    _check_fill(fill, day, period=period, ticker=ticker, terms=terms, allow_notice=False)
     return outcome, fill
 
 

@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 572" width="1120" height="572" role="img" aria-labelledby="normal-title normal-desc" font-family="Segoe UI, Arial, sans-serif">
+<title id="normal-title">StockLab · Cumulative net return</title>
+<desc id="normal-desc">SYNTHETIC DEMO. XNAS   /   INDEX:DEMO_US   /   Window end 2025-12-31. Cumulative net return. 50 five-session windows. 57 profitable out of 96 completed. Simulated results only.</desc>
+<defs><linearGradient id="normal-glow" x1="0" x2="0" y1="0" y2="1"><stop stop-color="#3ad6b3" stop-opacity=".21"/><stop offset="1" stop-color="#3ad6b3" stop-opacity="0"/></linearGradient></defs>
+<rect width="1120" height="572" rx="22" fill="#0e2036"/>
+<path d="M46 64V53M57 64V44M68 64V34" stroke="#50e2bd" stroke-width="7" stroke-linecap="round"/>
+<text x="86" y="65" fill="#ffffff" font-size="30" font-weight="700" text-anchor="start">StockLab</text>
+<text x="265" y="62" fill="#c4d4e6" font-size="18" font-weight="400" text-anchor="start">XNAS   /   INDEX:DEMO_US   /   Window end 2025-12-31</text>
+<rect x="892" y="29" width="194" height="43" rx="21" fill="#343541"/>
+<text x="989" y="56" fill="#ffd194" font-size="15" font-weight="700" text-anchor="middle">SYNTHETIC DEMO</text>
+<path d="M36 99H1084M36 515H1084" stroke="#30455e"/>
+<text x="44" y="147" fill="#ffffff" font-size="26" font-weight="600" text-anchor="start">Cumulative net return</text>
+<text x="773" y="145" fill="#c4d4e6" font-size="16" font-weight="400" text-anchor="end">Normal costs</text>
+<path d="M106 459.00H771" stroke="#284059"/>
+<text x="93" y="464" fill="#c4d4e6" font-size="14" font-weight="400" text-anchor="end">-10%</text>
+<path d="M106 379.00H771" stroke="#58728e"/>
+<text x="93" y="384" fill="#c4d4e6" font-size="14" font-weight="400" text-anchor="end">0%</text>
+<path d="M106 299.00H771" stroke="#284059"/>
+<text x="93" y="304" fill="#c4d4e6" font-size="14" font-weight="400" text-anchor="end">10%</text>
+<path d="M106 219.00H771" stroke="#284059"/>
+<text x="93" y="224" fill="#c4d4e6" font-size="14" font-weight="400" text-anchor="end">20%</text>
+<text x="106" y="489" fill="#c4d4e6" font-size="14" font-weight="400" text-anchor="middle">15 Jan 2025</text>
+<text x="265.6" y="489" fill="#c4d4e6" font-size="14" font-weight="400" text-anchor="middle">9 Apr 2025</text>
+<text x="438.5" y="489" fill="#c4d4e6" font-size="14" font-weight="400" text-anchor="middle">9 Jul 2025</text>
+<text x="611.4" y="489" fill="#c4d4e6" font-size="14" font-weight="400" text-anchor="middle">8 Oct 2025</text>
+<text x="771" y="489" fill="#c4d4e6" font-size="14" font-weight="400" text-anchor="middle">31 Dec 2025</text>
+<path d="M106.00,379.00L119.30,389.27L132.60,397.87L145.90,391.97L159.20,401.66L172.50,409.03L185.80,415.79L199.10,417.17L212.40,422.55L225.70,435.52L239.00,431.82L252.30,442.52L265.60,447.22L278.90,434.25L292.20,425.17L305.50,429.12L318.80,431.60L332.10,425.31L345.40,428.32L358.70,420.82L372.00,404.56L385.30,398.99L398.60,391.31L411.90,376.51L425.20,378.55L438.50,380.94L451.80,377.32L465.10,366.97L478.40,366.22L491.70,373.72L505.00,378.22L518.30,379.97L531.60,376.40L544.90,386.13L558.20,385.31L571.50,395.22L584.80,398.41L598.10,403.07L611.40,420.69L624.70,414.78L638.00,424.67L651.30,425.32L664.60,431.59L677.90,420.57L691.20,425.78L704.50,421.90L717.80,411.91L731.10,413.05L744.40,404.93L757.70,399.07L771.00,395.11" fill="none" stroke="#9baeff" stroke-width="2.6" stroke-dasharray="3 5" stroke-linejoin="round" stroke-linecap="round"><title>Benchmark</title></path>
+<circle cx="771.00" cy="395.11" r="4" fill="#9baeff"/>
+<path d="M106.00,379.00L119.30,377.08L132.60,392.25L145.90,391.93L159.20,400.30L172.50,405.98L185.80,405.98L199.10,405.98L212.40,407.18L225.70,408.53L239.00,408.95L252.30,408.99L265.60,414.67L278.90,418.56L292.20,418.56L305.50,414.40L318.80,418.41L332.10,403.84L345.40,401.36L358.70,387.07L372.00,374.27L385.30,363.29L398.60,349.36L411.90,334.89L425.20,331.40L438.50,330.12L451.80,321.28L465.10,318.91L478.40,314.04L491.70,304.23L505.00,304.11L518.30,309.12L531.60,307.62L544.90,308.97L558.20,319.30L571.50,324.52L584.80,324.52L598.10,324.52L611.40,321.55L624.70,311.11L638.00,313.46L651.30,313.18L664.60,323.13L677.90,318.93L691.20,329.27L704.50,329.27L717.80,324.33L731.10,317.89L744.40,312.63L757.70,296.84L771.00,285.45" fill="none" stroke="#ffbe73" stroke-width="2.6" stroke-dasharray="8 5" stroke-linejoin="round" stroke-linecap="round"><title>Eligible pool</title></path>
+<circle cx="771.00" cy="285.45" r="4" fill="#ffbe73"/>
+<path d="M106.00,379.00L119.30,377.08L132.60,392.25L145.90,391.93L159.20,400.30L172.50,405.98L185.80,405.98L199.10,405.98L212.40,407.18L225.70,408.53L239.00,408.95L252.30,408.99L265.60,414.67L278.90,418.56L292.20,418.56L305.50,414.40L318.80,418.41L332.10,403.84L345.40,403.45L358.70,391.84L372.00,378.45L385.30,371.27L398.60,358.09L411.90,348.42L425.20,346.74L438.50,336.42L451.80,325.27L465.10,311.42L478.40,306.50L491.70,296.60L505.00,296.48L518.30,301.53L531.60,300.03L544.90,301.38L558.20,311.80L571.50,317.07L584.80,317.07L598.10,317.07L611.40,314.08L624.70,303.55L638.00,305.91L651.30,305.64L664.60,315.67L677.90,311.44L691.20,321.86L704.50,321.86L717.80,316.89L731.10,310.39L744.40,303.18L757.70,284.70L771.00,267.25V459H106Z" fill="url(#normal-glow)"/>
+<path d="M106.00,379.00L119.30,377.08L132.60,392.25L145.90,391.93L159.20,400.30L172.50,405.98L185.80,405.98L199.10,405.98L212.40,407.18L225.70,408.53L239.00,408.95L252.30,408.99L265.60,414.67L278.90,418.56L292.20,418.56L305.50,414.40L318.80,418.41L332.10,403.84L345.40,403.45L358.70,391.84L372.00,378.45L385.30,371.27L398.60,358.09L411.90,348.42L425.20,346.74L438.50,336.42L451.80,325.27L465.10,311.42L478.40,306.50L491.70,296.60L505.00,296.48L518.30,301.53L531.60,300.03L544.90,301.38L558.20,311.80L571.50,317.07L584.80,317.07L598.10,317.07L611.40,314.08L624.70,303.55L638.00,305.91L651.30,305.64L664.60,315.67L677.90,311.44L691.20,321.86L704.50,321.86L717.80,316.89L731.10,310.39L744.40,303.18L757.70,284.70L771.00,267.25" fill="none" stroke="#50e2bd" stroke-width="3.5" stroke-dasharray="none" stroke-linejoin="round" stroke-linecap="round"><title>Top three</title></path>
+<circle cx="771.00" cy="267.25" r="4" fill="#50e2bd"/>
+<rect x="827" y="121" width="257" height="370" rx="17" fill="#172e48"/>
+<path d="M45 182h35" stroke="#50e2bd" stroke-width="3" stroke-dasharray="none"/>
+<text x="89" y="187" fill="#e4edf8" font-size="16" font-weight="400" text-anchor="start">Top three</text>
+<path d="M244 182h35" stroke="#ffbe73" stroke-width="3" stroke-dasharray="8 5"/>
+<text x="288" y="187" fill="#e4edf8" font-size="16" font-weight="400" text-anchor="start">Eligible pool</text>
+<path d="M466 182h35" stroke="#9baeff" stroke-width="3" stroke-dasharray="3 5"/>
+<text x="510" y="187" fill="#e4edf8" font-size="16" font-weight="400" text-anchor="start">Benchmark</text>
+<text x="849" y="154" fill="#c4d4e6" font-size="17" font-weight="400" text-anchor="start">Top three · net return</text>
+<text x="847" y="197" fill="#ffffff" font-size="34" font-weight="600" text-anchor="start">+13.97%</text>
+<text x="849" y="225" fill="#c4d4e6" font-size="15" font-weight="400" text-anchor="start">50 of 50 windows priced</text>
+<text x="849" y="271" fill="#c4d4e6" font-size="17" font-weight="400" text-anchor="start">Largest drawdown</text>
+<text x="847" y="314" fill="#ffffff" font-size="34" font-weight="600" text-anchor="start">5.17%</text>
+<text x="849" y="342" fill="#c4d4e6" font-size="15" font-weight="400" text-anchor="start">At window closes</text>
+<text x="849" y="387" fill="#c4d4e6" font-size="17" font-weight="400" text-anchor="start">Profitable trades</text>
+<text x="847" y="430" fill="#ffffff" font-size="34" font-weight="600" text-anchor="start">57 / 96</text>
+<text x="849" y="458" fill="#c4d4e6" font-size="15" font-weight="400" text-anchor="start">95% Wilson  49.4–68.7%</text>
+<path d="M849 239H1060M849 354H1060" stroke="#3a5068"/>
+<text x="44" y="550" fill="#c4d4e6" font-size="16" font-weight="400" text-anchor="start">50 five-session windows   /   20 bp round trip</text>
+<text x="1076" y="550" fill="#c4d4e6" font-size="16" font-weight="400" text-anchor="end">Historical simulation only</text>
+</svg>

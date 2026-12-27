@@ -22,6 +22,9 @@ jobs:
         working-directory: ${{ runner.temp }}
         run: |
           stocklab demo --market us --output demo.csv
+          stocklab dashboard --demo us --output report.html > dashboard.json
+          stocklab dashboard --data demo.csv --as-of 2025-12-31 --benchmark INDEX:DEMO_US --output report.svg
+          python -c 'import json, pathlib, xml.etree.ElementTree as ET; d = json.load(open("dashboard.json")); assert d["windows"] == 50 and not d["verified_accuracy"] and "Doubled costs" in pathlib.Path("report.html").read_text() and ET.parse("report.svg").getroot().tag.endswith("svg")'
           stocklab screen --data demo.csv --as-of 2025-12-31 --benchmark INDEX:DEMO_US > short.json
           stock-pick-lab screen --data demo.csv --as-of 2025-12-31 --benchmark INDEX:DEMO_US > long.json
           cmp short.json long.json
@@ -58,7 +61,8 @@ jobs:
           stock-pick-lab forecast-calendar --evidence practice/demo.evidence.json --as-of 2025-12-24 > calendar.json
           python -c 'import json; s = json.load(open("status.json")); c = json.load(open("calendar.json")); assert s["current"]["state"] == "recorded" and s["pending_outcomes"] and c["entry"] == s["calendar"]["entry"] and c["horizons"]["swing"]["missing_sessions"] == 10'
           stock-pick-lab pick-stocks --evidence practice/demo.evidence.json --selector full --as-of 2025-12-24 --book practice/demo.forecast-book --study-id "$study_id" --basis forecast --previous-direction rise --direction non_rise --limit 1
-          stock-pick-lab review-forecasts --evidence practice/demo.evidence.json --selector full --as-of 2025-12-31 --book practice/demo.forecast-book --study-id "$study_id"
+          stocklab review-forecasts --evidence practice/demo.evidence.json --selector full --as-of 2025-12-31 --book practice/demo.forecast-book --study-id "$study_id" --window-limit 1 > windows.json
+          python -c 'import json; r = json.load(open("windows.json")); w = r["window_audit"]; assert w["total"] == r["elapsed_dates"] == w["omitted"] + 1 and len(w["windows"]) == 1 and not r["verified_accuracy"]'
           stock-pick-lab demo --format forecast-sales --market japan --output linked > linked.json
           linked_id=$(python -c 'import json; print(json.load(open("linked.json"))["study_id"])')
           stock-pick-lab review-sales --evidence linked/demo.evidence.json --selector full --as-of 2025-12-31 --book linked/demo.forecast-book --study-id "$linked_id" --paper-sales linked/demo.sales.json > linked-sales.json

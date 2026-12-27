@@ -1,8 +1,27 @@
 # StockLab
 
-**Market analysis and stock picking for AI agents.** Compare current and previous forecasts, investigate filings and news, and test entry, stop-loss, target and exit scenarios. Follow each pick from its original rank to its simulated sale and see what earlier outcomes would have changed.
+**Free, open-source stock research for people and AI agents.** See which stocks passed the screen, what changed since the last forecast and how the picks compared with a benchmark after costs. Runs locally with Python 3.11+. MIT licensed. No account or broker connection required.
 
 [Connect an agent](docs/agents.md) · [Compare stock picks](docs/picks.md) · [Import prices](docs/data.md) · [Dated evidence](docs/evidence.md) · [Screening rules](docs/method.md) · [Compare strategies](docs/economics.md) · [MIT license](LICENSE)
+
+[![StockLab benchmark demo showing simulated top-three, eligible pool and index returns, drawdown and completed trades on fictional prices](docs/assets/benchmark.svg)](docs/dashboard.md)
+
+### Open your first dashboard
+
+Install the [public review build](https://github.com/DattaDhebe/stocklab/pull/1) in a virtual environment. The dashboard and the short command are available on this branch while review is open.
+
+```sh
+python -m pip install "https://github.com/DattaDhebe/stocklab/archive/refs/heads/research/dated-evidence.zip"
+stocklab dashboard --demo us
+```
+
+Open **stocklab.html** in your browser. Switch to **Doubled costs** and check whether the picks still beat the eligible pool. Try `uk`, `india` or `japan` with a new output file. The [dashboard guide](docs/dashboard.md) shows how to use your own data and export charts. All example prices, results and forecasts are fictional.
+
+### How it works
+
+![Dated inputs flow through validation and ranking. StockLab freezes predictions before simulating entries and exits. Completed results inform later experiments. Missing outcomes stay ungraded.](docs/assets/how-stocklab-works.svg)
+
+### Ask an agent
 
 Try this with the [fictional forecast example](docs/picks.md).
 
@@ -14,7 +33,7 @@ One worked example shows a stock that **rose as predicted and still lost money**
 
 Another [fictional example](docs/profit.md#try-a-disagreement) shows a profit forecast rising while a price forecast falls. Use `pick_stocks(profit_filter="kept")` to see which original picks survived a fixed rule. Compare both accounts through the last shared close to see whether the filter helped.
 
-Stock Pick Lab reads local files. Use one exchange at a time to keep dates, quote units and costs consistent. The Python CLI works offline after installation. The [Model Context Protocol server](docs/agents.md) offers ten read-only tools by default. You can also enable disclosure reviews, simulated sale reviews, minute replay and historical forecast replay separately.
+StockLab reads local files. Use one exchange at a time to keep dates, quote units and costs consistent. The Python CLI works offline after installation. The [Model Context Protocol server](docs/agents.md) offers ten read-only tools by default. You can also enable [five-session forecast reviews](docs/forecasts.md#trace-a-frozen-pick), disclosure and simulated sale reviews, minute replay and historical forecast replay separately.
 
 Try asking the agent to look for **contradictory signals** before summarizing a pick.
 
@@ -57,7 +76,7 @@ Try asking the agent to look for **contradictory signals** before summarizing a 
 Use Python 3.11 or newer in a virtual environment. The short command `stocklab` and the original `stock-pick-lab` command run the same toolkit. Existing MCP settings and Python imports continue to work.
 
 ```sh
-git clone https://github.com/DattaDhebe/stocklab.git
+git clone --branch research/dated-evidence https://github.com/DattaDhebe/stocklab.git
 cd stocklab
 python -m pip install ".[mcp]"
 stocklab demo --market us --output demo.csv

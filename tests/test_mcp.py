@@ -367,6 +367,30 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(expected["decisions"]["linked_lots"], 2)
             self.assertEqual(expected["decisions"]["disputed_lots"], 2)
 
+    async def test_five_session_review_is_read_only_and_keeps_the_startup_book(self):
+        async def cli(*args):
+            return json.loads(await asyncio.to_thread(subprocess.check_output, [*CLI, *args], timeout=60))
+
+        folder = Path(self.snapshot[1]).parent / "five"
+        demo = await cli("demo", "--format", "forecasts", "--market", "japan", "--output", str(folder))
+        args = ["--evidence", demo["evidence"], "--as-of", "2025-12-31", "--selector", "full",
+                "--book", demo["book"], "--study-id", demo["study_id"], "--window-limit", "1"]
+        expected = await cli("review-forecasts", *args)
+        self.assertEqual(len(expected["window_audit"]["windows"]), 1)
+        params = StdioServerParameters(command=CLI[0], args=[*CLI[1:], "serve", *args, "--forecast-review"])
+        async with stdio_client(params) as streams, ClientSession(*streams) as client:
+            await client.initialize()
+            tool = next(t for t in (await client.list_tools()).tools if t.name == "review_forecasts")
+            self.assertTrue(tool.annotations.readOnlyHint)
+            self.assertFalse(tool.annotations.openWorldHint)
+            self.assertEqual(tool.inputSchema["properties"], {})
+            self.assertIn("window_audit", tool.outputSchema["required"])
+            Path(demo["evidence"]).write_text("{}")
+            (Path(demo["book"]) / "plan.study.json").write_text("{}")
+            result = await client.call_tool(tool.name, {})
+            self.assertFalse(result.isError)
+            self.assertEqual(result.structuredContent, expected)
+
     async def test_historical_horizon_tool_is_opt_in_and_only_uses_the_startup_book(self):
         async def cli(*args):
             return json.loads(await asyncio.to_thread(subprocess.check_output, [*CLI, *args], timeout=60))

@@ -6,6 +6,7 @@ from collections import Counter
 from dataclasses import replace
 from datetime import date
 from decimal import Decimal
+from itertools import islice
 from math import isfinite, ulp
 
 from .arithmetic import research_arithmetic
@@ -29,6 +30,11 @@ from .replay import _wilson
 _ARMS = ("calls", "rank", "trend", "momentum")
 _CASES = ("normal", "doubled")
 _SLOTS = 3
+_DIRECTIONS = ("rise", "flat", "fall", "unknown", "unfilled")
+
+
+def _check_direction(state):
+    _require(type(state) is str and state in _DIRECTIONS, "Unexpected fifth-close direction")
 
 
 def _probability(value):
@@ -127,6 +133,7 @@ class _Directions:
         self.loss_units = 0
 
     def add(self, probability, state):
+        _check_direction(state)
         self.states[state] += 1
         call = probability >= .5
         self.positive += call
@@ -209,7 +216,7 @@ class _Ledger(_Fills):
 
     def __init__(self):
         super().__init__()
-        self.by_direction = {state: _Fills() for state in ("rise", "flat", "fall", "unknown", "unfilled")}
+        self.by_direction = {state: _Fills() for state in _DIRECTIONS}
         self.matched = self.correct = self.correct_but_lost = self.stopped_then_rose = 0
 
     def pair(self, probability, direction, fill):
@@ -279,6 +286,7 @@ class _Schedule:
                 count["abstentions"] += 1
             else:
                 count["scored"] += 1
+                count["mature_scored"] += mature
                 count["positive_predictions" if p >= .5 else "negative_predictions"] += 1
         for arm, names in reservation["shortlists"].items():
             self.offers[arm][state] += len(names)
@@ -298,6 +306,19 @@ class _Schedule:
         count = self.tally
         mature = count["mature_sessions"]
         recorded_mature = mature - count["missed_mature_sessions"]
+        for case, books in self.ledgers.items():
+            directions = self.direction[case]
+            _require(directions["scored"].states.total() == count["mature_scored"],
+                     "Missing direction for a mature score")
+            for arm, book in books.items():
+                by_price = book.by_direction
+                _require(book.states.total() == self.offers[arm]["mature"] == directions[arm].states.total()
+                         and all(group.states.total() == directions[arm].states[state]
+                                 for state, group in by_price.items())
+                         and sum((group.states for group in by_price.values()), Counter()) == book.states
+                         and sum(group.wins for group in by_price.values()) == book.wins
+                         and sum(by_price[k].states["completed"] for k in ("rise", "flat", "fall")) == book.matched,
+                         "Missing or unpaired mature shortlist outcome")
         blocked = []
         if not mature:
             blocked.append("no_mature_sessions")
@@ -333,6 +354,7 @@ class _Schedule:
 def _grade(market, day, period, watch, reservation, cases, budget, schedules):
     view = market._outcome_market(period[-1])
     probabilities, arms = reservation["probabilities"], reservation["shortlists"]
+    outcomes = {}
     for row in watch:
         key = row["ticker"]
         p = probabilities[key]
@@ -341,22 +363,25 @@ def _grade(market, day, period, watch, reservation, cases, budget, schedules):
         chosen = [k for k, names in arms.items() if key in names]
         for case, terms in cases.items():
             price = _direction(view, row, day, period, terms)
+            _check_direction(price)
             for schedule in schedules:
                 schedule.direction[case]["scored"].add(p, price)
             if not chosen:
                 continue
             plan = _size(market, row, day, terms, budget)
             fill = _fill(market, plan, day, period, terms)
-            _check_fill(fill, day, period=period, ticker=key)
+            _check_fill(fill, day, period=period, ticker=key, terms=terms, allow_notice=False)
+            outcomes.setdefault(key, {})[case] = (price, fill)
             for schedule in schedules:
                 for k in chosen:
                     schedule.direction[case][k].add(p, price)
                     schedule.ledgers[case][k].pair(p, price, fill)
+    return outcomes
 
 
 @research_arithmetic()
 def audit_shortlists(market: EvidenceMarket, schedule: dict[date, dict | None], *,
-                     capital=100000.0, prior: float | None = None, open_dates=frozenset()) -> dict:
+                     capital=100000.0, prior: float | None = None, open_dates=frozenset(), _windows=None) -> dict:
     """Grade a caller-verified complete schedule. Missing captures must be explicit."""
     _require(isinstance(market, EvidenceMarket) and type(schedule) is dict,
              "Expected dated forecast schedule")
@@ -364,8 +389,16 @@ def audit_shortlists(market: EvidenceMarket, schedule: dict[date, dict | None], 
     sessions = _mature_sessions(market)
     positions = {d: i for i, d in enumerate(sessions)}
     _require(all(type(d) is date and d in positions for d in schedule), "Invalid or future signal session")
-    _require(all(d in schedule and schedule[d] is None and positions[d] == len(sessions) - 1
-                 for d in open_dates), "Only a pending current reservation can be open")
+    # At most one session can still be open. Read a one-shot iterable once,
+    # stopping at the second item so duplicates cannot disappear in a set.
+    _require(not isinstance(open_dates, (str, bytes, dict)), "Expected an iterable of open dates")
+    try:
+        open_dates = tuple(islice(open_dates, 2))
+    except TypeError:
+        raise ValueError("Expected an iterable of open dates") from None
+    _require(len(open_dates) <= 1 and all(type(d) is date and d in schedule and schedule[d] is None
+                                          and positions[d] == len(sessions) - 1 for d in open_dates),
+             "Only a pending current reservation can be open")
     if prior is not None:
         _probability(prior)
     normal = _terms(market, None, capital)
@@ -388,10 +421,15 @@ def audit_shortlists(market: EvidenceMarket, schedule: dict[date, dict | None], 
                      and type(reservation["shortlists"]) is dict
                      and reservation["shortlists"] == freeze_shortlists(watch, reservation["probabilities"]),
                      "Frozen shortlist or paired population changed")
+        mature = len(period) == HORIZON
         for book in books:
-            book.record(len(watch), reservation, len(period) == HORIZON, still_open=day in open_dates)
-        if reservation is not None and len(period) == HORIZON:
-            _grade(market, day, period, watch, reservation, cases, budget, books)
+            book.record(len(watch), reservation, mature, still_open=day in open_dates)
+        outcomes = None
+        if reservation is not None and mature:
+            outcomes = _grade(market, day, period, watch, reservation, cases, budget, books)
+        if _windows is not None:
+            _windows.add(index, watch, reservation, outcomes, mature=mature, disjoint=len(books) == 2,
+                         still_open=day in open_dates)
     normal.check(market, None, capital)
     return {
         "policy": POLICY, "horizon_sessions": HORIZON, "slots": _SLOTS, "threshold": .5,

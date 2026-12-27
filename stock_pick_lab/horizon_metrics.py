@@ -7,30 +7,73 @@ from math import isfinite
 from sys import float_info
 
 from .arithmetic import research_arithmetic
-from .evidence import _require
+from .data import _identity
+from .evidence import _day, _label, _require
 from .replay import _wilson
 from .sale_integrity import check_receipt
 
 _HALF = Decimal("0.5")
 _OUTCOMES = ("net_pnl", "net_return", "gross_return", "sale_rise", "win")
+_OFFER = {"ticker", "issuer", "rank", "signal_date"}
+_COMPACT = {"status", "reason", "day", *_OFFER, *_OUTCOMES}
+_BOOKED = {"status", "reason", "day", *_OFFER, "entry_day", "entry", "exit", "quantity", "exit_quantity",
+           "sale_rise", "net_pnl", "net_return", "gross_pnl", "charges", "repriced"}
+
+
+def _check_identity(sale):
+    if "ticker" in sale or "issuer" in sale:
+        ticker, issuer = sale.get("ticker"), sale.get("issuer")
+        _require(type(ticker) is str and ticker.count(":") == 1 and type(issuer) is str, "Missing sale identity")
+        venue, symbol = _identity(*ticker.split(":"))
+        _require(ticker == f"{venue}:{symbol}" and venue != "INDEX", "Invalid sale listing")
+        _label(issuer)
+    if "rank" in sale:
+        _require(type(sale["rank"]) is int and 1 <= sale["rank"] <= 3, "Invalid sale rank")
+    if "signal_date" in sale:
+        _require(type(sale["signal_date"]) is str, "Invalid sale signal date")
+        signal = _day(sale["signal_date"])
+        if "day" in sale:
+            _require(type(sale["day"]) is str and signal < _day(sale["day"]), "Sale predates its signal")
 
 
 def _check_exit(sale, *, funded=False):
     """Require a simulator exit, including the last execution attempt when supplied."""
     reason = sale.get("reason")
-    _require(type(reason) is str and (reason in ("target", "stop", "target_retry", "time")
-                                      or funded and reason == "issuer_notice_exit"),
+    _require(sale.get("status", "completed" if funded else None) == "completed" and type(reason) is str
+             and (reason in ("target", "stop", "target_retry", "time") or funded and reason == "issuer_notice_exit"),
              "Invalid exit reason for completed sale")
-    # Compact statistical observations and closed account rows have no
-    # simulator trail. Never accept a partial trail as a compact observation.
-    detailed = ("attempts", "adjustments", "target_trigger_day", "retry_days", "planned_quantity",
-                "held_quantity", "initial_stop", "initial_target", "sale_labels", "label_available_at",
-                "target_refusal_received_at", "retry_opened_at", "buy_charges", "sell_charges", "charge_timing")
-    if any(k in sale for k in detailed) or not funded and any(
-            k in sale for k in ("entry", "exit", "entry_day", "quantity", "exit_quantity", "outlay")):
+    # A compact observation has no instruction or execution metadata.
+    # Never ignore a competing status or a partial simulator trail.
+    if not sale.keys() <= (_BOOKED if funded else _COMPACT):
         check_receipt(sale, funded=funded)
-    elif "exit_quantity" in sale:
-        _require(type(sale["exit_quantity"]) is int and sale["exit_quantity"] > 0, "Invalid exit quantity")
+    elif funded:
+        if "exit_quantity" in sale:
+            _require(type(sale["exit_quantity"]) is int and sale["exit_quantity"] > 0, "Invalid exit quantity")
+    else:
+        _check_identity(sale)
+        # Label-only training batches omit cash. If cash is supplied,
+        # validate it before a walk-forward fit can read the binary grade.
+        _require(type(sale.get("sale_rise")) is bool and ("win" not in sale or type(sale["win"]) is bool),
+                 "Missing or invalid sale grade")
+        if "net_pnl" in sale or "net_return" in sale:
+            pnl, change = _number(sale.get("net_pnl")), _number(sale.get("net_return"))
+            _require(sale.get("win") is (pnl > 0) and (pnl > 0) == (change > 0) and (pnl < 0) == (change < 0)
+                     and change >= -1, "Inconsistent economic grade")
+        if sale.get("gross_return") is not None:
+            gross = _number(sale["gross_return"])
+            _require(gross >= -1 and sale.get("sale_rise") is (gross > 0), "Inconsistent price direction")
+
+
+def _check_incomplete(sale, status):
+    # An interrupted holding may have a real debit and failed attempts.
+    # It has no sale, and a rejected purchase cannot even have a debit.
+    _require(all(sale.get(k) is None for k in (*_OUTCOMES, "exit", "exit_quantity", "sale_labels",
+                                                "label_available_at", "sell_charges", "charge_timing")),
+             "Unexpected outcome without a sale")
+    if status in ("skipped", "unfilled"):
+        qty = sale.get("quantity", 0)
+        _require(all(sale.get(k) is None for k in ("entry", "entry_day", "outlay", "buy_charges"))
+                 and type(qty) is int and qty == 0 and not sale.get("attempts"), "Execution without a purchase")
 
 
 def _number(value):
@@ -180,13 +223,15 @@ def summarize(observations) -> dict:
         _require(isinstance(status, str) and status in states, "Invalid sale status")
         states[status] += 1
         if status != "completed":
-            _require(all(sale.get(key) is None for key in _OUTCOMES), "Unexpected outcome without a sale")
+            _check_incomplete(sale, status)
             if status == "unresolved":
                 profit.add(forecast, "profit", None)
                 sale_rise.add(forecast, "sale_rise", None)
             continue
 
         _check_exit(sale)
+        _require(all(type(forecast[k]) is type(sale[k]) and forecast[k] == sale[k]
+                     for k in _OFFER.intersection(forecast, sale)), "Sale differs from the frozen offer")
         pnl, change = _number(sale.get("net_pnl")), _number(sale.get("net_return"))
         win, rose = sale.get("win"), sale.get("sale_rise")
         _require(type(rose) is bool and win is (pnl > 0) and (change > 0) == win

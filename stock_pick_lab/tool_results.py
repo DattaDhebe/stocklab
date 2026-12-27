@@ -176,6 +176,40 @@ class Forward(_Report):
     verified_accuracy: Literal[False]
 
 
+class ForecastWindow(_Fields):
+    signal_date: str
+    entry_date: str
+    matures_on: str
+    mature: bool
+    disjoint: bool
+    registration: Literal["open", "missed", "recorded"]
+    reservation_id: str | None
+    shortlists: dict[str, list[str]] | None
+    selections: list[dict]
+
+
+class WindowAudit(_Fields):
+    windows: list[ForecastWindow]
+    total: int
+    omitted: int
+    sha256: str
+
+
+class ForecastReview(_Report):
+    kind: Literal["reserved_forecast_audit"]
+    study_id: str
+    evidence_id: str
+    reservation_set_id: str
+    window_audit: WindowAudit
+    all: dict
+    disjoint: dict
+    limitations: list[str]
+    verified_accuracy: Literal[False]
+    verified_forward: Literal[False]
+    automatic_promotion: Literal[False]
+    probability_available: Literal[False]
+
+
 class SaleSummary(_Fields):
     completed: int
     without_result: int

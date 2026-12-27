@@ -449,8 +449,10 @@ def _reservation_set_id(study_id, markers):
 
 
 def review_forecasts(market: EvidenceMarket, book: Path, study_id: str, *,
-                     receipts: Path | None = None, witness_key: str | None = None) -> dict:
+                     receipts: Path | None = None, witness_key: str | None = None,
+                     window_limit: int = 10, signal_date: date | None = None) -> dict:
     """Grade every elapsed signal. Missing files keep their place in the dated schedule."""
+    from .forecast_windows import WindowAudit
     from .shortlist import audit_shortlists
 
     _require((receipts is None) == (witness_key is None), "Supply witness receipts and public key together")
@@ -459,6 +461,7 @@ def review_forecasts(market: EvidenceMarket, book: Path, study_id: str, *,
         market, plan, days, dates, present, capacity = _open_study(market, book, study_id, now)
         calendar = market.evidence._source.calendar
         schedule, markers, funding = {}, {}, {}
+        windows = WindowAudit(market, days, markers, window_limit=window_limit, signal_date=signal_date)
         reference = plan.get("profit_reference")
         horizons = HorizonAudit(plan["horizon_policy"]) if "horizon_policy" in plan else None
         history, gaps, unrecorded = [], [], {}
@@ -507,7 +510,8 @@ def review_forecasts(market: EvidenceMarket, book: Path, study_id: str, *,
         open_dates = [day for day, deadline in unrecorded.items() if checked < deadline]
         missed = [day.isoformat() for day, deadline in unrecorded.items() if checked >= deadline]
         results = audit_shortlists(market, schedule, capital=plan["settings"]["capital"],
-                                   prior=plan["rise_prior"], open_dates=frozenset(open_dates))
+                                   prior=plan["rise_prior"], open_dates=frozenset(open_dates), _windows=windows)
+        window_audit = windows.report(results)
         if horizons:
             results["horizons"] = horizons.report(missed, open_dates)
         if reference is not None:
@@ -551,7 +555,8 @@ def review_forecasts(market: EvidenceMarket, book: Path, study_id: str, *,
         **results, **proof, "kind": "reserved_forecast_audit", "context": market.context(),
         "implementation": plan["implementation"],
         "study_id": study_id, "model_id": plan["model_id"], "cadence": plan["cadence"],
-        "evidence_id": _digest([study_id, market.evidence.input_id, history, proof, results]),
+        "window_audit": window_audit,
+        "evidence_id": _digest([study_id, market.evidence.input_id, history, proof, results, window_audit["sha256"]]),
         "reservation_set_id": _reservation_set_id(study_id, [(day, _digest(m)) for day, (m, _) in markers.items()]),
         "primary": "disjoint.calls", "registration_witnessed": bool(proof),
         "witnessed": bool(proof and markers), "witnessed_dates": len(markers) if proof else 0,

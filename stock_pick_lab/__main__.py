@@ -127,6 +127,7 @@ def parser():
         ("explain-rejection", "Inspect a listing and its eligibility checks"),
         ("paper-plan", "Estimate a conditional five-session research position"),
         ("compare-strategies", "Compare controls, shared capital and cost stress"),
+        ("dashboard", "Write an offline benchmark dashboard or a standalone SVG chart"),
         ("review-notices", "Compare two delayed issuer reviews with the original funded simulation"),
         ("review-reactions", "Measure price responses after dated filings and news"),
         ("review-sales", "Separate simulated price moves, charges and settled distributions"),
@@ -160,7 +161,10 @@ def parser():
             source.add_argument("--data", type=Path, help="Local daily OHLCV CSV")
         source.add_argument("--evidence", type=Path, help="Versioned local evidence JSON")
         sub.add_argument("--selector", choices=("legacy", "full"), default="legacy")
-        sub.add_argument("--as-of", required=True, type=_session_date,
+        if name == "dashboard":
+            source.add_argument("--demo", choices=DEMO_MARKETS, help="Use a fictional CSV market")
+            sub.add_argument("--output", type=Path, default=Path("stocklab.html"), help="New .html or .svg file")
+        sub.add_argument("--as-of", required=name != "dashboard", type=_session_date,
                          help="Completed session date YYYY-MM-DD in exchange time")
         sub.add_argument("--exchange", help="One venue, required for mixed files")
         sub.add_argument("--benchmark", help="Optional INDEX:SYMBOL in the same CSV")
@@ -182,6 +186,8 @@ def parser():
         if name in {"evaluate", "serve", "reserve-forecast"}:
             sub.add_argument("--snapshot", required=name != "serve", type=Path)
         if name == "serve":
+            sub.add_argument("--forecast-review", action="store_true",
+                             help="Enable a read-only review of reserved five-session forecasts")
             sub.add_argument("--minute-panel", type=Path, help="Preload a separate historical minute comparison")
             _minute_options(sub)
             sub.add_argument("--reactions", action="store_true",
@@ -287,9 +293,11 @@ def parser():
             if name == "forecast-status":
                 sub.add_argument("--snapshot", type=Path)
                 sub.add_argument("--forecasts", type=Path)
-            if name == "review-forecasts":
-                sub.add_argument("--receipts", type=Path)
-                sub.add_argument("--witness-key", help="Independently pinned public key as lowercase hex")
+        if name in {"review-forecasts", "serve"}:
+            sub.add_argument("--receipts", type=Path)
+            sub.add_argument("--witness-key", help="Independently pinned public key as lowercase hex")
+            sub.add_argument("--window-limit", type=int, help="Latest 0 to 100 five-session windows (default 10)")
+            sub.add_argument("--signal-date", type=_session_date, help="Show one elapsed signal without filtering totals")
         if name in {"prepare-study", "prepare-forecasts", "prepare-stops"}:
             sub.add_argument("--windows", required=True, type=int)
             sub.add_argument("--capital", type=float, default=100000.0)
@@ -316,9 +324,10 @@ def parser():
             sub.add_argument("--limit", type=int, default=5 if name == "screen" else 3)
         if name in {"backtest", "capture"}:
             sub.add_argument("--horizon", type=int, default=5)
-        if name in {"capture", "compare-strategies", "paper-plan", "review-notices", "pick-stocks"}:
+        if name in {"capture", "compare-strategies", "paper-plan", "review-notices", "pick-stocks", "dashboard"}:
             sub.add_argument("--capital", type=float, help="Research budget in local currency")
-        if name in {"backtest", "capture", "compare-strategies", "paper-plan", "review-notices", "pick-stocks"}:
+        if name in {"backtest", "capture", "compare-strategies", "paper-plan", "review-notices", "pick-stocks",
+                    "dashboard"}:
             sub.add_argument("--cost-bps", type=float, default=20.0 if name == "backtest" else None,
                              help="Round-trip basis points, plus slippage for the economic policy")
     return root
@@ -400,6 +409,17 @@ def run(args):
     if args.command == "setup":
         action = setup_skill if args.skill else setup
         return action(args.project, args.agent, args.apply, args.undo)
+    if args.command == "dashboard" and args.demo:
+        from tempfile import TemporaryDirectory
+        if args.exchange or args.benchmark:
+            raise ValueError("The demo supplies its own exchange and benchmark")
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "demo.csv"
+            demo = write_demo(path, args.demo)
+            return run(argparse.Namespace(**{**vars(args), "data": path, "benchmark": demo["benchmark"],
+                                             "demo": None, "as_of": args.as_of or _day(demo["last_date"])}))
+    if args.command == "dashboard" and args.as_of is None:
+        raise ValueError("Specify --as-of for local data")
     if args.evidence:
         evidence = load_evidence(args.evidence, args.as_of)
         for flag, expected in (("exchange", evidence.exchange), ("benchmark", evidence.benchmark)):
@@ -427,6 +447,9 @@ def run(args):
         return paper_plan(market, args.ticker, args.cost_bps, capital, gross_move_pct=args.gross_move_pct)
     if args.command == "compare-strategies":
         return compare_strategies(market, args.cost_bps, capital)
+    if args.command == "dashboard":
+        from .dashboard import write_dashboard
+        return write_dashboard(market, args.output, cost_bps=args.cost_bps, capital=args.capital)
     if args.command == "review-notices":
         from .notices import review_notices
         return review_notices(market, args.notices, args.cost_bps, capital)
@@ -492,10 +515,19 @@ def run(args):
     if args.command == "forecast-status":
         from .forecasts import forecast_status
         return forecast_status(market, args.book, args.study_id, snapshot=args.snapshot, forecasts=args.forecasts)
-    if args.command == "review-forecasts":
-        from .forecasts import review_forecasts
-        return review_forecasts(market, args.book, args.study_id, receipts=args.receipts,
-                                witness_key=args.witness_key)
+    forecast_review = None
+    if args.command in {"review-forecasts", "serve"}:
+        if args.command == "review-forecasts" or args.forecast_review:
+            from .forecasts import review_forecasts
+            if args.book is None:
+                raise ValueError("Supply --book and --study-id with --forecast-review")
+            forecast_review = review_forecasts(market, args.book, args.study_id, receipts=args.receipts,
+                                               witness_key=args.witness_key, signal_date=args.signal_date,
+                                               window_limit=10 if args.window_limit is None else args.window_limit)
+            if args.command == "review-forecasts":
+                return forecast_review
+        elif any(x is not None for x in (args.window_limit, args.signal_date, args.receipts, args.witness_key)):
+            raise ValueError("Supply --forecast-review for five-session window or witness settings")
     if args.command == "review-study":
         from .study import review_study
         return review_study(market, args.study, args.receipts, args.snapshots,
@@ -542,6 +574,7 @@ def run(args):
                                        or args.positive_feedback or args.quantity_model):
                 raise ValueError("Specify --horizon-replay with historical replay settings")
             return serve(market, evaluate(market, args.snapshot) if args.snapshot else None,
+                         forecast_review=forecast_review,
                          history=history, quotes=quotes, horizon_replay=comparison, reactions=reactions, sales=sales,
                          minute_replay=_minutes(args), feedback_index=feedback_index, quantity_index=quantity_index)
         result = pick_stocks(market, history=history, ticker=args.ticker, limit=args.limit,

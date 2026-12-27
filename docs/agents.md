@@ -147,6 +147,19 @@ fictional and omits any unsupported excess return. Restart with
 
 ## Compare forecasts and recent reports
 
+For a five-session book add `--forecast-review` to `serve` with `--book` and
+`--study-id`. This enables `review_forecasts()` on the verified startup
+snapshot. Set `--window-limit` or `--signal-date` at startup to focus the
+[window details](forecasts.md#trace-a-frozen-pick). Reload the server after
+new evidence arrives. The client cannot change the book or recording dates.
+
+> Show the original rank and entry deadline for the last three recorded
+> signals. Did any correct price calls lose money? Show the stop, simulated
+> sale, costs and missing outcomes. Compare the two fee assumptions.
+
+The [offline dashboard](dashboard.md) compares the historical screen with
+its controls. Use the CLI to write the report. The server has no file-writing tool.
+
 For a book with [longer forecasts](horizons.md), try the following request.
 
 > Show stocks where the 15-session and 90-session estimates disagree.
