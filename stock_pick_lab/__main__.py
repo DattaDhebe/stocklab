@@ -268,6 +268,10 @@ def parser():
                              help="Filter on the five-session change in 14-change RSI without changing forecasts")
             sub.add_argument("--affordable-first", action="store_true",
                              help="Check individual lot size and net target before assigning contested shortlist slots")
+            sub.add_argument("--keep-slot", dest="keep_slots", action="append", metavar="REF",
+                             help="Recheck a same-decision slot reference with --affordable-first (repeat per name)")
+            sub.add_argument("--pick-dashboard", type=Path, metavar="FILE.html",
+                             help="Write a new offline shortlist report with --affordable-first")
             sub.add_argument("--horizon", choices=HORIZON_CHOICES, default="any",
                              help="View recorded 15- or 90-session estimates in direction model rank order")
             sub.add_argument("--sector-review", choices=SECTOR_REVIEWS, default="any",
@@ -659,14 +663,18 @@ def run(args):
                              feedback_filter=args.feedback_filter, retry_after_receipt=args.retry_after_receipt,
                              order_size=args.order_size,
                              sector_review=args.sector_review, call_filter=args.call_filter, rsi_trend=args.rsi_trend,
-                             affordable_first=args.affordable_first,
+                             affordable_first=args.affordable_first, keep_slots=args.keep_slots,
                              profit_filter=args.profit_filter, min_profit_probability=args.min_profit_probability,
                              max_stop_sigma=args.max_stop_sigma,
                              report_days=args.report_days,
                              news_days=args.news_days, min_rise_probability=args.min_rise_probability,
                              reward_risk=args.reward_risk, capital=capital, cost_bps=args.cost_bps,
                              gross_move_pct=args.gross_move_pct)
-        return attach_quotes(result, quotes)
+        result = attach_quotes(result, quotes)
+        if args.pick_dashboard is not None:
+            from .pick_dashboard import write_pick_dashboard
+            write_pick_dashboard(result, args.pick_dashboard)
+        return result
     if args.command == "overview":
         return market.overview()
     if args.command == "screen":

@@ -33,8 +33,15 @@ _SLOTS = 3
 _DIRECTIONS = ("rise", "flat", "fall", "unknown", "unfilled")
 
 
-def _check_direction(state):
+def _check_direction(state, fill=None):
     _require(type(state) is str and state in _DIRECTIONS, "Unexpected fifth-close direction")
+    if fill is None or state == "unknown":
+        # Missing later observations can coexist with an earlier sale.
+        return
+    _require(fill.reason != "missing_session"
+             and (fill.entry is None if state == "unfilled"
+                  else fill.reason not in ("open_gap", "slipped_gap", "entry_risk")),
+             "Price direction contradicts the simulated opening or observed sessions")
 
 
 def _probability(value):
@@ -383,6 +390,7 @@ def _grade(market, day, period, watch, reservation, cases, budget, schedules):
             plan = _size(market, row, day, terms, budget)
             fill = _fill(market, plan, day, period, terms)
             _check_fill(fill, day, period=period, ticker=key, terms=terms, allow_notice=False)
+            _check_direction(price, fill)
             outcomes.setdefault(key, {})[case] = (price, fill)
             for schedule in schedules:
                 for k in chosen:
@@ -440,7 +448,8 @@ def audit_shortlists(market: EvidenceMarket, schedule: dict[date, dict | None], 
         if reservation is not None and mature:
             outcomes = _grade(market, day, period, watch, reservation, cases, budget, books)
         if _windows is not None:
-            _windows.add(index, watch, reservation, outcomes, mature=mature, disjoint=len(books) == 2,
+            _windows.add(index, watch, reservation, outcomes, market=market, cases=cases,
+                         mature=mature, disjoint=len(books) == 2,
                          still_open=day in open_dates)
     normal.check(market, None, capital)
     return {

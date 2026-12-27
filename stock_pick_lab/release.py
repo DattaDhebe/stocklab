@@ -23,7 +23,7 @@ _PART = r"(?:0|[1-9][0-9]*)"
 _VERSION = rf"{_PART}\.{_PART}\.{_PART}(?:(?:a|b|rc){_PART})?(?:\.post{_PART})?(?:\.dev{_PART})?"
 _AUXILIARY = {
     "__main__", "collection", "dashboard", "dashboard_chart", "exposure", "forecast_capacity", "levels",
-    "model_check", "order_dashboard", "pick_affordability", "picks",
+    "model_check", "order_dashboard", "pick_affordability", "pick_dashboard", "picks",
     "release", "server", "setup", "stop_demo", "tool_results", "updates",
 }
 _MAX_ARCHIVE = 12_000_000

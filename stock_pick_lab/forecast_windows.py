@@ -4,10 +4,10 @@ from collections import Counter, deque
 from datetime import UTC, date
 from hashlib import sha256
 
-from .economics import HORIZON
+from .economics import HORIZON, _check_fill
 from .evidence import _record_clock, _require
 from .forecast_calendar import BUFFER
-from .shortlist import _ARMS, _CASES, _check_direction
+from .shortlist import _ARMS, _CASES, _check_direction, _direction
 from .validation import _digest, _encode
 
 
@@ -15,14 +15,16 @@ def _utc(instant):
     return instant.astimezone(UTC).isoformat()
 
 
-def _outcome(probability, ticker, grade, maturity, cutoff):
+def _outcome(probability, row, grade, maturity, cutoff, *, view, day, period, terms):
     direction, fill = grade
-    _check_direction(direction)
+    _check_fill(fill, day, period=period, ticker=row["ticker"], terms=terms, allow_notice=False)
+    _check_direction(direction, fill)
+    _require(fill._receipt is not None and _direction(view, row, day, period, terms) == direction,
+             "Missing simulation receipt or changed fifth-close label")
     known = direction in ("rise", "flat", "fall")
     sold = fill.status == "completed"
-    _require(fill.ticker == ticker and (not sold or fill.label_available_at is not None
-                                        and maturity <= fill.label_available_at <= cutoff),
-             "Wrong listing or unavailable sale grade")
+    _require(not sold or fill.label_available_at is not None and maturity <= fill.label_available_at <= cutoff,
+             "Unavailable sale grade")
     # An unresolved holding can have an actual entry. An attempted exit
     # price or proposed quantity alone is never a completed transaction.
     return {
@@ -39,7 +41,7 @@ def _outcome(probability, ticker, grade, maturity, cutoff):
     }
 
 
-def _selections(watch, reservation, grades, mature, maturity, cutoff):
+def _selections(watch, reservation, grades, mature, maturity, cutoff, *, market, day, period, cases):
     if reservation is None:
         _require(grades is None, "Unexpected grade without a reservation")
         return []
@@ -57,13 +59,15 @@ def _selections(watch, reservation, grades, mature, maturity, cutoff):
     else:
         _require(grades is None, "Pending window cannot have an outcome")
     selected = {row["ticker"]: row for row in watch if row["ticker"] in ranks}
+    view = market._outcome_market(period[-1]) if mature and ranks else None
     rows = []
     for key, places in ranks.items():
         row, p = selected[key], probabilities[key]
         rows.append({
             "ticker": key, "issuer": row["issuer"], "close": row["close"], "stop": row["stop"],
             "probability": p, "ranks": places,
-            "outcomes": {case: _outcome(p, key, grades[key][case], maturity, cutoff)
+            "outcomes": {case: _outcome(p, row, grades[key][case], maturity, cutoff,
+                                        view=view, day=day, period=period, terms=cases[case])
                          for case in _CASES} if mature else None,
         })
     return rows
@@ -86,7 +90,7 @@ class WindowAudit:
         self.next_disjoint = 0
         self.last = -1
 
-    def add(self, index, watch, reservation, grades, *, mature, disjoint, still_open):
+    def add(self, index, watch, reservation, grades, *, market, cases, mature, disjoint, still_open):
         day, entry, end = (self.days[index + offset] for offset in (0, 1, HORIZON))
         decision = self.calendar[day].decision
         opening, maturity = self.calendar[entry].opening, self.calendar[end].decision
@@ -94,9 +98,6 @@ class WindowAudit:
         _require(index > self.last and disjoint == (index >= self.next_disjoint)
                  and decision <= self.cutoff and mature == (maturity <= self.cutoff),
                  "Window order, overlap or decision clock differs from the registered calendar")
-        if disjoint:
-            self.next_disjoint = index + HORIZON
-        self.last = index
         marker = self.markers.get(str(day))
         _require((reservation is not None) == (marker is not None) and not (still_open and (marker or mature)),
                  "Reservation state differs from the calendar or receipt")
@@ -117,11 +118,17 @@ class WindowAudit:
             "mature": mature, "disjoint": disjoint, "watch": len(watch), "scored": score_count,
             "abstentions": len(watch) - score_count if score_count is not None else None,
             "shortlists": reservation["shortlists"] if reservation else None,
-            "selections": _selections(watch, reservation, grades, mature, maturity, self.cutoff),
+            "selections": _selections(watch, reservation, grades, mature, maturity, self.cutoff,
+                                      market=market, day=day, period=self.days[index + 1:index + HORIZON + 1],
+                                      cases=cases),
         }
+        encoded = _encode(window)
+        if disjoint:
+            self.next_disjoint = index + HORIZON
+        self.last = index
         if self.counts["sessions"]:
             self.digest.update(b",")
-        self.digest.update(_encode(window))
+        self.digest.update(encoded)
         self.counts["sessions"] += 1
         self.counts[state + "_sessions"] += 1
         self.counts["mature_sessions"] += mature

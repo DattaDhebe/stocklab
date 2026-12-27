@@ -157,6 +157,8 @@ class Affordability(_Fields):
     reasons: dict[str, int]
     reviews: list[dict]
     reviews_omitted: int
+    slot_refs: dict[str, str]
+    slot_checks: list[dict]
     shared_capital: Literal[False]
     trading_authority: Literal[False]
 

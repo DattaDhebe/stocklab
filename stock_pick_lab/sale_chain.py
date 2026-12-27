@@ -50,7 +50,7 @@ def _inventory(source, name, cutoff, links):
     # Never choose between repeated claims, even when the amounts agree.
     ambiguous = {code for code, row in by_lot.items() if any(keys[key] > 1 for key in _keys(row, execution))}
     source[name] = sorted(visible)
-    return by_lot, ambiguous, unmatched
+    return by_lot, ambiguous, unmatched, keys
 
 
 def _lot_keys(lot):
@@ -155,14 +155,26 @@ def reconcile_chain(market, source, lots):
     cutoff = market.evidence.cutoff
     opened = {lot["id"]: lot for _, _, lot in lots}
     closed = {lot["id"]: lot for _, last, lot in lots if last}
-    holds, repeated_holds, extra_holds = _inventory(source, "positions", cutoff, opened)
-    fills, repeated_fills, extra_fills = _inventory(source, "executions", cutoff, closed)
+    fills, repeated_fills, extra_fills, claims = _inventory(source, "executions", cutoff, closed)
+    # Check every visible position before reducing the receipts by lot. A
+    # repeated holding must not mask a linked execution by appearing last.
+    executed_positions = {
+        row["lot_id"] for row in source["positions"]
+        if isinstance(row, dict) and isinstance(row.get("id"), str) and isinstance(row.get("lot_id"), str)
+        and ("position_id", row["id"]) in claims and _clock(row.get("received_at")) <= cutoff
+    }
+    holds, repeated_holds, extra_holds, _ = _inventory(source, "positions", cutoff, opened)
     counts = Counter(key for _, _, lot in lots for key in _lot_keys(lot))
     issues = {}
+    conflicts = {}
     for first, last, lot in lots:
-        if not last:
-            continue
         code = lot["id"]
+        if not last:
+            buy = lot["entry"]
+            if (code in executed_positions or ("lot_id", code) in claims or ("entry_id", buy["id"]) in claims
+                    or ("opened_at", lot["ticker"], _clock(buy["received_at"])) in claims):
+                conflicts[code] = "execution_without_exit"
+            continue
         if code in repeated_holds or code in repeated_fills or any(counts[key] > 1 for key in _lot_keys(lot)):
             issues[code] = "ambiguous_chain"
         elif code not in holds or code not in fills:
@@ -174,11 +186,11 @@ def reconcile_chain(market, source, lots):
                 reason = "invalid_chain"
             if reason:
                 issues[code] = reason
-    return issues, {
+    return issues | conflicts, {
         "visible_positions": len(source["positions"]), "visible_executions": len(source["executions"]),
         "unmatched_positions": extra_holds, "unmatched_executions": extra_fills,
         "checked_sales": len(closed), "matched_sales": len(closed) - len(issues), "disputed_sales": len(issues),
-        "reasons": dict(Counter(issues.values())),
+        "conflicted_open_lots": len(conflicts), "reasons": dict(Counter(issues.values())),
     }
 
 

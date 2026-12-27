@@ -66,6 +66,50 @@ establish an opening fill or its probability. Every candidate uses the
 same available budget independently. For shared cash and actual
 simulated positions, inspect the [funded account](order_review.md).
 
+## Keep a stock in view
+
+Suppose you are reviewing the second stock and want a one-name report.
+Continue the US example above. The first call selects two affordable
+stocks. The next call keeps the second one in view while checking the
+same evidence again.
+
+```python
+pair_args = args.copy()
+pair_args[pair_args.index("--limit") + 1] = "2"
+pair = lab("pick-stocks", *pair_args, "--capital", "10000")
+name = pair["matches"][1]["ticker"]
+ref = pair["affordability"]["slot_refs"][name]
+one = lab("pick-stocks", *args, "--capital", "10000",
+          "--keep-slot", ref, "--pick-dashboard", "picks.html")
+print(one["affordability"]["slot_checks"])
+```
+
+Open **picks.html** locally. Follow rank 2 to slot 1, compare the two
+decisions and inspect the stop, entry band, target and estimated net
+gain at that target. Use a new filename each time. The CLI still emits
+the full JSON report. The dashboard leaves out the reusable references.
+
+An MCP agent can pass `keep_slots=[ref]` with `affordable_first=True`.
+Repeat `--keep-slot` on the CLI for more names, up to the limit. Omit a
+reference to release its priority. StockLab stores no shortlist state.
+Only selected names with an issuer and dated evidence at the scheduled
+decision get references. They are public checksums, with no authority
+to reserve money, approve a trade or prove who made a selection.
+
+| Check | What happens |
+| --- | --- |
+| `retained` | The same scenario passes again. It gets priority even if its filtered rank fell. |
+| `changed` | The decision, issuer, signals, comparison or scenario changed, or the reference differs. The new scenario competes on rank. |
+| `ineligible` | The name still matches the filters but fails the long or affordability check. |
+| `not_matched` | The current filters or universe exclude it. The earlier reference cannot restore it. |
+
+Remaining slots go to qualifying names in rank order. The displayed
+selection follows the original ordering, so a retained stock may change
+slot number. `slot_checks` shows a slot only for a retained reference.
+Check the new match separately if a changed stock qualified again.
+The reference binds the displayed signals and scenario for that issuer.
+Other listings can change. Use the full input ID to compare snapshots.
+
 ## Compare RSI at two decisions
 
 Ask for `pick_stocks(direction="rise", rsi_trend="fading", limit=5)`. To focus on new disclosures, add `updated="either"`. With a forecast book, add `call_filter="retained"` to look for weakening momentum in names that remained on both shortlists. The CLI uses `--rsi-trend fading`.

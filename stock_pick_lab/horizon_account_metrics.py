@@ -11,6 +11,7 @@ from .data import _identity
 from .evidence import _day, _label, _require
 from .horizon_metrics import _check_exit
 from .replay import _wilson
+from .sale_integrity import check_price_direction
 
 _DATES = ("signal_date", "entry_day", "day")
 _CHANGES = ("quantity", "entry_day", "day", "reason", "entry", "exit", "sale_rise", "net_pnl", "charges")
@@ -60,7 +61,8 @@ def _read(sales, venues, issuers):
                  and all(type(row.get(name)) is str for name in _DATES), "Expected a dated completed sale")
         _check_exit(row, funded=True)
         signal, entry, exit_day = (_day(row[field]) for field in _DATES)
-        _require(signal < entry <= exit_day, "Invalid signal, entry or exit date")
+        _require(signal < entry <= exit_day and (entry < exit_day or row["reason"] in ("stop", "target")),
+                 "Invalid signal, entry or exit date")
         ticker, issuer = row.get("ticker"), row.get("issuer")
         _require(type(ticker) is str and ticker.count(":") == 1 and type(issuer) is str,
                  "Expected EXCHANGE:SYMBOL and issuer")
@@ -77,6 +79,8 @@ def _read(sales, venues, issuers):
                  and type(row.get("sale_rise")) is bool
                  and all(type(row.get(k)) in (float, int) and 0 < row[k] <= float_info.max for k in ("entry", "exit")),
                  "Invalid completed sale details")
+        if "exit_quantity" in row:
+            check_price_direction(row)
         net, gross, charges, net_return = (_amount(row.get(k)) for k in
                                            ("net_pnl", "gross_pnl", "charges", "net_return"))
         _require(charges >= 0 and gross - charges == net and (net > 0) == (net_return > 0)

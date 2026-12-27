@@ -81,10 +81,10 @@ def _grade(market, index, ticker, item, terms, budget):
     day = market.sessions[index]
     period = market.sessions[index + 1:index + HORIZON + 1]
     outcome = _direction(market._outcome_market(period[-1]), row, day, period, terms)
-    _check_direction(outcome)
     plan = _size(market, row, day, terms, budget)
     fill = _fill(market, plan, day, period, terms)
     _check_fill(fill, day, period=period, ticker=ticker, terms=terms, allow_notice=False)
+    _check_direction(outcome, fill)
     return outcome, fill
 
 

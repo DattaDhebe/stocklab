@@ -99,15 +99,15 @@ def _outcome(row, bps):
     if len(row["closes"]) < 5:
         return "pending"
     opening, reference = row["open"], row["close"]
-    if opening is None or row["known"] is None:
+    # A refusal only explains the opening. It cannot establish that the
+    # complete fifth-close path or its issuer was observable.
+    if opening is None or row["known"] is None or None in row["closes"]:
         return "unknown"
     # One integer unit is a venue-specific tick. Round half a tick upward.
     entry = (opening * (10_000 + bps) + 5_000) // 10_000
     if (not row["open_ok"] or opening <= row["stop"]
             or any(200 * abs(x - reference) > reference for x in (opening, entry))):
         return "unfilled"
-    if None in row["closes"]:
-        return "unknown"
     terminal = row["closes"][-1]
     return "rise" if terminal > entry else "flat" if terminal == entry else "fall"
 

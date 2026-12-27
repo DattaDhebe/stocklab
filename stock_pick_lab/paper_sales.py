@@ -183,6 +183,21 @@ def _inspect(market, first, last, lot, totals, link=None, chain_issue=None):
                 entry_quantity=buy["quantity"], exit_quantity=shares)
 
 
+def _check_grade(row):
+    """Unsettled income permits a price grade alone. Other open states permit neither."""
+    state, reason, labels = row["status"], row["reason"], row["sale_labels"]
+    if state in ("completed", "pending_income"):
+        settled = state == "completed"
+        _require(row["exit"] is not None and reason == (None if settled else "unsettled_dividend")
+                 and isinstance(labels, dict) and isinstance(labels.get("price"), dict)
+                 and (isinstance(labels.get("economic"), dict) if settled else labels.get("economic") is None),
+                 "Paper sale grade disagrees with its settlement")
+    else:
+        _require(labels is None and (state == "unavailable" and bool(reason)
+                 or state == "open" and reason == "no_visible_exit" and row["exit"] is None),
+                 "Unexpected grade on an open or unavailable paper sale")
+
+
 def _summary(rows, kind):
     outcomes = [r["sale_labels"][kind] for r in rows if r["sale_labels"] and r["sale_labels"][kind]]
     n = len(outcomes)
@@ -230,6 +245,8 @@ def review_sales(market: EvidenceMarket, path: Path, *, detail_limit: int = 20, 
         visible_id = _digest({**source, "lots": [lot for _, _, lot in lots]})
         rows = [_inspect(market, first, last, lot, totals, links.get(lot["id"]), issues.get(lot["id"]))
                 for first, last, lot in lots]
+        for row in rows:
+            _check_grade(row)
         summaries = {name: _summary(rows, name) for name in ("price", "economic")}
     return {
         "kind": "paper_sales_review", "version": source["format"], "implementation": pin, "context": context,

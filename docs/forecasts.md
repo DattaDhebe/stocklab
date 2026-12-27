@@ -94,7 +94,9 @@ The CLI returns the latest ten elapsed dates in chronological order. Add
 `--window-limit 0` for totals only, up to `--window-limit 100` for more dates,
 or `--signal-date YYYY-MM-DD` for a particular elapsed signal. Display filters
 preserve the study totals, `evidence_id` and `window_audit.sha256`. The digest
-covers the full ordered collection, including omitted dates.
+covers the full ordered collection, including omitted dates. Before adding
+each mature selection, the audit checks the direction against the price
+path and the simulated receipt against the listing, dates and cost scenario.
 
 Each window records the exchange dates and UTC clocks for the signal,
 recording deadline, next eligible opening and fifth decision. Check whether

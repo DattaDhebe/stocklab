@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from datetime import date
 from math import isfinite
 from sys import float_info
 from typing import Literal, get_args
@@ -12,10 +13,10 @@ from .coverage import _DECISION_GAPS, decision_gap
 from .economics import _terms
 from .evidence import EvidenceMarket, _clock, _require
 from .feedback_picks import FEEDBACK_FILTERS, FeedbackFilter, FeedbackIndex
-from .forecast_calendar import forecast_calendar
+from .forecast_calendar import forecast_calendar, window_digest
 from .history import ForecastHistory
 from .levels import _levels
-from .pick_affordability import select_affordable
+from .pick_affordability import requested_slots, select_affordable
 from .provenance import implementation_pin
 from .quantity_picks import QuantityIndex, prepare_indexes
 from .research import Market, stop_distance, trend_relation
@@ -281,10 +282,12 @@ def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticke
                 compare_sessions: int | None = None, report_days: int = 120,
                 news_days: int = 7, min_rise_probability: float | None = None, reward_risk: float = 2.0,
                 capital: float = 100000.0, cost_bps: float | None = None,
-                gross_move_pct: float | None = None, affordable_first: bool = False) -> dict:
+                gross_move_pct: float | None = None, affordable_first: bool = False,
+                keep_slots: list[str] | None = None) -> dict:
     """Research only. Compare the same issuer without retroactively changing either screen."""
     _require(type(limit) is int and 1 <= limit <= 50, "Choose a limit from 1 to 50")
     _require(type(affordable_first) is bool, "Use a boolean affordable_first flag")
+    requested = requested_slots(keep_slots, limit, affordable_first)
     _require(basis in BASES and direction in DIRECTIONS and change in CHANGES, "Unknown comparison filter")
     _require(updated in UPDATES, "Unknown report filter")
     _require(previous_direction in DIRECTIONS, "Unknown previous direction filter")
@@ -454,7 +457,16 @@ def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticke
                        capital=capital, cost_bps=cost_bps, gross_move_pct=gross_move_pct)
 
     if affordable_first:
-        shown, affordability = select_affordable(matches, limit, terms, order_size, levels_for)
+        # Keep only same-decision research scenarios. Peer additions can
+        # change the full snapshot ID and the filtered rank of an unchanged name.
+        scope = None
+        if calendar is not None:
+            venue = {k: v for k, v in context.items() if k not in ("input_id", "listings_seen")}
+            schedule = [calendar["calendar_id"], calendar["signal_review"], window_digest(market, latest, through=date.max)]
+            scope = [implementation_pin(), venue, schedule, basis, report_days, news_days,
+                     history.study_id if history else None, horizon, order_size, retry_after_receipt]
+        _require(not requested or scope is not None, "Revisit slots with evidence at the scheduled decision")
+        shown, affordability = select_affordable(matches, limit, terms, order_size, levels_for, requested, scope)
     else:
         shown = matches[:limit]
     for item in shown:

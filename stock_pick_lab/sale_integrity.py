@@ -2,10 +2,11 @@
 
 from decimal import Decimal
 from fractions import Fraction
+from math import ulp
 from sys import float_info
 
 from .arithmetic import research_arithmetic
-from .economics import _GAP, _sensitivity_bill
+from .economics import _GAP, _sensitivity_bill, _Terms
 from .evidence import _clock, _day, _require
 from .sale_labels import _reported, _same, sale_labels
 
@@ -21,6 +22,8 @@ _ATTEMPT = {"date", "reason", "raw", "slipped", "opening", "stop", "target", "st
             "target_capped", "target_cap_per_share", "available_shares", "required_shares", "blocked_by",
             "opened_at", "after_refusal"}
 _ACTION = {"date", "kind", "shares_before", "shares_after", "stop", "target"}
+with research_arithmetic():
+    _SLIPS = tuple(Fraction(_Terms(None, Decimal(1), 1, 0, 0, m).slip) for m in (1, 2))
 
 
 def _whole(value):
@@ -33,6 +36,30 @@ def _price(value):
 
 def _nonnegative(value):
     return type(value) in (int, float) and 0 <= value <= float_info.max
+
+
+def _bounds(value):
+    """Enclose the rational price before rounding for display, including recurring ATRs."""
+    center = Fraction(value)
+    radius = Fraction(ulp(value)) / 2
+    return center - radius, center + radius
+
+
+def _matches(value, low, high):
+    left, right = _bounds(value)
+    return low <= right and left <= high
+
+
+def check_price_direction(sale):
+    """Compare the two share-adjusted turnovers. Cash distributions do not enter this label."""
+    buy_low, buy_high = _bounds(sale["entry"])
+    sell_low, sell_high = _bounds(sale["exit"])
+    buy, sell = sale["quantity"], sale["exit_quantity"]
+    _require(sell_high * sell >= buy_low * buy if sale["sale_rise"] else sell_low * sell <= buy_high * buy,
+             "Sale direction conflicts with share-adjusted prices")
+    if "gross_return" in sale:
+        _require(_matches(sale["gross_return"], sell_low * sell / (buy_high * buy) - 1,
+                          sell_high * sell / (buy_low * buy) - 1), "Gross return conflicts with execution prices")
 
 
 def _bill(value):
@@ -77,10 +104,12 @@ def _grade(sale):
 
 
 def _shares(sale, purchase, exit_day):
-    """Apply only post-purchase split ratios to the quantity on the entry receipt."""
+    """Follow protected prices at each ex-date and quantities after purchase."""
     changes = sale.get("adjustments")
     _require(type(changes) is list and len(changes) <= 90, "Invalid exit adjustments")
     previous, shares = None, sale["quantity"]
+    stop, target = sale["initial_stop"], sale["initial_target"]
+    _require(stop < target, "Invalid original protection")
     adjustments = {}
     for item in changes:
         _require(type(item) is dict and _price(item.get("stop")) and _price(item.get("target")),
@@ -91,20 +120,64 @@ def _shares(sale, purchase, exit_day):
         previous = day
         before = 0 if day == purchase else shares
         _require(_same(item.get("shares_before"), before), "Inconsistent pre-action quantity")
+        ratio, deduction = 1, 0
         if item.get("kind") == "split":
             n, d = item.get("numerator"), item.get("denominator")
             _require(item.keys() == _ACTION | {"numerator", "denominator"}
                      and _whole(n) and _whole(d) and n != d and (before * n) % d == 0, "Invalid split at exit")
             if before:
                 shares = before * n // d
+            ratio = Fraction(n, d)
         else:
             _require(item.keys() == _ACTION | {"amount", "credit"} and item.get("kind") == "dividend"
                      and _price(item.get("amount")) and _nonnegative(item.get("credit")),
                      "Invalid sale distribution")
+            deduction = Fraction(str(item["amount"]))
+        for level, adjusted in ((stop, item["stop"]), (target, item["target"])):
+            low, high = _bounds(level)
+            _require(_matches(adjusted, (low - deduction) / ratio, (high - deduction) / ratio),
+                     "Changed protection at ex-date")
+        stop, target = item["stop"], item["target"]
         _require(_same(item.get("shares_after"), shares if before else 0), "Inconsistent post-action quantity")
-        adjustments[day] = shares
+        adjustments[day] = shares, stop, target
     _require(shares == sale["exit_quantity"], "Partial or inconsistent sale quantity")
     return adjustments
+
+
+def _entry_prices(entry, stop, target):
+    """The initial two-risk target and stop imply the opening reference after ex-date actions."""
+    low, high = _bounds(entry)
+    stop_low, stop_high = _bounds(stop)
+    target_low, target_high = _bounds(target)
+    reference_low = (2 * stop_low + target_low) / 3
+    reference_high = (2 * stop_high + target_high) / 3
+    band = Fraction(_GAP)
+    _require(high >= reference_low * (1 - band) and low <= reference_high * (1 + band)
+             and low < target_high and low * 9 <= stop_high * 10,
+             "Entry conflicts with the original stop, target or opening band")
+    return [s for s in _SLIPS if high / (1 + s) > stop_low
+            and high / (1 + s) >= reference_low * (1 - band)]
+
+
+def _prices(attempt, slips, entry):
+    """Check a raw opening and displayed levels, retaining one friction case across retries."""
+    opening = Fraction(str(attempt["opening"]))
+    stop_low, stop_high = _bounds(attempt["stop"])
+    target_low, target_high = _bounds(attempt["target"])
+    gap, cap = attempt["stop_gap_per_share"], attempt["target_cap_per_share"]
+    _require(_matches(gap, max(0, stop_low - opening), max(0, stop_high - opening))
+             and _matches(cap, max(0, opening - target_high), max(0, opening - target_low))
+             and attempt["target_capped"] is (cap > 0), "Inconsistent opening gap or target cap")
+    # A clear opening gap takes priority over any later high, low or closing price.
+    reason = attempt["reason"]
+    if reason in ("stop", "target", "time"):
+        _require((reason == "target" or not cap) and (reason == "stop" or not gap),
+                 "Opening crossed another protected level")
+    low, high = _bounds(attempt["raw"])
+    possible = [s for s in slips if _matches(attempt["slipped"], low * (1 - s), high * (1 - s))
+                and (entry is None or not (gap or cap) and entry == float(opening * (1 + s)))]
+    _require(possible, "Opening or slipped price differs from the execution")
+    return possible
 
 
 def _trail(sale, start, end, funded, adjustments):
@@ -130,6 +203,9 @@ def _trail(sale, start, end, funded, adjustments):
                      "Unexpected target retry clock")
     previous = previous_open = None
     retries = []
+    initial = sale["quantity"], sale["initial_stop"], sale["initial_target"]
+    _, stop, target = adjustments.get(start, initial)
+    slips = _entry_prices(sale["entry"], stop, target)
     for index, attempt in enumerate(attempts):
         day = _date(attempt.get("date"))
         reason, raw, opening = attempt.get("reason"), attempt.get("raw"), attempt.get("opening")
@@ -143,7 +219,9 @@ def _trail(sale, start, end, funded, adjustments):
                  and all(_nonnegative(attempt.get(k)) for k in ("stop_gap_per_share", "target_cap_per_share"))
                  and stop < limit and attempt["slipped"] < raw, "Invalid exit dates or prices")
         previous = day
-        held = next((q for d, q in reversed(adjustments.items()) if d <= day), sale["quantity"])
+        held, active_stop, active_target = next((q for d, q in reversed(adjustments.items()) if d <= day), initial)
+        _require(stop == active_stop and limit == active_target, "Exit uses different protected levels")
+        slips = _prices(attempt, slips, sale["entry"] if day == start else None)
         _require(_whole(needed) and needed == held and type(available) is int and available >= 0
                  and (block == "locked" or (block == "volume") == (available < needed)),
                  "Invalid exit capacity")
@@ -200,6 +278,7 @@ def check_receipt(sale, *, funded=False):
              and type(sale["sale_labels"].get("economic")) is dict,
              "Unverified exit labels or billing")
     _grade(sale)
+    check_price_direction(sale)
     _trail(sale, start, end, funded, _shares(sale, start, end))
 
 

@@ -61,8 +61,11 @@ One observation cannot establish accuracy.
 Accuracy and Brier error give each known observation equal weight. A
 forecast of 0.5 counts as up. A flat price counts as a non-rise.
 `accuracy_bounds` assigns all unknown labels incorrectly and then correctly.
-Pending and unfilled rows stay separate. The bounds describe missing labels
-only. The report verifies neither the calendar nor original forecast timing.
+Pending and unfilled rows stay separate. A mature path with any missing
+close stays unknown even if the opening was refused. Only a complete
+observation can be classified as unfilled. The bounds describe missing
+labels only. The report verifies neither the calendar nor original forecast
+timing.
 
 The fixed 0.5 control needs no history. Each January the prior-frequency
 control uses known five-basis-point outcomes on earlier decision dates

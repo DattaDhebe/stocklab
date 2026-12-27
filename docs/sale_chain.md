@@ -126,6 +126,11 @@ Read `chain.checked_sales` as the number of visible exits. It equals
 `matched_sales + disputed_sales`. The two visible receipt counts include
 unmatched claims. Unmatched positions lack a visible lot and entry pair.
 Unmatched executions lack a visible lot, entry and exit combination.
+If a visible execution points to a lot without a visible exit by lot ID,
+entry ID, position ID or the same ticker and opening receipt time, the
+lot is unavailable. Look for `execution_without_exit` in the lot reasons.
+`chain.conflicted_open_lots` counts these separately from checked sales.
+A later exit receipt can resolve the conflict only from its receipt time.
 Inspect `chain.reasons` for failed checks even if a decision also failed.
 An internally matched chain still needs the standard issuer, volume,
 action and optional decision checks. Read `states`, `decisions`,
