@@ -275,6 +275,17 @@ compare `spaced` and `gross_fit` at both costs. Have it state how many
 sales received an active correction. The server reads the result at
 startup. Only the CLI can write the optional dashboard.
 
+To check [dependence on an issuer or quarter](account_dependence.md),
+start `serve` with `--horizon-replay --funded-horizons --account-dependence`
+and the same evidence and forecast book. Ask the agent to use
+`replay_horizons()` and read `funded.account_dependence`.
+
+> How many distinct issuer and signal date pairs produced the completed
+> sales? Give the counts separately by horizon and period. If all checks
+> finished, compare net profit and drawdown after removing one issuer or
+> one quarter at a time. Show how the remaining positions changed at both
+> cost levels. Otherwise explain which results are missing and why.
+
 Add `--quantity-model` to test a [hypothetical order size](order_size.md).
 Use `pick_stocks(horizon="swing", order_size=100)` to compare both dates.
 [Check the result in four languages](order_size.md#check-the-agents-answer)

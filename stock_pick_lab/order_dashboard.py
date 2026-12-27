@@ -1,6 +1,9 @@
 """Standalone aggregate view of a completed or in-progress historical order review."""
 
+import re
 from base64 import b64encode
+from decimal import Decimal
+from fractions import Fraction
 from hashlib import sha256
 from html import escape
 from math import isfinite
@@ -240,6 +243,137 @@ def _select(field, options):
     return f'<div><label for="{field}">{field.capitalize()}</label><select id="{field}">{items}</select></div>'
 
 
+_DEPENDENCE_STYLE = """
+.dependence{margin:22px 0}
+.group{margin-top:22px;border-top:1px solid #d8e2ee;padding-top:19px}
+.overlap{margin:12px 0;color:#354c69;font-size:14px}
+.overlap .track{background:#dbe5ff;height:9px;margin:8px 0}
+.overlap .track i{display:block;height:100%;background:#365ee6}
+.comparisons{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin-top:14px}
+.cost{background:#f4f7fc;border-radius:12px;padding:16px}
+.cost h4{margin:0;font-size:17px}
+.cost h5{margin:15px 0 3px;font-size:15px}
+.cost b{color:#183e94}
+.axis{position:relative;height:8px;margin:13px 6px;background:#d7e1f0;border-radius:3px}
+.axis i,.axis b,.axis span{position:absolute}
+.axis i{height:100%;min-width:2px;background:#007c70;border-radius:3px}
+.axis b{width:12px;height:12px;margin:-2px 0 0 -6px;border:2px solid white;border-radius:50%;background:#153c94}
+.axis span{height:16px;width:2px;background:#425978;margin:-4px 0 0 -1px}
+.cost .facts dd{white-space:nowrap}
+@media(max-width:700px){.comparisons{grid-template-columns:minmax(0,1fr)}.cost{padding:13px}}
+"""
+
+
+def _count(n, maximum=None):
+    if type(n) is not int or n < 0 or maximum is not None and n > maximum:
+        raise ValueError("Invalid dependence count")
+    return n
+
+
+def _net(value):
+    if type(value) is not str or len(value) > 602 or not re.fullmatch(r"-?[0-9]+(?:\.[0-9]+)?", value):
+        raise ValueError("Invalid omission amount")
+    return Decimal(value)
+
+
+def _signed(value):
+    return f"{value:+,f}" if value else "0"
+
+
+def _comparison(case, name):
+    control = _net(case["control_net"])
+    bounds = [control, Decimal(0)]
+    ranges = []
+    for key, label in (("issuers", "One issuer omitted"), ("quarters", "One signal quarter omitted")):
+        item = case[key]
+        n = _count(item["cases"])
+        counts = [(title, _count(item[field], n)) for field, title in (
+            ("positive_to_nonpositive", "Profit lost"), ("deeper_drawdown", "Deeper drawdown"),
+            ("other_net_changed", "Other sales changed net P&L"))]
+        if not n:
+            if item["min_net"] is not None or item["max_net"] is not None:
+                raise ValueError("Unexpected range without omissions")
+            ranges.append((label, None, None, ""))
+            continue
+        low, high = _net(item["min_net"]), _net(item["max_net"])
+        if low > high:
+            raise ValueError("Reversed omission range")
+        effects = _facts([(title, f"{count:,} of {n:,}") for title, count in counts])
+        bounds.extend((low, high))
+        ranges.append((label, low, high, effects))
+
+    # Convert only bounded percentages to binary64. Cash and its sign remain exact.
+    start, end = Fraction(min(bounds)), Fraction(max(bounds))
+
+    def point(value):
+        return float(100 * (Fraction(value) - start) / (end - start)) if start != end else 50.0
+
+    blocks = []
+    for label, low, high, effects in ranges:
+        blocks.append(f"<h5>{label}</h5>")
+        if low is None:
+            blocks.append("<p>No omission cases</p>")
+            continue
+        blocks.append(f"""<p>Net range <b>{_signed(low)} to {_signed(high)}</b></p>
+<div class="axis" aria-hidden="true"><i style="left:{point(low):.5f}%;right:{100-point(high):.5f}%"></i>
+<span style="left:{point(0):.5f}%"></span><b style="left:{point(control):.5f}%"></b></div>{effects}""")
+    return (f'<div class="cost"><h4>{_name(name)}</h4><p>Control net <b>{_signed(control)}</b></p>'
+            + "".join(blocks) + "</div>")
+
+
+def _dependence_group(group, complete):
+    horizon, cohort = group["horizon"], group["cohort"]
+    if horizon not in ("swing", "positional") or cohort not in ("all", "earlier", "later"):
+        raise ValueError("Invalid dependence group")
+    overlap = group["overlap"]
+    scenarios = _count(overlap["scenarios"])
+    outcomes = overlap["completed"]
+    total = _count(outcomes["appearances"])
+    distinct = _count(outcomes["distinct_signal_issuer"], total)
+    if (type(overlap["complete"]) is not bool or complete and not overlap["complete"]
+            or not scenarios or total > scenarios * distinct):
+        raise ValueError("Invalid dependence coverage")
+    description = (f"{total:,}" if total else "No") + " completed appearance" + ("" if total == 1 else "s")
+    scope = " · Partial history" if not overlap["complete"] else ""
+    bar = ""
+    if total:
+        pairs = "pair" if distinct == 1 else "pairs"
+        repeats = "repeat" if total - distinct == 1 else "repeats"
+        bar = f"""<div class="overlap"><div class="track" aria-hidden="true">
+<i style="width:{100*distinct/total:.5f}%"></i></div>
+<div class="line"><b>{distinct:,} distinct issuer and signal date {pairs}</b>
+<span>{total-distinct:,} {repeats}</span></div>
+</div>"""
+    cards = ""
+    if complete:
+        cases = "".join(_comparison(group[key], key) for key in ("normal", "doubled"))
+        cards = f'<div class="comparisons">{cases}</div>'
+    return f"""<div class="group"><h3>{_name(horizon)} · {_name(cohort)}</h3>
+<p>{description} across {scenarios:,} scenarios{scope}</p>{bar}{cards}</div>"""
+
+
+def _dependence(data, currency):
+    if data["status"] not in ("complete", "incomplete") or not data["groups"]:
+        raise ValueError("Invalid dependence review")
+    complete = data["status"] == "complete"
+    controls = _count(data["controls_verified"])
+    replays = _count(data["omission_accounts"])
+    groups = "".join(_dependence_group(g, complete) for g in data["groups"])
+    note = f"""<p>Each replay omits one issuer or one quarter of new signals before sizing. It keeps earlier
+positions and uses standard stops and the first review when notices are supplied.
+Profit lost counts replays where a profitable control fell to zero or below.
+Other sales can change the net result when cash or portfolio limits change.</p>
+<p class="hint">Net profit or loss in {escape(currency)}. The bar shows the range, the dot marks the control
+and the vertical line marks zero. Each cost panel uses its own scale.</p>""" if complete else (
+        '<p class="warning">Incomplete review. All omission results are withheld.</p>')
+    return f"""<section class="dependence"><div class="line"><h2>Account dependence</h2>
+<small>{controls:,} control{'' if controls == 1 else 's'} checked ·
+{replays:,} omission replay{'' if replays == 1 else 's'}</small></div>
+<p>This comparison always uses the spaced account in rank order, regardless of the selections above.
+An issuer on one signal date can appear in several scenarios. Repeats add no independent observations.</p>
+{note}{groups}</section>"""
+
+
 def _page(report):
     funded, context = report["funded"], report["context"]
     cases = funded["scenarios"]
@@ -255,13 +389,17 @@ def _page(report):
                      f"{_number(funded['initial_cash'])} {currency}")
     panels = "".join(_panel(case, name, currency, benchmark, i == 0 and name == names[0])
                      for i, case in enumerate(cases) for name in names)
+    study = funded.get("account_dependence")
+    if study is not None:
+        panels += _dependence(study, currency)
+    style = _STYLE + (_DEPENDENCE_STYLE if study is not None else "")
     token = b64encode(sha256(_SCRIPT.encode()).digest()).decode()
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline';
 script-src 'sha256-{token}'; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>StockLab | Funded order review</title><style>{_STYLE}</style></head><body>
+<title>StockLab | Funded order review</title><style>{style}</style></head><body>
 <main><header><div><div class="brand">StockLab · Historical simulation</div>
 <h1>Funded order review</h1></div><span class="pill">{kind}</span></header>
 <p>{caption}</p>

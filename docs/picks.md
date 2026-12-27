@@ -4,6 +4,12 @@ Use `pick_stocks` to answer three questions together. What does the evidence sug
 
 The tool runs locally against one snapshot. It reads supplied prices, reviewed filings, scored news and optional [recorded forecasts](forecasts.md). It cannot download fresh reports, infer a probability from a rank, train a model or place an order.
 
+Before returning picks, StockLab checks both selections again using the
+loaded snapshot. If the visible inputs, decision times, applicable
+forecast calendar or rankings changed during the calculation, it stops.
+To use a newer report, load an updated snapshot and rerun the comparison.
+Each decision still uses only information available by its own cutoff.
+
 ## Compare RSI at two decisions
 
 Ask for `pick_stocks(direction="rise", rsi_trend="fading", limit=5)`. To focus on new disclosures, add `updated="either"`. With a forecast book, add `call_filter="retained"` to look for weakening momentum in names that remained on both shortlists. The CLI uses `--rsi-trend fading`.

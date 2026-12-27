@@ -154,7 +154,7 @@ def _cohorts(days, schedule, split):
 
 class _Pair:
     def __init__(self, days, cohort, indexes, horizon, length, costs, terms, capital, scenario, notices, detail,
-                 methods, quantity_pools, first_year, order_review=False):
+                 methods, quantity_pools, first_year, order_review=False, dependence=False):
         allocation, stop, review = scenario
         self.settings = {"cohort": cohort, "horizon": horizon, "costs": costs, "allocation": allocation,
                          "stop": stop, "review": review, "first_signal": str(days[indexes[0]]),
@@ -179,8 +179,9 @@ class _Pair:
         self.order_review = order_review
         self.books = {
             name: Account(capital, terms, allocation, stop == "adverse", notices, name, detail,
-                          order_review=order_review,
-                          track=match and name in _FEEDBACK, quantity_audit=self.quantity.get(name),
+                          order_review=order_review or (dependence and name == "spaced"),
+                          track=(match and name in _FEEDBACK) or (dependence and name == "spaced"),
+                          quantity_audit=self.quantity.get(name),
                           openings=OpeningLedger(name == "capped") if "capped" in methods and name in _CAP else None)
             for name in methods
         }
@@ -206,6 +207,8 @@ class _Pair:
                     self.index_open = bar.open
                 self.index_close = bar.close
         for book in self.books.values():
+            if book.terms.bps is None:
+                book.stop(day, "costs_unknown")
             book.close(view)
         # A halt in a third account must not shorten either pair's known history.
         self.common = self._common_close(day, _BASELINE, self.common)
@@ -318,7 +321,8 @@ def _notices(view, path):
 def compare_accounts(market, schedule, offers, lengths, terms, capital, options, detail_limit, opened,
                      *, original_span=None, replay_id=None, peer_momentum=False, recover_sales=False,
                      rsi_momentum=False, positive_feedback=False, quantity_pools=None, opening_cap=False,
-                     forecast_deviation=False, training_spacing=False, gross_correction=False, order_review=False):
+                     forecast_deviation=False, training_spacing=False, gross_correction=False, order_review=False,
+                     account_dependence=False):
     """Replay original and confirmed batches with optional alternative accounts."""
     _require(isinstance(options, FundingOptions) and schedule, "Expected a planned funded comparison")
     _require(type(peer_momentum) is bool, "Expected an explicit peer momentum flag")
@@ -329,7 +333,8 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
     _require(type(training_spacing) is bool, "Expected an explicit training spacing flag")
     _require(type(gross_correction) is bool and type(order_review) is bool,
              "Use explicit gross correction and order review flags")
-    training_spacing = training_spacing or gross_correction
+    _require(type(account_dependence) is bool, "Expected an explicit account dependence flag")
+    training_spacing = training_spacing or gross_correction or account_dependence
     _require(type(opening_cap) is bool, "Expected an explicit opening price flag")
     quantity_model = quantity_pools is not None
     if quantity_model or opening_cap or forecast_deviation or training_spacing:
@@ -367,11 +372,28 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
     pairs = [
         _Pair(days, group, dates, name, length, cost, model, initial, variant, active[variant[2]],
               detail_limit if variant == primary else 0, methods, quantity_pools, days[schedule[0]].year,
-              order_review)
+              order_review, account_dependence and variant[0] == "rank")
         for group, dates in cohorts.items() for name, length in lengths.items()
         for cost, model in terms.items() for variant in variants
     ]
-    last = min(len(market.sessions), len(days), max(pair.end for pair in pairs) + 1)
+    runs = list(pairs)
+    if account_dependence:
+        from .account_dependence import Dependence
+
+        # Complete the rank controls privately to this comparison. The user's
+        # chosen portfolio and displayed scenario list stay unchanged.
+        for variant in product(("rank",), _STOPS, active):
+            if variant in variants:
+                continue
+            runs.extend(
+                _Pair(days, group, dates, name, length, cost, model, initial, variant, active[variant[2]],
+                      0, ("original", "confirmed", "refit", "delayed", "spaced"), None, days[schedule[0]].year,
+                      dependence=True)
+                for group, dates in cohorts.items() for name, length in lengths.items()
+                for cost, model in terms.items()
+            )
+        audit = Dependence(market, days, offers, schedule, notices, detail_limit)
+    last = min(len(market.sessions), len(days), max(pair.end for pair in runs) + 1)
     mature = len(_mature_sessions(market))
     for i in range(schedule[0], last):
         # Project once for all portfolios and discard after this session.
@@ -386,7 +408,7 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
                                      quantity_model, opening_cap, forecast_deviation, training_spacing,
                                      days[i] if gross_correction else None)
         cache = {}
-        for pair in pairs:
+        for pair in runs:
             if pair.first <= i <= pair.end:
                 name = pair.settings["horizon"]
                 pair.step(i, view, offers[name], periods[name], opened, cache)
@@ -408,6 +430,9 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
     if order_review:
         identity = _digest([identity, "closing-order-review-v1",
                             [{k: v["digest"] for k, v in s["order_review"].items()} for s in scenarios]])
+    if account_dependence:
+        dependence = audit.review([p for p in runs if p.settings["allocation"] == "rank"])
+        identity = _digest([identity, dependence["policy"], dependence["digest"]])
     report = {
         "policy": _POLICY, "comparison_id": identity, "initial_cash": capital, "currency": market.evidence.currency,
         "notice_count": len(notices), "notice_input_supplied": options.notices is not None,
@@ -421,6 +446,8 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
             "A halt withholds the full comparison. Closed sales before it remain descriptive.",
         ],
     }
+    if account_dependence:
+        report["account_dependence"] = dependence
     if peer_momentum:
         report["peer_momentum"] = True
     if peer_momentum or recover_sales:

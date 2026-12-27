@@ -9,7 +9,8 @@ from . import __version__
 
 # The list is local and fixed. No file names or executable content come from a record.
 _MODULES = (
-    "__init__", "archive", "arithmetic", "calendar_receipts", "charges", "coverage", "data", "demo", "direction",
+    "__init__", "account_dependence", "archive", "arithmetic", "calendar_receipts", "charges", "coverage",
+    "data", "demo", "direction",
     "economics", "evidence", "forecast_calendar", "forecast_codec", "forecast_sales", "forecast_windows",
     "deviation_fit", "deviation_metrics", "forecast_deviation", "forecasts", "funding", "history", "quotes",
     "feedback_picks", "feedback_review", "funded_matches", "gross_correction", "gross_metrics",
@@ -19,12 +20,12 @@ _MODULES = (
     "horizon_recovery", "horizon_recovery_metrics", "horizon_replay", "horizon_sale",
     "horizon_walk", "horizons", "intraday", "minute_account", "minute_panel", "minute_replay",
     "notices", "paper_sales", "peer_context", "peer_learning", "peer_metrics", "profit_metrics", "profit_reference",
-    "opening_audit", "opening_review", "order_review", "portfolio_risk", "sale_integrity",
+    "omission_metrics", "opening_audit", "opening_review", "order_review", "portfolio_risk", "sale_integrity",
     "positive_feedback", "positive_metrics", "provenance", "ranking", "reaction_concentration",
     "reaction_prices", "reactions", "replay",
     "quantity_accounts", "quantity_fits", "quantity_metrics", "quantity_overlap", "quantity_picks", "quantity_review",
     "research", "rsi_metrics", "rsi_momentum", "sale_labels", "sectors", "shortlist", "snapshot",
-    "sale_chain", "stop_attribution", "stop_budget", "stop_metrics", "stop_model", "stop_reference",
+    "sale_chain", "scenario_overlap", "stop_attribution", "stop_budget", "stop_metrics", "stop_model", "stop_reference",
     "spacing_metrics", "stop_study", "study", "training_spacing", "validation",
 )
 _SCHEME = "stock-pick-lab-source-lf-v1"

@@ -437,7 +437,8 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
         reports = await cli("review-reactions", *args[:6], "--reaction-limit", "1")
         args.extend(["--funded-horizons", "--peer-momentum", "--recover-sales", "--rsi-momentum",
                      "--retry-after-receipt", "--positive-feedback", "--quantity-model", "--opening-cap",
-                     "--forecast-deviation", "--training-spacing", "--gross-correction", "--order-review"])
+                     "--forecast-deviation", "--training-spacing", "--gross-correction", "--order-review",
+                     "--account-dependence"])
         expected = await cli("replay-horizons", *args)
         params = StdioServerParameters(command=CLI[0], args=[*CLI[1:], "serve", *args, "--horizon-replay",
                                                            "--reactions", "--reaction-limit", "1"])
@@ -477,6 +478,8 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("refit_vs_confirmed", expected["funded"]["scenarios"][0])
             tool = next(t for t in tools if t.name == "replay_horizons")
             self.assertIn("funded", tool.outputSchema["required"])
+            self.assertIn("account_dependence", json.dumps(tool.outputSchema))
+            self.assertEqual(expected["funded"]["account_dependence"]["controls_verified"], 8)
             self.assertEqual(len(expected["funded"]["scenarios"]), 4)
             self.assertTrue(tool.annotations.readOnlyHint)
             self.assertFalse(tool.annotations.openWorldHint)

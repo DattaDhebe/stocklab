@@ -52,6 +52,12 @@ cannot measure stock-picking accuracy. For the positional account,
 all 12 original forecasts were rejected. A complete cash account can
 have a zero return and an unavailable win rate.
 
+To see how much the result depends on one stock or signal quarter,
+add `"--account-dependence"` to the replay command and use a new HTML
+filename. Scroll to **Account dependence** for the [ranges at both
+cost levels](account_dependence.md). This section always follows the
+spaced account in rank order, even when you switch the account above it.
+
 The dashboard contains aggregate scenario results. Keep reports made
 with private data local. Choose a fresh HTML filename for each export.
 For JSON alone, replace `--order-dashboard orders.stocklab.html` with

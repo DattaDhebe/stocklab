@@ -59,10 +59,11 @@ class Account:
     """Simultaneous reservations use only the cash available at the signal close."""
 
     def __init__(self, initial, terms, allocation, adverse, notices, method, detail, *, track=False,
-                 quantity_audit=None, openings=None, order_review=False):
+                 quantity_audit=None, openings=None, order_review=False, omission=None):
         _require(type(order_review) is bool, "Invalid order review flag")
         self._orders = OrderReview(detail) if order_review else None
         self._gross_fit = method == "gross_fit"
+        self.omission = omission
         self.price_returns = []
         self.initial = self.cash = self.equity = self.peak = initial
         self.terms, self.allocation = terms, allocation
@@ -99,6 +100,16 @@ class Account:
 
     def _flag(self, row, day):
         return day in self.notices.get((row["ticker"], row["issuer"]), ())
+
+    def veto(self, row, day):
+        """Apply the original notice and forecast gates before testing portfolio capacity."""
+        if self._flag(row, day):
+            return "issuer_notice"
+        if row[self.selection] != "kept":
+            return self.selection + "_rejection"
+        if self.confirmation and row[self.confirmation] != "kept":
+            return "confirmation_veto" if self.confirmation == "score" else self.confirmation + "_veto"
+        return None
 
     def stop(self, day, reason, ticker=None):
         if self.halt is None:
@@ -195,17 +206,12 @@ class Account:
                          for row in offers), "Gross fit changed a selection vote")
         for row in offers:
             self.considered += 1
-            if self._flag(row, day):
-                reason = "issuer_notice"
-            # Confirmations can only veto original offers. Only the market
-            # and peer selectors may admit an original rejection.
-            elif row[self.selection] != "kept":
-                reason = self.selection + "_rejection"
-            elif self.confirmation and row[self.confirmation] != "kept":
-                reason = "confirmation_veto" if self.confirmation == "score" else self.confirmation + "_veto"
-            elif self.suspended:
+            reason = self.veto(row, day)
+            if not reason and self.omission is not None:
+                reason = self.omission(day, row)
+            if not reason and self.suspended:
                 reason = "drawdown_limit"
-            else:
+            if not reason:
                 passed.append(row)
                 continue
             self.reasons[reason] += 1

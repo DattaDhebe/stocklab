@@ -225,6 +225,8 @@ def parser():
                              help="Enable training spacing and test revised gross returns at the same cost hurdle")
             sub.add_argument("--order-review", action="store_true",
                              help="With --funded-horizons, trace proposed quantities, fees and refusals")
+            sub.add_argument("--account-dependence", action="store_true",
+                             help="With --funded-horizons, replay without each issuer and signal quarter")
             if name == "replay-horizons":
                 sub.add_argument("--order-dashboard", type=Path, metavar="FILE.html",
                                  help="Save a new offline funded comparison and include the order review")
@@ -598,7 +600,7 @@ def run(args):
                                          review=args.review_delay or "first_close", notices=args.notices,
                                          split_on=args.split_on, grid=args.scenario_grid)
             elif any((args.opening_cap, args.scenario_grid, args.notices, args.allocation, args.review_delay,
-                      args.stop_case, args.split_on, args.order_review, dashboard)):
+                      args.stop_case, args.split_on, args.order_review, args.account_dependence, dashboard)):
                 raise ValueError("Use --funded-horizons with shared account options")
         comparison = None
         feedback_index = None
@@ -617,6 +619,7 @@ def run(args):
                                          training_spacing=args.training_spacing,
                                          gross_correction=args.gross_correction,
                                          order_review=args.order_review or dashboard is not None,
+                                         account_dependence=args.account_dependence,
                                          quantity_model=args.quantity_model, _quantity_index=quantity_index,
                                          opening_cap=args.opening_cap,
                                          retry_after_receipt=args.retry_after_receipt,

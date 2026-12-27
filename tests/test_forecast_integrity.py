@@ -45,7 +45,9 @@ class ForecastIntegrityTests(unittest.TestCase):
             row, = pick_stocks(view, history=history, ticker=ticker)["matches"]
             self.assertEqual(row["last_mature"], prior)
             self.assertEqual(row["track_record"], expected)
-            self.assertEqual(project.call_count, 1)
+            # One projection for the ranked screen and one for its final
+            # consistency check, including any changes during grading.
+            self.assertEqual(project.call_count, 2)
         # A changed underlying manifest must fail even after the old ID was cached.
         view.evidence._source.profile["cost_bps"] = 900
         for check in (history.track_record, history.last_mature):

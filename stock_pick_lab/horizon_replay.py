@@ -357,7 +357,7 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
                     retry_after_receipt: bool = False, positive_feedback: bool = False, _feedback_index=None,
                     quantity_model: bool = False, _quantity_index=None, opening_cap: bool = False,
                     forecast_deviation: bool = False, training_spacing: bool = False,
-                    gross_correction: bool = False, order_review: bool = False) -> dict:
+                    gross_correction: bool = False, order_review: bool = False, account_dependence: bool = False) -> dict:
     """Check original ranked names on two historical evidence vintages. No change to forward grades."""
     _require(isinstance(market, EvidenceMarket) and isinstance(history, ForecastHistory)
              and history.horizon_models_id, "Supply a dated book with frozen horizon forecasts")
@@ -372,7 +372,9 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
     _require(type(gross_correction) is bool, "Expected an explicit gross return correction flag")
     _require(type(order_review) is bool and (not order_review or isinstance(funding, FundingOptions)),
              "Order review requires funded accounts and an explicit boolean")
-    training_spacing = training_spacing or gross_correction
+    _require(type(account_dependence) is bool and (not account_dependence or isinstance(funding, FundingOptions)),
+             "Account dependence requires funded accounts and an explicit boolean")
+    training_spacing = training_spacing or gross_correction or account_dependence
     _require(type(quantity_model) is bool and (quantity_model or _quantity_index is None),
              "Expected an explicit quantity model flag")
     _require(type(opening_cap) is bool and (not opening_cap or isinstance(funding, FundingOptions)),
@@ -529,7 +531,7 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
                                              positive_feedback=positive_feedback, quantity_pools=pools,
                                              opening_cap=opening_cap, forecast_deviation=forecast_deviation,
                                              training_spacing=training_spacing, gross_correction=gross_correction,
-                                             order_review=order_review)
+                                             order_review=order_review, account_dependence=account_dependence)
     if opening_cap:
         from .opening_review import review_opening
 

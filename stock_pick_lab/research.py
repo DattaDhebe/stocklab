@@ -279,6 +279,8 @@ class Market:
         for key, history in sorted(self.series.items()):
             for day in sorted(d for d in history if d <= cutoff):
                 b = history[day]
+                if not isinstance(b, Bar) or b.key != key or b.date != day:
+                    raise ValueError("Bar does not match its listing and session")
                 row = [key, day.isoformat(), float(b.open), float(b.high), float(b.low),
                        float(b.close), b.volume]
                 digest.update(json.dumps(row, allow_nan=False, separators=(",", ":")).encode() + b"\n")

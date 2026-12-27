@@ -19,6 +19,7 @@ from .provenance import implementation_pin
 from .quantity_picks import QuantityIndex, prepare_indexes
 from .research import Market, stop_distance, trend_relation
 from .rsi_momentum import feature as rsi_feature
+from .snapshot import _snapshot_view
 from .updates import disclosure_updates
 
 BASES = ("combined", "technical", "reports", "forecast")
@@ -243,6 +244,24 @@ def _matches_prior(outcome, accuracy, result, prior_sale, sale_accuracy, profit_
             and result in ("any", normal.get("result", "unavailable")))
 
 
+def _check_publication(source, context, calendar, screens, settings, terms, cost_bps, capital):
+    """Recheck the two cross sections after sizing and grading, without reopening a file."""
+    fresh = _snapshot_view(source)
+    _require(fresh.context() == context, "Market inputs changed during pick review")
+    terms.check(fresh, cost_bps, capital)
+    if calendar is not None:
+        # The visible evidence ID excludes the prospective opening schedule.
+        _require(forecast_calendar(fresh)["calendar_digest"] == calendar["calendar_digest"],
+                 "Forecast calendar changed during pick review")
+    for index, cutoff, rows, gap in screens:
+        # A temporary change can affect one decision even if the manifest
+        # later returns to its initial state. Ranks depend on every listing.
+        if index is not None:
+            if cutoff is not None:
+                _require(fresh.at(index).cutoff == cutoff, "Decision time changed during pick review")
+            _require(_view(fresh, index, *settings) == (rows, gap), "Selection changed during pick review")
+
+
 @research_arithmetic()
 def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticker: str | None = None,
                 limit: int = 5, basis: Basis = "combined", direction: Direction = "any",
@@ -309,8 +328,8 @@ def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticke
              "gross_move_pct must be greater than -100 and at most 1000")
     _require(ticker is None or isinstance(ticker, str) and ticker.strip(), "Use EXCHANGE:SYMBOL")
     key = ticker.strip().upper() if ticker else None
-    if isinstance(market, EvidenceMarket):
-        market = market.reproject()
+    source, market = market, _snapshot_view(market)
+    context = market.context()
     calendar = None
     if (isinstance(market, EvidenceMarket) and market.as_of == market.sessions[-1]
             and market.evidence.cutoff == market.evidence.standard_decision):
@@ -405,7 +424,8 @@ def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticke
         changed = [k for k, v in now["signals"].items() if before and
                    (v != before["signals"][k] or k == "forecast" and delta)]
         matches.append({
-            "ticker": symbol, "issuer": row.get("issuer"), "current": now, "previous": before,
+            "ticker": symbol, "issuer": row.get("issuer"), "current": now.copy(),
+            "previous": before.copy() if before else None,
             "last_mature": last, "call_change": call_change,
             "horizon_changes": _horizon_changes(now, before),
             **({"feedback": pair} if feedback else {}),
@@ -441,8 +461,8 @@ def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticke
                               if history and history.profit_reference else None)
         item["track_record"] = history._track_record(market, symbol) if history else None
     terms.check(market, cost_bps, capital)
-    return {
-        "context": market.context(), "method": "direction-comparison-v1", "basis": basis,
+    report = {
+        "context": context, "method": "direction-comparison-v1", "basis": basis,
         "filters": {"ticker": key, "limit": limit, "direction": direction, "change": change, "updated": updated,
                     "prior_accuracy": prior_accuracy, "prior_result": prior_result,
                     "prior_sale": prior_sale, "prior_sale_accuracy": prior_sale_accuracy,
@@ -489,3 +509,6 @@ def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticke
               if history and history.horizon_models_id else []),
         ],
     }
+    screens = ((prior, previous_cutoff, past, past_gap), (latest, None, current, gap))
+    _check_publication(source, context, calendar, screens, args, terms, cost_bps, capital)
+    return report

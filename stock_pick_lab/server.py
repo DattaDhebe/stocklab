@@ -207,6 +207,8 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
                 or horizon_replay.get("context") != market.context()):
             raise ValueError("Horizon replay does not belong to the configured market and book")
         replay_schema = schema.FundedHorizonReplay if "funded" in horizon_replay else schema.HorizonReplay
+        if "account_dependence" in horizon_replay.get("funded", {}):
+            replay_schema = schema.DependenceReplay
         saved_replay = replay_schema.model_validate(horizon_replay)
 
         @server.tool(annotations=readonly)
@@ -224,6 +226,8 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
             on identical purchases and spacing_attribution for the separate effects on account cash.
             For gross_correction, check gross_review and compare gross_fit against spaced. Inspect
             order_review for proposed shares, costs and refusals before explaining an idle account.
+            Check account_dependence for repeated issuer dates and the effect of omitting an issuer or a
+            signal quarter. Compare subtraction with full replay. Avoid pooling repeated settings as new evidence.
             Inspect false negatives, calibration and sale outcomes before interpreting accuracy.
             Inspect quantity_model for earlier sales and quantity_review for unsupported comparisons.
             Use quantity_audit on identical purchases and fixed_fill_stress to separate fees from changed trades.

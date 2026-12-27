@@ -104,6 +104,8 @@ class _Terms:
 
     def benchmark_prices(self, opening, closing):
         """Use only endpoints after a caller verifies the whole index window."""
+        if self.bps is None:
+            return None
         cost = _decimal(opening) * (1 + self.slip) * (1 + self.buy_cost)
         proceeds = _decimal(closing) * (1 - self.slip) * (1 - self.sell_cost)
         if self.charges:

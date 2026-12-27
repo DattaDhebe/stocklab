@@ -371,6 +371,28 @@ class FundedHorizonReplay(HorizonReplay):
     funded: FundedStudy
 
 
+class AccountDependence(_Fields):
+    policy: Literal["spaced-account-dependence-v1"]
+    account: Literal["spaced"]
+    status: Literal["incomplete", "complete"]
+    digest: str
+    groups: list[dict]
+    controls_verified: int
+    omission_accounts: int
+    blocked_by: list[str]
+    verified_accuracy: Literal[False]
+    automatic_promotion: Literal[False]
+    trading_authority: Literal[False]
+
+
+class DependenceStudy(FundedStudy):
+    account_dependence: AccountDependence
+
+
+class DependenceReplay(FundedHorizonReplay):
+    funded: DependenceStudy
+
+
 class MinuteAccount(_Fields):
     rule: Literal["fixed", "learned"]
     ranking: Literal["technical", "turnover"]
