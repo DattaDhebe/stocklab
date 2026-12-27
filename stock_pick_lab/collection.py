@@ -9,6 +9,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from zoneinfo import ZoneInfoNotFoundError
 
+from .arithmetic import checked_float
 from .evidence import (
     _FIELDS,
     Evidence,
@@ -31,7 +32,7 @@ def _read(path):
     with Path(path).open("rb") as source:
         raw = source.read(_LIMIT + 1)
     _require(len(raw) <= _LIMIT, "Use a bounded evidence file up to 64 MiB")
-    obj = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=_unique)
+    obj = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=_unique, parse_float=checked_float)
     _validate_structure(obj)
     return obj, hashlib.sha256(raw).hexdigest()
 

@@ -11,7 +11,7 @@ from decimal import Decimal
 from pathlib import Path
 from zoneinfo import ZoneInfoNotFoundError
 
-from .arithmetic import research_arithmetic
+from .arithmetic import checked_float, research_arithmetic
 from .collection import _canonical, _read
 from .data import _identity
 from .evidence import (
@@ -51,7 +51,7 @@ def _plan(path, cutoff):
     with Path(path).open("rb") as file:
         raw = file.read(limit + 1)
     _require(len(raw) <= limit, "Use an exposure manifest up to 1 MiB")
-    data = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=_unique)
+    data = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=_unique, parse_float=checked_float)
     _require(isinstance(data, dict) and data.keys() <= {
         "version", "positions_at", "basis", "base_currency", "max_price_age_hours",
         "max_fx_age_hours", "positions", "links", "fx",

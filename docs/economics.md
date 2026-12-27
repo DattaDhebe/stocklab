@@ -200,6 +200,12 @@ The funded simulation starts each window with at most the lesser of initial
 capital and current cash. It reserves the first three choices in rank order.
 No cash from failed entries is recycled into lower ranks in the same window.
 
+The account checks each reservation against the original signal, maximum
+entry price, lot, remaining budget and planned stop allowance. The
+opening capital is the first observed peak. An inconsistent reserve,
+an entry debit above the reserve or a peak below starting capital stops
+the calculation. Unpaid dividends cannot finance another purchase.
+
 - Cap each position at 10% and all positions at 20%. Limit planned stop loss
   including costs to 0.5% per position and 1% in total. Version 2 also limits
   the combined planned loss to the cash remaining above 90% of the previous

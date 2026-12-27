@@ -206,6 +206,10 @@ classification threshold is separate from this rule.
   all completed sales. Its Wilson interval uses percent units and can
   be too narrow when observations are dependent. Inspect expectancy,
   profit factor, explicit costs and net without the best listing.
+  Check `rises_without_net_gain` for sales above the purchase price that
+  earned zero or lost money. The accounts reconcile sale counts and
+  wins at each window end, and net cash whenever the full window is
+  valued. Opposite errors on different dates cannot cancel each other.
 - **Prediction quality.** Inspect `profit` and `sale_rise` separately
   within each set of sales. Each scored sale has equal weight. Compare
   precision, recall, Brier score and log loss with the same sales under
@@ -221,6 +225,13 @@ classification threshold is separate from this rule.
   and `vs_filtered` each use their own common end date. In either
   bridge, `original` denotes the named baseline and `filtered` denotes
   the joint account.
+
+Open the bridge's `groups` for separate cash and classification counts.
+Combine `omitted` with `shared_original` to recover the baseline sales.
+Combine `added` with `shared_filtered` for the alternative. Compare
+the two shared groups to see whether a change in quantity altered
+profitability for the same signals. Counting both shared groups in a
+single sample would count those signals twice.
 
 ### Did the model improve, or did the outcomes change?
 

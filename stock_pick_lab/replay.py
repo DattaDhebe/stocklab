@@ -5,10 +5,12 @@ from __future__ import annotations
 from collections import Counter, deque
 from dataclasses import dataclass, field
 from datetime import date
+from decimal import Decimal
 from math import isfinite, sqrt
 from statistics import fmean
 from typing import TYPE_CHECKING
 
+from .arithmetic import research_arithmetic
 from .coverage import decision_coverage, decision_gap
 from .research import LOOKBACK
 
@@ -39,7 +41,24 @@ class _Outcome:
     exit_price: float | None = None
 
 
-def _trade(bars: dict[date, Bar], dates: tuple[date, ...], pick: dict, fee: float) -> _Outcome:
+@research_arithmetic()
+def _fee(cost_bps: float) -> Decimal:
+    return Decimal(str(cost_bps)) / 10_000
+
+
+@research_arithmetic()
+def _net_return(entry, exit_price, fee):
+    # Subtract costs in price units before dividing. Even a small nonzero
+    # difference changes the hit count, regardless of display precision.
+    basis = Decimal(str(entry))
+    difference = Decimal(str(exit_price)) - basis - basis * Decimal(str(fee))
+    value = float(difference / basis)
+    if not isfinite(value) or (difference and not value):
+        raise ValueError("Trade return outside numeric range")
+    return value
+
+
+def _trade(bars: dict[date, Bar], dates: tuple[date, ...], pick: dict, fee: Decimal | float) -> _Outcome:
     """Freeze the original plan. Stop reading at exit, even if later bars are missing."""
     stop, target = pick["stop"], pick["target"]
     if stop is None or target is None or not 0 < stop < target:
@@ -67,13 +86,14 @@ def _trade(bars: dict[date, Bar], dates: tuple[date, ...], pick: dict, fee: floa
             price, reason = bar.close, "time"
         else:
             continue
-        net = (price - entry) / entry - fee
-        return _Outcome(reason, day, 0.0 if abs(net) < 1e-12 else net, entry, price)
+        return _Outcome(reason, day, _net_return(entry, price, fee), entry, price)
     raise AssertionError("Expected a nonempty holding window")
 
 
 def _path(returns: list[float | None]) -> dict:
     """An unknown period breaks the compounded path. Never interpolate missing fills."""
+    if any(change is not None and not isfinite(change) for change in returns):
+        raise ValueError("Expected a finite return or a missing window")
     wealth = peak = 1.0
     drawdown = 0.0
     complete = bool(returns) and None not in returns
@@ -159,7 +179,7 @@ def backtest(market: Market, limit: int = 3, horizon: int = 5, cost_bps: float =
     if hasattr(market, "evidence"):
         raise ValueError("Use compare-strategies for evidence with actions and venue costs")
     lookback = getattr(market, "lookback", LOOKBACK)
-    fee = cost_bps / 10_000
+    fee = _fee(cost_bps)
     dates = market.sessions
     picks, pool = _Book(), _Book()
     bench = market.series.get(market.benchmark, {}) if market.benchmark else {}
@@ -183,11 +203,11 @@ def backtest(market: Market, limit: int = 3, horizon: int = 5, cost_bps: float =
                 "next_session": period[0].isoformat(), "entry": result.entry,
                 "stop": row["stop"], "target": row["target"],
                 "outcome_date": result.day.isoformat(), "outcome": result.reason,
-                "exit": result.exit_price, "net_pct": _pct(result.net),
+                "exit": result.exit_price, "net_return": result.net, "net_pct": _pct(result.net),
             })
         if market.benchmark:
             first, last = bench.get(period[0]), bench.get(period[-1])
-            benchmark_returns.append(last.close / first.open - 1 - fee if first and last else None)
+            benchmark_returns.append(_net_return(first.open, last.close, fee) if first and last else None)
 
     warnings = [
         "Hypothetical daily fills. Price limits, liquidity, taxes and slippage can change outcomes.",

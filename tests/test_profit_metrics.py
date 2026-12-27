@@ -6,6 +6,7 @@ import unittest
 from dataclasses import replace
 from datetime import date, timedelta
 from decimal import Decimal, localcontext
+from unittest.mock import patch
 
 from stock_pick_lab.charges import ChargeBill
 from stock_pick_lab.economics import _Fill
@@ -23,6 +24,60 @@ def sale(offset, net, price, p, q, *, ticker="XNAS:A", issuer="ALPHA"):
 
 
 class ProfitMetricsTests(unittest.TestCase):
+    def test_reconciliation_groups_keep_each_funded_size_and_scored_population(self):
+        omitted = sale(0, "-1", "50.1", .2, None)
+        omitted[2].sale_above_entry = True  # Split-adjusted sale above entry.
+        omitted[2].gross_pnl = Decimal(2)
+        old = sale(7, "-0.25", "100.1", .5, .5)
+        old[2].gross_pnl = Decimal(1)
+        resized = sale(7, "0.75", "100.1", .5, .5)
+        resized[2].quantity = 20
+        resized[2].outlay = Decimal(2000)
+        resized[2].gross_pnl = Decimal(2)
+        added = sale(14, "0", "100.25", None, .2)
+        with patch("stock_pick_lab.profit_metrics.log", side_effect=AssertionError("unexpected log loss")):
+            result = reconcile_sales([omitted, old], [resized, added], REFERENCE)
+        self.assertEqual(result["shared_changes"]["quantity"], 1)
+        groups = result["groups"]
+        self.assertEqual(set(groups), {"omitted", "shared_original", "shared_filtered", "added"})
+        for name, gross, costs, net, nonwin in (
+                ("omitted", 2, 3, -1, 1), ("shared_original", 1, 1.25, -.25, 1),
+                ("shared_filtered", 2, 1.25, .75, 0), ("added", None, None, 0, 1)):
+            group = groups[name]
+            self.assertEqual((group["gross_after_slippage"], group["costs"], group["net"]), (gross, costs, net))
+            self.assertEqual((group["completed"], group["wins"], group["losses"], group["breakeven"]),
+                             (1, int(net > 0), int(net < 0), int(net == 0)))
+            self.assertEqual(group["rises_without_net_gain"], nonwin)
+        self.assertEqual(groups["omitted"]["profit"], {
+            "scored": 1, "correct": 1, "positive_calls": 0, "correct_positive_calls": 0, "abstained": 0})
+        self.assertEqual(groups["omitted"]["sale_rise"]["abstained"], 1)
+        self.assertEqual(groups["shared_original"]["profit"]["correct_positive_calls"], 0)
+        self.assertEqual(groups["shared_filtered"]["profit"]["correct_positive_calls"], 1)
+        self.assertEqual(groups["shared_filtered"]["sale_rise"]["correct_positive_calls"], 1)
+        self.assertEqual(groups["added"]["sale_rise"]["correct"], 0)
+        self.assertEqual(groups["added"]["profit"]["abstained"], 1)
+        json.dumps(result, allow_nan=False)
+
+    def test_small_offsetting_sales_are_distinct_from_break_even_before_aggregation(self):
+        rows = [sale(0, "1e-30", "100.01", .6, .6), sale(7, "-1e-30", "100.01", .6, None),
+                sale(14, "0", "100.01", None, .5), sale(21, "0", "100", .1, 0)]
+        with localcontext() as context:
+            context.prec = 3
+            report = sales_report(rows, REFERENCE)
+            groups = reconcile_sales(rows, [], REFERENCE)["groups"]
+        for result in (report, groups["omitted"]):
+            self.assertEqual((result["wins"], result["losses"], result["breakeven"]), (1, 1, 2))
+            self.assertEqual(result["net"], 0)
+            self.assertEqual(result["rises_without_net_gain"], 2)
+            self.assertEqual((result["profit"]["scored"], result["profit"]["correct"]), (3, 2))
+            self.assertEqual(result["sale_rise"]["abstained"], 1)
+        self.assertEqual(report["net_excluding_best_listing"], 0)
+        self.assertEqual(sales_report(rows[:1], REFERENCE)["net_excluding_best_listing"], 0)
+        self.assertEqual(groups["added"]["completed"], 0)
+        self.assertEqual(groups["added"]["profit"]["scored"], 0)
+        self.assertEqual(groups["shared_filtered"]["rises_without_net_gain"], 0)
+        self.assertIsNone(groups["shared_original"]["costs"])
+
     def test_calibration_includes_extreme_probabilities_and_excludes_nulls_per_target(self):
         rows = [sale(0, "1", "99", 0, None),
                 sale(0, "-1", "101", 1, .8, ticker="XNAS:B", issuer="BETA"),

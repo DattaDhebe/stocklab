@@ -281,8 +281,7 @@ def forecast_status(market: EvidenceMarket, book: Path, study_id: str, *,
             _require(market.as_of in dates and _paths(book, market.as_of)[0] not in present,
                      "Choose an unrecorded signal date")
             index = dates[market.as_of]
-            record = _reservation(market, plan, study_id, index, _read(snapshot),
-                                  _read(forecasts, preserve_precision=True), now)
+            record = _reservation(market, plan, study_id, index, _read(snapshot), _read(forecasts), now)
             expires = _clock(record["snapshot"]["captured_utc"]) + _WINDOW
             size = len(_encode(record)) + 1
             count = len(record["snapshot"]["candidates"])
@@ -337,8 +336,7 @@ def reserve_forecast(market: EvidenceMarket, book: Path, study_id: str,
         if reuse:
             previous, receipt = _checked(market, plan, study_id, days, index, paths, started)
             started = _clock(previous["started_utc"])
-        record = _reservation(market, plan, study_id, index, _read(snapshot),
-                              _read(forecasts, preserve_precision=True), started)
+        record = _reservation(market, plan, study_id, index, _read(snapshot), _read(forecasts), started)
         _unchanged(book, present)
         if reuse:
             _require(_encode(record) == _encode(previous), "Changed forecast for a reserved date")

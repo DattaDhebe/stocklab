@@ -54,6 +54,28 @@ class SnapshotTest(unittest.TestCase):
         self.assertEqual(report["vs_watch_pool"]["mean_excess_pp"], 0)
         self.assertEqual(report["selected_outcomes"][0]["entry"], 140)
 
+    def test_small_positive_survives_snapshot_while_a_fractional_fee_tie_stays_flat(self):
+        capture(self.base, self.path, limit=1, horizon=1, cost_bps=.3)
+        before = self.path.read_bytes()
+        for close, sign in ((140.00420000001, 1), (140.0042, 0), (140.00419999999, -1)):
+            later = [replace(b, close=close) if b.date == self.days[-3] else b for b in self.bars]
+            result = evaluate(Market(later, self.days[-1]), self.path)
+            with self.subTest(close=close):
+                self.assertEqual(result["picks"]["wins"], int(sign > 0))
+                self.assertEqual(result["watch_pool"]["wins"], 2 * (sign > 0))
+                self.assertEqual(result["picks"]["profit_factor"], 0 if sign < 0 else None)
+                self.assertEqual(result["selected_outcomes"][0]["net_return"], sign / 14_000_000_000_000)
+        self.assertEqual(self.path.read_bytes(), before)
+
+    def test_lossy_rewrite_of_recorded_cost_is_rejected(self):
+        capture(self.base, self.path, cost_bps=.3)
+        raw = self.path.read_text(encoding="utf-8")
+        rewritten = raw.replace('"cost_bps": 0.3', '"cost_bps": 0.300000000000000001')
+        self.assertNotEqual(raw, rewritten)
+        self.path.write_text(rewritten, encoding="utf-8")
+        with self.assertRaises(ValueError):
+            evaluate(self.later, self.path)
+
     def test_original_prefix_and_settings_required(self):
         capture(self.base, self.path)
         self.bars[0] = replace(self.bars[0], volume=99)

@@ -10,6 +10,7 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 
 from .archive import review_archive
+from .arithmetic import checked_float
 from .economics import FUNDED_POLICY, HORIZON, POLICY, _terms
 from .evidence import EvidenceMarket, _require
 from .provenance import implementation_pin, require_implementation
@@ -66,7 +67,7 @@ def _load(path):
     with Path(path).open("rb") as file:
         raw = file.read(2_000_001)
     _require(len(raw) <= 2_000_000, "Study file exceeds 2 MB")
-    data = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique)
+    data = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique, parse_float=checked_float)
     _require(isinstance(data, dict) and type(data.get("format")) is int and data["format"] == 1,
              "Expected a version 1 study file")
     return data, hashlib.sha256(raw).hexdigest()

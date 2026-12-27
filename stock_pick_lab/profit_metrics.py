@@ -142,7 +142,7 @@ def _classification(observations, prior):
     }
 
 
-def _totals(rows):
+def _totals(rows, *, compact=False):
     count = len(rows)
     wins = sum(r.profit > 0 for r in rows)
     losses = sum(r.profit < 0 for r in rows)
@@ -150,16 +150,21 @@ def _totals(rows):
     loss = sum((r.profit for r in rows if r.profit < 0), _ZERO)
     net = gains + loss
     gross = sum((r.gross for r in rows), _ZERO) if count and all(r.gross is not None for r in rows) else None
-    return {
+    totals = {
         "completed": count, "wins": wins, "losses": losses, "breakeven": count - wins - losses,
-        "sale_rises": sum(r.rose for r in rows), "win_rate": _ratio(wins, count),
-        "wilson_95_pct": _wilson(wins, count), "net": _value(net),
+        "sale_rises": sum(r.rose for r in rows),
+        "rises_without_net_gain": sum(r.rose and r.profit <= 0 for r in rows),
+        "gross_after_slippage": _value(gross) if gross is not None else None,
+        "costs": _value(gross - net) if gross is not None else None, "net": _value(net),
+    }
+    if compact:
+        return totals
+    return {
+        **totals, "win_rate": _ratio(wins, count), "wilson_95_pct": _wilson(wins, count),
         "average_win": _value(gains / wins) if wins else None,
         "average_loss": _value(loss / losses) if losses else None,
         "expectancy": _value(net / count) if count else None,
         "profit_factor": _value(gains / -loss) if losses else None,
-        "gross_after_slippage": _value(gross) if gross is not None else None,
-        "costs": _value(gross - net) if gross is not None else None,
     }
 
 
@@ -191,20 +196,40 @@ def sales_report(sales, reference) -> dict:
         }
 
 
+def _counts(rows, field, event):
+    """Count decisions at the frozen half-probability threshold without fitting or calibration."""
+    scored = negative = calls = hits = 0
+    for row in rows:
+        probability = getattr(row, field)
+        if probability is None:
+            continue
+        scored += 1
+        positive = event(row)
+        negative += not positive
+        if probability >= .5:
+            calls += 1
+            hits += positive
+    return scored, negative, calls, hits
+
+
+def _group(rows):
+    def quality(field, event):
+        scored, negative, calls, hits = _counts(rows, field, event)
+        return {"scored": scored, "correct": hits + negative - (calls - hits),
+                "positive_calls": calls, "correct_positive_calls": hits, "abstained": len(rows) - scored}
+
+    return {
+        **_totals(rows, compact=True),
+        "profit": quality("profit_probability", lambda sale: sale.profit > 0),
+        "sale_rise": quality("sale_rise_probability", lambda sale: sale.rose),
+    }
+
+
 def _accuracy_change(before, after, field, event):
     """Split the change in accuracy into class mix and gain over predicting all negatives."""
     def counts(rows):
-        scored = negative = excess = 0
-        for row in rows:
-            probability = getattr(row, field)
-            if probability is None:
-                continue
-            scored += 1
-            positive = event(row)
-            negative += not positive
-            if probability >= .5:
-                excess += 1 if positive else -1
-        return scored, negative, excess
+        scored, negative, calls, hits = _counts(rows, field, event)
+        return scored, negative, hits - (calls - hits)
 
     n, a, b = counts(before.values())
     m, x, y = counts(after.values())
@@ -221,14 +246,15 @@ def reconcile_sales(original, filtered, reference) -> dict:
         prior, _ = _priors(reference)
         venues = set()
         before, after = _read(original, venues), _read(filtered, venues)
-        shared = before.keys() & after.keys()
+        shared = sorted(before.keys() & after.keys())
+        omitted = sorted(before.keys() - after.keys())
+        added = sorted(after.keys() - before.keys())
         for key in shared:
             _require(before[key].profit_probability == after[key].profit_probability
                      and before[key].sale_rise_probability == after[key].sale_rise_probability,
                      "Shared sale has different frozen probabilities")
 
         def component(keys):
-            keys = sorted(keys)
             old = sum((before[key].profit for key in keys if key in before), _ZERO)
             new = sum((after[key].profit for key in keys if key in after), _ZERO)
             return {"count": len(keys), "original_net": _value(old), "filtered_net": _value(new),
@@ -242,9 +268,14 @@ def reconcile_sales(original, filtered, reference) -> dict:
                    for field in ("quantity", "entry", "exit", "day", "reason", "rose")}
         changes["win_status"] = sum((before[k].profit > 0) != (after[k].profit > 0) for k in shared)
         return {
-            **component(before.keys() | after.keys()),
-            "omitted": component(before.keys() - after.keys()), "shared": component(shared),
-            "added": component(after.keys() - before.keys()),
+            **component(sorted(before.keys() | after.keys())),
+            "omitted": component(omitted), "shared": component(shared), "added": component(added),
+            "groups": {
+                "omitted": _group([before[k] for k in omitted]),
+                "shared_original": _group([before[k] for k in shared]),
+                "shared_filtered": _group([after[k] for k in shared]),
+                "added": _group([after[k] for k in added]),
+            },
             "shared_changes": changes,
             "classification_change": {
                 "profit": _accuracy_change(before, after, "profit_probability", lambda sale: sale.profit > 0),

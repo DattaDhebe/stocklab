@@ -16,6 +16,7 @@ from pathlib import Path
 from statistics import fmean
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from .arithmetic import checked_float
 from .data import _bar, _identity
 from .demo import is_demo
 from .research import LOOKBACK, Market, _features, _rank
@@ -805,7 +806,7 @@ def load_evidence(path: str | Path, as_of: date, cutoff: datetime | None = None)
     """Read one self-contained local JSON file. No embedded paths or network access."""
     try:
         text = Path(path).read_text(encoding="utf-8-sig")
-        data = json.loads(text, object_pairs_hook=_unique)
+        data = json.loads(text, object_pairs_hook=_unique, parse_float=checked_float)
         return Evidence(_Manifest(data), as_of, cutoff)
     except ZoneInfoNotFoundError:
         raise ValueError("Unknown timezone or missing IANA database. Install tzdata.") from None

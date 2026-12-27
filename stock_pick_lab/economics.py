@@ -141,6 +141,24 @@ def _terms(market, cost_bps, capital, multiple=1):
                   benchmark_gross=_decimal(capital) / 10 if charges else None)
 
 
+def _reservation_cost(terms, price, quantity, stop):
+    gross = price * quantity * terms.scale
+    if not terms.charges:
+        debit = gross * (1 + terms.buy_cost)
+        sale = stop * (1 - terms.slip) * quantity * terms.scale
+        return debit, debit - sale * (1 - terms.sell_cost)
+    debit = gross + terms.charges.assess("buy", gross, terms.multiple).total
+    if stop is None:
+        return debit, Decimal(0)
+    sale = stop * (1 - terms.slip) * quantity * terms.scale
+    exit_fees = terms.charges.assess("sell", sale, terms.multiple).total
+    if terms.charges.session:
+        # Rounding can make one combined invoice larger than two separate invoices.
+        combined = terms.charges.sale_after_buy(gross, sale, terms.multiple)
+        exit_fees = max(exit_fees, combined.total)
+    return debit, debit - sale + exit_fees
+
+
 def _charged_lots(terms, price, budget, capacity, lot, stop=None, risk_limit=None):
     """Budget the purchase alone. Reserve for the costlier of the two possible stop dates."""
     low, high = 0, min(capacity, 2**31 - 1) // lot
@@ -148,17 +166,7 @@ def _charged_lots(terms, price, budget, capacity, lot, stop=None, risk_limit=Non
     while low < high:
         mid = (low + high + 1) // 2
         qty = mid * lot
-        gross = price * qty * terms.scale
-        debit = gross + terms.charges.assess("buy", gross, terms.multiple).total
-        risk = Decimal(0)
-        if stop is not None:
-            sale = stop * (1 - terms.slip) * qty * terms.scale
-            exit_fees = terms.charges.assess("sell", sale, terms.multiple).total
-            if terms.charges.session:
-                # Rounding can make one combined invoice larger than two separate invoices.
-                combined = terms.charges.sale_after_buy(gross, sale, terms.multiple)
-                exit_fees = max(exit_fees, combined.total)
-            risk = debit - sale + exit_fees
+        debit, risk = _reservation_cost(terms, price, qty, stop)
         if debit <= budget and (risk_limit is None or risk <= risk_limit):
             low = mid
             best = qty, debit, risk
@@ -710,7 +718,7 @@ class _Stats:
             unknown |= fill.status == "unresolved"
             net = fill.net
             if net is not None:
-                self.wins += net > 0
+                self.wins += fill.profit > 0
                 self.positive += max(0, net)
                 self.negative += max(0, -net)
                 amount += net / slots if cash is None else float(fill.profit / cash)
@@ -805,6 +813,8 @@ class _Portfolio:
 
     def step(self, market, index, period, rows, terms, signals, vintage, *, notices=None):
         """Return fills in offer order. Optional notices map listing and issuer to review closes."""
+        if self.peak < max(self.initial, self.cash) or self.cash <= 0:
+            raise ValueError("Cash or peak contradicts starting capital")
         day = market.sessions[index]
         days = market.sessions[max(0, index - 126):index + 1]
         base = min(self.cash, self.initial)
@@ -833,7 +843,8 @@ class _Portfolio:
                 offers.append(_Fill(ticker, "skipped", reason, day))
                 continue
             budget = min(gross, base / 10 - sectors[sector]) if sector else min(gross, base / 10)
-            plan = _size(market, row, day, terms, budget, min(risk, base / 200))
+            allowance = min(risk, base / 200)
+            plan = _size(market, row, day, terms, budget, allowance)
             dates = notices.get((ticker, issuer)) if notices else None
             if plan["quantity"] and dates and day in dates:
                 offers.append(_Fill(ticker, "skipped", "issuer_notice", day))
@@ -841,9 +852,17 @@ class _Portfolio:
             offers.append(None)
             plans.append((rank, plan, dates))
             if plan["quantity"]:
-                reserve = plan["reserved"]
+                # Reprice the reservation from the signal and its original limits
+                # before consuming any capacity or looking at a later opening.
+                qty = plan["quantity"]
+                ceiling = _decimal(row["close"]) * (1 + _GAP)
+                reserve, loss = _reservation_cost(terms, ceiling, qty, _decimal(row["stop"]))
+                if (plan["ticker"] != ticker or qty <= 0 or qty % plan["lot_size"]
+                        or qty > plan["prior_volume_cap"] or not 0 < reserve <= budget or not 0 < loss <= allowance
+                        or (reserve, loss) != (plan["reserved"], plan["planned_stop_loss"])):
+                    raise ValueError("Invalid cash or loss reservation for the original signal")
                 gross -= reserve
-                risk -= plan["planned_stop_loss"]
+                risk -= loss
                 sectors[sector] += reserve
                 held.append(returns)
                 issuers.add(issuer)
@@ -853,6 +872,8 @@ class _Portfolio:
         for rank, plan, dates in plans:
             fill = _fill(market, plan, day, period, terms, vintage=vintage, notice_dates=dates)
             _check_fill(fill, day, period=period, ticker=plan["ticker"])
+            if fill.outlay and fill.outlay > plan["reserved"]:
+                raise ValueError("Entry debit exceeds the original reservation")
             if fill.status == "completed":
                 review = next((d for d in period if d < fill.day and d in dates), None) if dates else None
                 if fill.notice_reviewed_on != review or fill.quantity != plan["quantity"]:

@@ -212,7 +212,7 @@ def run(args):
     if args.command == "audit-intraday":
         from .intraday import audit_intraday
         from .validation import _read
-        return audit_intraday(_read(args.input, preserve_precision=True))
+        return audit_intraday(_read(args.input))
     if args.command == "collect":
         return collect(args.inputs, args.output, args.ticker, reuse=args.reuse)
     if args.command == "extend-evidence":

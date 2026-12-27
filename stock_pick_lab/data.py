@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from itertools import pairwise
 from pathlib import Path
 
+from .arithmetic import checked_float
+
 _COLUMNS = ("date", "exchange", "symbol", "open", "high", "low", "close", "volume")
 _SINGLE = ("date", "open", "high", "low", "close", "volume")
 _IDENTIFIERS = {"exchange", "venue", "symbol", "ticker", "isin", "src", "tckrsymb", "mic"}
@@ -52,9 +54,9 @@ def _bar(day: str, venue: str, symbol: str, numbers: list[str]) -> Bar:
     if any(not p.isascii() or "_" in p for p in raw_prices):
         raise ValueError("invalid OHLC number")
     try:
-        prices = tuple(map(float, raw_prices))
+        prices = tuple(map(checked_float, raw_prices))
     except ValueError:
-        raise ValueError("invalid OHLC number") from None
+        raise ValueError("invalid OHLC number or loss of precision") from None
     if not all(1e-8 <= price <= 1e12 for price in prices):
         raise ValueError("OHLC prices must be finite and between 1e-8 and 1e12")
     opening, high, low, close = prices

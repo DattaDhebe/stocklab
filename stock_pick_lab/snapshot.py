@@ -7,9 +7,10 @@ import re
 from datetime import UTC, date, datetime
 from pathlib import Path
 
+from .arithmetic import checked_float
 from .economics import capture_choices, evaluate_choices
 from .provenance import ReplayVersionError, implementation_pin, require_implementation
-from .replay import _Book, _matched, _pct, _trade
+from .replay import _Book, _fee, _matched, _pct, _trade
 from .research import Market
 
 _NOTICE = ("Local timestamps and checksums cannot prove that a screen preceded its outcomes. "
@@ -112,7 +113,8 @@ def _check_economic_record(record: dict) -> None:
 def _verified_snapshot(market: Market, snapshot: Path) -> dict:
     """Reconstruct the original cross section before looking at any later outcomes."""
     try:
-        saved = json.loads(Path(snapshot).read_text(encoding="utf-8"), object_pairs_hook=_unique)
+        saved = json.loads(Path(snapshot).read_text(encoding="utf-8"), object_pairs_hook=_unique,
+                           parse_float=checked_float)
         if saved["format"] == 2:
             _check_economic_record(saved)
         settings = saved["settings"]
@@ -155,7 +157,7 @@ def evaluate(market: Market, snapshot: Path) -> dict:
         return {**result, "status": "pending", "sessions_needed": horizon - len(period)}
 
     watch = [r for r in expected["candidates"] if r["status"] == "WATCH"]
-    fee = settings["cost_bps"] / 10_000
+    fee = _fee(settings["cost_bps"])
     outcomes = [_trade(market.series[r["ticker"]], period, r, fee) for r in watch]
     picks, pool = _Book(), _Book()
     picks.add(outcomes[:limit], limit)
@@ -166,7 +168,8 @@ def evaluate(market: Market, snapshot: Path) -> dict:
         "watch_pool": pool.report(), "vs_watch_pool": _matched(picks.windows, pool.windows),
         "selected_outcomes": [
             {"ticker": row["ticker"], "entry": trade.entry, "exit": trade.exit_price,
-             "date": trade.day.isoformat(), "outcome": trade.reason, "net_pct": _pct(trade.net)}
+             "date": trade.day.isoformat(), "outcome": trade.reason,
+             "net_return": trade.net, "net_pct": _pct(trade.net)}
             for row, trade in zip(watch[:limit], outcomes[:limit], strict=True)
         ],
     }

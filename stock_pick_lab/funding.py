@@ -116,6 +116,23 @@ def _sales(rows, reference, missing):
     return report
 
 
+def _reconcile_windows(account, sales):
+    """Check every account mark before using the sales to evaluate a model."""
+    cash = account.initial
+    wins = completed = 0
+    for mark in account.marks:
+        while completed < len(sales) and sales[completed][0] == mark.signal:
+            profit = sales[completed][2].profit
+            cash += profit
+            wins += profit > 0
+            completed += 1
+        if ((completed, wins) != (mark.completed, mark.wins)
+                or mark.cash is not None and mark.cash != cash):
+            raise ValueError("Completed sales do not reconcile with the funded window")
+    if completed != len(sales):
+        raise ValueError("Unmatched sales cannot reconcile with the funded schedule")
+
+
 class _Case:
     def __init__(self, capital, terms, joint):
         self.terms = terms
@@ -154,6 +171,8 @@ class _Case:
         return {"common_horizon": common, "reconciliation": reconciliation}
 
     def report(self, reference, missing):
+        for name, account in self.accounts.items():
+            _reconcile_windows(account, self.sales[name])
         original, filtered = self.accounts["original"], self.accounts["filtered"]
         cash = [0.0] * len(self.benchmark)
         paired = {"filtered_vs_original": paired_uncertainty(filtered.stats.windows, original.stats.windows)}

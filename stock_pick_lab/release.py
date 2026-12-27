@@ -15,6 +15,7 @@ import zlib
 from pathlib import Path
 
 from . import provenance
+from .arithmetic import checked_float
 from .evidence import _day
 from .snapshot import _encode, _unique
 
@@ -55,7 +56,7 @@ def _hex(value):
 
 
 def _record(raw):
-    data = json.loads(raw.decode("utf8"), object_pairs_hook=_unique)
+    data = json.loads(raw.decode("utf8"), object_pairs_hook=_unique, parse_float=checked_float)
     _check(type(data) is dict and type(data.get("format")) is int, "Expected a snapshot or plan")
     pin = data.get("implementation")
     _check(type(pin) is dict and set(pin) == {"scheme", "release", "sha256"}

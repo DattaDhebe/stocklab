@@ -32,6 +32,12 @@ The pool includes the selected stocks. Comparing against it tests whether sortin
 
 ## Reading an accuracy claim
 
+The CSV replay and saved CSV snapshots subtract the round-trip cost
+in price units before dividing by the entry price. An exact tie earns
+zero. Tiny gains and losses retain their sign for grading. If the
+rounded `net_pct` looks flat, check the fractional `net_return` in
+`recent_picks` or `selected_outcomes`. A missing return stays null.
+
 - `hit_rate_pct` counts resolved trades with a strictly positive return after costs, divided by all resolved trades. A flat exit counts as a non-win. Check `mean_trade_net_pct` alongside it. Many small wins can coexist with a larger loss.
 - `wilson_95_pct` gives a [Wilson interval](https://www.itl.nist.gov/div898/handbook/prc/section2/prc241.htm) for the observed win rate under an independent binomial model. Shared market moves and repeated picks weaken that assumption. It cannot give the probability of the next pick winning.
 - `profit_factor` divides the sum of positive trade returns by the absolute sum of negative ones. It is null when there are no losses.

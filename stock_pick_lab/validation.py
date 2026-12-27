@@ -11,10 +11,10 @@ from bisect import bisect_right
 from collections import Counter, defaultdict
 from collections.abc import Sequence
 from datetime import date
-from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from statistics import fmean, quantiles
 
+from .arithmetic import checked_float
 from .data import _identity
 from .replay import _pct, _wilson
 
@@ -307,18 +307,11 @@ def _digest(value):
     return hashlib.sha256(_encode(value)).hexdigest()
 
 
-def _read(path, *, preserve_precision=False):
+def _read(path):
     def unique(pairs):
         result = dict(pairs)
         if len(result) != len(pairs):
             raise ValueError("Duplicate JSON field")
-        return result
-
-    def checked_float(text):
-        # Rounding across a threshold can alter a recorded setup or decision.
-        result = float(text)
-        if not math.isfinite(result) or len(text) > 128 or Decimal(str(result)) != Decimal(text):
-            raise ValueError("JSON number loses precision")
         return result
 
     with path.open("rb") as stream:
@@ -326,9 +319,7 @@ def _read(path, *, preserve_precision=False):
     if len(raw) > _LIMIT:
         raise ValueError("Review file exceeds 16 MB")
     try:
-        return json.loads(raw, object_pairs_hook=unique, parse_float=checked_float if preserve_precision else float)
-    except InvalidOperation:
-        raise ValueError("JSON number loses precision") from None
+        return json.loads(raw, object_pairs_hook=unique, parse_float=checked_float)
     except RecursionError:
         raise ValueError("Too many nested JSON fields") from None
 
