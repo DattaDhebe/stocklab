@@ -185,6 +185,74 @@ visible at the signal. For longer forecasts this extends through the
 earlier of session 90 and the original calendar end. Later receipts stay
 outside that comparison. Keep the matching installed build for each book.
 
+### Check an annual worksheet
+
+Use `--worksheet` to find dates to investigate before requesting more
+session evidence. The calendar file still controls every forecast. No
+worksheet can insert an opening, assign hours or extend a review.
+
+For an offline example, use `sessions.json` from the Japan demo above.
+Run this Python in the same directory to make two **fictional** notices
+and calculate their byte counts and checksums.
+
+```python
+import hashlib
+import json
+
+def year(number, closed):
+    return dict(year=number, source_id="annual", weekdays=[1, 2, 3, 4, 5],
+                closed=closed, special=[], hours_pending=[])
+
+years = [year(2025, []), year(2026, ["2026-01-01"])]
+trades = [{"source_id": "january", "from": "2026-01-01", "through": "2026-01-06",
+           "dates": ["2026-01-02", "2026-01-05", "2026-01-06"]}]
+
+def receipt(name, rows):
+    original = json.dumps(rows, sort_keys=True).encode()
+    return dict(source_id=name, sha256=hashlib.sha256(original).hexdigest(),
+                bytes=len(original), received_at="2025-12-22T02:00:00Z")
+
+sheet = dict(version=1, exchange="XTKS", timezone="Asia/Tokyo",
+             calendar_id="fictional-weekdays-v1", assembled_at="2025-12-23T04:00:00Z",
+             documents=[receipt("annual", years), receipt("january", trades)],
+             years=years, trade_dates=trades)
+with open("demo.worksheet.json", "x", encoding="utf-8") as out:
+    json.dump(sheet, out)
+```
+
+```sh
+stock-pick-lab forecast-calendar --evidence sessions.json --as-of 2025-12-24 --worksheet demo.worksheet.json
+```
+
+Look under `worksheet.horizons.swing`. The ten additional dates run
+through January 15 in this example. Including a later five-session
+follow-up takes the check through January 22. Only the first three
+candidate dates also appear in the separate trade table. The actual
+calendar still ends on December 31.
+
+* Match the venue, time zone and calendar ID exactly. Supply up to 96
+  [document receipts](evidence.md#attach-a-calendar-inventory) by
+  `assembled_at`, no later than the signal. For real research retain the
+  original documents separately and hash their actual bytes. The tool
+  compares metadata and user-transcribed dates. It cannot authenticate
+  the sources, detect every amendment or read documents for you.
+* Each annual declaration lists regular ISO weekdays (Monday 1 through
+  Sunday 7). Record closures, exceptional openings and special dates
+  awaiting hours in mutually exclusive lists, including weekend exceptions.
+  Use unique values in increasing order. Two declarations for one year
+  must agree on every exception. Use `trade_dates: []` without a separate
+  source. Otherwise provide every trade date in each inclusive range
+  within one year. Settlement and mock dates cannot confirm openings.
+* Check `missing_dates`, `unexpected_sessions` and `unresolved_dates`
+  between the first and last supplied dates. Any conflict there withholds
+  projections. Years without a declaration appear in `unchecked_years`.
+  Future candidates stop at a missing year or a special date awaiting
+  hours. A null `last_candidate` means no extension is needed or the
+  worksheet cannot cover it. Check `missing_sessions` to distinguish them.
+* Keep this optional file outside version control. The file limit is
+  1,000,000 bytes. The output digest binds the worksheet and original
+  calendar snapshot separately from the forecast registration.
+
 ## Check the next deadline
 
 ```sh

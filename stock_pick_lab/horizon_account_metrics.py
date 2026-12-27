@@ -8,13 +8,16 @@ from sys import float_info
 from typing import NamedTuple
 
 from .data import _identity
+from .economics import _SKIPS
 from .evidence import _day, _label, _require
 from .horizon_metrics import _check_exit
 from .replay import _wilson
-from .sale_integrity import check_price_direction
+from .sale_integrity import _INCOMPLETE, check_fixed_sale, check_price_direction
 
 _DATES = ("signal_date", "entry_day", "day")
 _CHANGES = ("quantity", "entry_day", "day", "reason", "entry", "exit", "sale_rise", "net_pnl", "charges")
+_SKIPPED = {*_SKIPS, "duplicate_ticker", "held_sector_unavailable", "issuer_changed", "costs_unknown",
+            "cost_hurdle", "quantity_unavailable", "quantity_veto", "omitted_issuer", "omitted_quarter"}
 
 
 def _value(amount):
@@ -85,6 +88,8 @@ def _read(sales, venues, issuers):
                                            ("net_pnl", "gross_pnl", "charges", "net_return"))
         _require(charges >= 0 and gross - charges == net and (net > 0) == (net_return > 0)
                  and (net < 0) == (net_return < 0), "Inconsistent sale amounts")
+        if "exit_quantity" in row:
+            check_fixed_sale(row, gross, net, net_return)
         if "repriced" in row:
             # This optional comparison prices the same fills. It cannot carry
             # an alternative order disposition or stand in for a second sale.
@@ -104,9 +109,22 @@ def _book_sales(book):
     trail = getattr(book, "trail", None)
     if trail is not None:
         _require(isinstance(trail, dict), "Invalid funded dispositions")
+        allowed_skips = _SKIPPED | {getattr(book, "selection", "original") + "_rejection"}
+        confirmation = getattr(book, "confirmation", None)
+        if confirmation:
+            allowed_skips.add("confirmation_veto" if confirmation == "score" else confirmation + "_veto")
         for key, event in trail.items():
             _require(type(event) is tuple and len(event) == 3
+                     and type(event[1]) is str and type(event[2]) is int and event[2] > 0
                      and (event[0] == "completed") == (key in indexed), "Conflicting funded disposition")
+            state, reason, _ = event
+            if state == "unfilled":
+                _require(reason in _INCOMPLETE["unfilled"] or reason == "opening_gap",
+                         "Invalid funded opening refusal")
+            elif state == "skipped":
+                _require(reason in allowed_skips, "Invalid funded selection refusal")
+            elif state != "completed":
+                _require(state in ("reservation", "entry") and reason == state, "Invalid open position")
         for key, sale in indexed.items():
             event = trail.get(key)
             _require(event and type(event[2]) is int and event[2] == sale.get("rank")

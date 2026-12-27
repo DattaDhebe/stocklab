@@ -2,11 +2,13 @@
 
 from datetime import timedelta
 from itertools import islice
+from pathlib import Path
 
 from .calendar_receipts import available_by, canonical
+from .calendar_worksheet import reconcile
 from .economics import HORIZON
 from .evidence import EvidenceMarket, _day, _require
-from .validation import _digest
+from .validation import _digest, _read
 
 BUFFER = timedelta(seconds=30)
 _PERIODS = {"direction": HORIZON, "swing": 15, "positional": 90}
@@ -92,7 +94,14 @@ def _reviewed_windows(evidence, days, reviews, signal_review, plan, offset, regi
     }
 
 
-def forecast_calendar(market, *, plan=None):
+def load_worksheet(path):
+    """Read a separate annual date worksheet. Never resolve paths inside it."""
+    value = _read(Path(path), limit=1_000_000)
+    _require(type(value) is dict, "Expected a calendar worksheet object")
+    return value
+
+
+def forecast_calendar(market, *, plan=None, worksheet=None):
     """Describe a single decision. Future prices, results and trading weekdays are never inferred."""
     _require(isinstance(market, EvidenceMarket) and market.as_of == market.sessions[-1]
              and market.evidence.cutoff == market.evidence.standard_decision,
@@ -146,7 +155,7 @@ def forecast_calendar(market, *, plan=None):
         entry = {"date": str(days[0]), "open_local": first.opening.astimezone(ev._source.zone).isoformat(),
                  "open_utc": first.opening.isoformat(), "complete_before_utc": (first.opening - BUFFER).isoformat(),
                  "decision_utc": first.decision.isoformat(), "review": reviews[0]}
-    return {
+    report = {
         "kind": "forecast_calendar", "signal_date": str(market.as_of), "decision_utc": cutoff.isoformat(),
         "planning_only": True,
         "exchange": ev.exchange, "timezone": ev._source.zone.key, "calendar_id": ev._source.profile["calendar_id"],
@@ -164,6 +173,9 @@ def forecast_calendar(market, *, plan=None):
             "The optional follow-up counts five further dates for a separate study starting at maturity.",
         ],
     }
+    if worksheet is not None:
+        report["worksheet"] = reconcile(worksheet, ev, report)
+    return report
 
 
 def unavailable(market, days, index, *, now=None):

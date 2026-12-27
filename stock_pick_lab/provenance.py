@@ -10,7 +10,7 @@ from . import __version__
 # The list is local and fixed. No file names or executable content come from a record.
 _MODULES = (
     "__init__", "account_dependence", "archive", "arithmetic", "calendar_receipts", "charges", "coverage",
-    "data", "demo", "direction",
+    "calendar_worksheet", "data", "demo", "direction",
     "economics", "evidence", "forecast_calendar", "forecast_codec", "forecast_sales", "forecast_windows",
     "deviation_fit", "deviation_metrics", "forecast_deviation", "forecasts", "funding", "history", "quotes",
     "feedback_picks", "feedback_review", "funded_matches", "gross_correction", "gross_metrics",
@@ -22,7 +22,7 @@ _MODULES = (
     "notices", "paper_sales", "peer_context", "peer_learning", "peer_metrics", "profit_metrics", "profit_reference",
     "omission_metrics", "opening_audit", "opening_review", "order_review", "portfolio_risk", "sale_integrity",
     "positive_feedback", "positive_metrics", "provenance", "ranking", "reaction_concentration",
-    "reaction_prices", "reactions", "replay",
+    "reaction_prices", "reactions", "rename_history", "rename_metrics", "renames", "replay",
     "quantity_accounts", "quantity_fits", "quantity_metrics", "quantity_overlap", "quantity_picks", "quantity_review",
     "recency", "recency_fit", "research", "rsi_metrics", "rsi_momentum", "sale_labels", "sectors", "shortlist", "snapshot",
     "sale_chain", "scenario_overlap", "stop_attribution", "stop_budget", "stop_metrics", "stop_model", "stop_reference",

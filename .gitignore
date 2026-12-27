@@ -25,6 +25,8 @@ private/
 *.study.json
 *.receipts.json
 *.direction.json
+*.renames.json
+*.worksheet.json
 *.exposure.json
 *.notices.json
 *.intraday.json

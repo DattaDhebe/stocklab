@@ -11,7 +11,7 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
           quotes: dict | None = None, horizon_replay: dict | None = None, reactions: dict | None = None,
           sales: dict | None = None, minute_replay: dict | None = None, feedback_index=None,
           quantity_index=None, forecast_review: dict | None = None, capacity_enabled: bool = False,
-          risk: dict | None = None) -> None:
+          risk: dict | None = None, renames: dict | None = None) -> None:
     try:
         from mcp.server.fastmcp import FastMCP
         from mcp.types import ToolAnnotations
@@ -34,6 +34,21 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
     def data_health() -> schema.Health:
         """Report provenance, missing sessions and optional quote checks at the recorded comparison time."""
         return schema.Health.model_validate(attach_quotes(market.health(), quotes))
+
+    if renames is not None:
+        if renames.get("context") != market.context():
+            raise ValueError("Rename review and startup market differ")
+        saved_renames = schema.RenameReview.model_validate(renames)
+
+        @server.tool(annotations=readonly)
+        def review_renames() -> schema.RenameReview:
+            """Compare reset and linked historical screens around reported ticker changes.
+
+            Give identity checks, displaced names and top-three coverage at both slippages.
+            Separate coverage gains from model accuracy and any claims of profitability.
+            An absent annual model means no probability comparison is available.
+            """
+            return saved_renames
 
     if risk is not None:
         if risk.get("context") != market.context():

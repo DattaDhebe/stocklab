@@ -41,7 +41,8 @@ class ImplementationTests(unittest.TestCase):
                     "deviation_fit", "deviation_metrics", "forecast_deviation", "quotes", "portfolio_risk",
                     "reaction_concentration", "spacing_metrics", "training_spacing",
                     "gross_correction", "gross_metrics", "order_review", "stop_budget", "account_dependence",
-                    "omission_metrics", "scenario_overlap", "stop_return_metrics"}
+                    "omission_metrics", "scenario_overlap", "stop_return_metrics",
+                    "calendar_worksheet", "renames", "rename_history", "rename_metrics"}
         self.assertTrue(expected <= names)
         for changed in names.copy():
             with self.subTest(module=changed):

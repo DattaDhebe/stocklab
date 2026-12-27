@@ -11,6 +11,7 @@ from .arithmetic import research_arithmetic
 from .evidence import _require
 from .horizon_learning import revise
 from .horizon_metrics import _check_exit
+from .sale_integrity import check_incomplete
 
 _MIN_SALES, _MIN_DATES, _PENALTY = 300, 120, 25
 _ZERO = Decimal(0)
@@ -170,11 +171,18 @@ class PeerWalk:
                  and type(original["coverage"].get("complete")) is bool, "Missing original coverage")
         raw = self._open[decision]
         if raw and decision.market_feature is not None and original["coverage"]["complete"]:
-            sale = original.get("normal")
-            _require(isinstance(sale, dict) and sale.get("status") in
-                     ("completed", "unfilled", "unresolved", "skipped"), "Expected the original ordinary sale")
+            for cost in ("normal", "doubled"):
+                if cost == "doubled" and cost not in original:
+                    continue
+                case = original.get(cost)
+                _require(isinstance(case, dict) and case.get("status") in
+                         ("completed", "unfilled", "unresolved", "skipped"), "Expected original sale status")
+                if case["status"] == "completed":
+                    _check_exit(case)
+                else:
+                    check_incomplete(case)
+            sale = original["normal"]
             if sale["status"] == "completed":
-                _check_exit(sale)
                 labels = sale.get("sale_rise"), sale.get("win")
                 _require(all(type(y) is bool for y in labels), "Expected binary price and net outcomes")
                 errors = tuple(int(y) - Fraction(p) for y, p in zip(labels, raw, strict=True))

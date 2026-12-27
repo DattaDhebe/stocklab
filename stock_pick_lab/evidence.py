@@ -169,6 +169,7 @@ class _Session:
     calendar_received: Receipt | None
     actions_received: datetime | None
     review_digest: str | None = None
+    calendar_documents: tuple[tuple[str, str, int], ...] = ()
 
     def valid_at(self, clock):
         return self.calendar_start is None or self.calendar_start <= clock < self.calendar_end
@@ -200,6 +201,7 @@ def _calendar(sessions, zone):
         _require(inventory is None or review is not None and inventory <= review,
                  "Action inventory receipt must precede or match its review")
         start = end = received = digest = None
+        documents = ()
         if {"calendar_known_at", "calendar_expires_at", "calendar_received_at", "calendar_review"}.intersection(row):
             _require("calendar_known_at" in row and "calendar_expires_at" in row,
                      "Supply the calendar review start and expiry together")
@@ -214,12 +216,14 @@ def _calendar(sessions, zone):
                          "Calendar verification must cover the receipt and precede or match the review")
                 digest = release.digest
                 terms = digest, start, end, received
-                _require(releases.setdefault(release.review_id, terms) == terms, "Conflicting calendar review ID")
+                # Keep one immutable receipt list even when thousands of dates share the same review.
+                original, documents = releases.setdefault(release.review_id, (terms, release.documents))
+                _require(original == terms, "Conflicting calendar review ID")
                 for source, checksum, length in release.documents:
                     _require(sources.setdefault(source, checksum) == checksum
                              and sizes.setdefault(checksum, length) == length,
                              "Conflicting calendar source or document size across reviews")
-        calendar[day] = _Session(opening, close, decision, review, start, end, received, inventory, digest)
+        calendar[day] = _Session(opening, close, decision, review, start, end, received, inventory, digest, documents)
         previous = decision
     return calendar
 

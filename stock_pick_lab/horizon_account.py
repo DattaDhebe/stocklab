@@ -14,7 +14,7 @@ from .horizon_allocation import allocate
 from .horizon_position import HorizonPosition
 from .order_review import OrderReview
 from .quantity_metrics import reprice
-from .sale_integrity import verify_funded
+from .sale_integrity import check_incomplete, verify_funded
 from .snapshot import _encode
 
 _ZERO = Decimal(0)
@@ -133,6 +133,8 @@ class Account:
         for lot in self.lots:
             notice = lot.entered and self._flag(lot.row, view.sessions[-2])
             result = lot.position.advance(view, notice_exit=notice)
+            if result["status"] in ("unfilled", "unresolved"):
+                check_incomplete(result)
             if result["status"] == "unresolved":
                 self.stop(day, result["reason"], lot.row["ticker"])
                 attempts = result["attempts"]

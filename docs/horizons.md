@@ -194,6 +194,13 @@ whether better estimates with the same votes change funding after costs.
 
 ### Check what changed
 
+A purchase can be refused at doubled costs even if it filled at normal
+costs. An unpriced or blocked sale remains unresolved. StockLab checks
+refused openings against the dated replay before using the paired
+outcomes for learning. Booked exits with share counts must also agree
+with the fixed levels, time of entry, share changes, income and slippage.
+Compact labels without those quantities cannot verify those cash flows.
+
 - `original` uses the evidence available by each window's scheduled final
   decision. `latest` includes corrections received through the requested
   cutoff. A withdrawal can affect different windows at different times.

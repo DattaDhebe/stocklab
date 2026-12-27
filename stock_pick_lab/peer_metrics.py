@@ -11,6 +11,7 @@ from .evidence import _require
 from .horizon_comparison import _Economics, _Event, _outcome, _prediction
 from .horizon_metrics import _ratio
 from .peer_learning import Decision
+from .sale_integrity import check_incomplete
 
 _MODELS = ("original", "market", "peers")
 _COSTS = ("normal", "doubled")
@@ -156,8 +157,7 @@ def _disposition(sale):
     _require(isinstance(sale, dict) and sale.get("status") in _STATUSES, "Missing original sale status")
     if sale["status"] == "completed":
         return "completed", _outcome(sale)
-    _require(all(sale.get(k) is None for k in ("net_pnl", "net_return", "gross_return", "sale_rise", "win")),
-             "Unexpected outcome without a completed sale")
+    check_incomplete(sale)
     return sale["status"], None
 
 

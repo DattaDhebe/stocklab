@@ -153,6 +153,7 @@ decimal strings so a display rounding decision cannot change a limit.
 | `format`, `synthetic`, `session`, `currency` | Integer 1, a boolean marking fictional inputs, the exchange date and the venue's currency |
 | `cash`, `unpaid_income` | Spendable cash and a separate nonnegative receivable in settlement currency. Include income in only one balance. |
 | `opening_equity`, `prior_peak` | Positive opening basis and a high water mark at least as large. A breach already present at the open counts. |
+| `prior_balances` | Optional [closing history](#check-the-opening-balance) for either book format. An empty array declares missing evidence. |
 | `daily_loss_bps`, `drawdown_bps` | Integer limits from 1 to 10,000 basis points. A value of 500 means 5%. |
 | `max_gap_pct` | Maximum difference between sources in percent, from 0 to 100 |
 | `positions` | One to 1,000 distinct holdings with `ticker`, `issuer` and positive whole-share `quantity` up to one trillion |
@@ -164,7 +165,7 @@ unpaid income, holdings, proposal and any [carried exit
 levels](quotes.md#audit-protection-on-an-existing-paper-holding) fixed.
 A book with sales, deposits, intraday settlements or changes to the
 proposed quantity requires a separate analysis. The review cannot
-reconstruct those movements or carry state across sessions. For
+reconstruct those movements or roll positions into a new session. For
 multi-currency holdings use the [exposure report](exposure.md).
 
 Each snapshot must request exactly the held listings plus any separate
@@ -177,6 +178,50 @@ A later inspection cannot repair a review that missed that decision.
 An unresolved opening adjustment prevents valuation. This is a
 retrospective review. A later inventory review cannot establish what
 was known during trading.
+
+## Check the opening balance
+
+To compare the opening values with earlier closes, add this field to
+either fictional UK book above. The amounts are in pounds. Use the
+existing `review-risk` command again.
+
+```json
+{
+  "prior_balances": [
+    {
+      "sequence": 1,
+      "session": "2025-12-30",
+      "observed_at": "2025-12-30T16:30:00Z",
+      "received_at": "2025-12-30T16:31:00Z",
+      "equity": 20000,
+      "peak": 20000
+    }
+  ]
+}
+```
+
+Use one row per consecutive exchange session ending on the previous
+session. Start the supplied sequence at 1 and advance by one each time.
+The calendar must cover each close and decision. Record the observation
+at or after that session's close and the receipt between the observation
+and the decision, including exact ties. Supply the UTC offset on each
+timestamp. Comparisons preserve fractional seconds beyond microseconds.
+The peak must cover the equity at each close and never fall. The last
+equity and peak must exactly match `opening_equity` and `prior_peak`.
+
+`rollover.status` is `consistent` when these checks agree. A missing,
+repeated, late or out-of-order balance, a lower peak or a different
+opening basis sets it to `withheld`. Read `rollover.reason` for the first
+problem. Both valuations and the entry check stay unavailable from the
+open, even after prices recover. Carried exit checks remain visible.
+Version 2 also retains reached stops from usable quote pairs in
+`unresolved_holdings`. No current quote can replace an earlier close.
+
+Omit `prior_balances` to review the original single-session assumptions
+without this check. The saved risk ID covers the entire supplied history.
+Keep the same book and append only new quote pairs when verifying that
+ID. A consistent history cannot prove the completeness of earlier
+records, the first peak, or the source of the balances.
 
 ## Read the decision
 

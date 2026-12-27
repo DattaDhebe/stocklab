@@ -25,6 +25,23 @@ class _Report(_Fields):
     context: Context
 
 
+class RenameReview(_Report):
+    format: Literal[1]
+    kind: Literal["historical-rename-direction-v1"]
+    historical_only: Literal[True]
+    automatic_promotion: Literal[False]
+    review_id: str
+    decision_id: str
+    start: str
+    model_years: list[str]
+    changes: list[dict]
+    overall: dict
+    years: dict[str, dict]
+    recent_differences: list[dict]
+    comparison: dict
+    limitations: list[str]
+
+
 class RiskObservation(_Fields):
     risk_id: str
     compared_at: str

@@ -10,11 +10,10 @@ from .arithmetic import research_arithmetic
 from .data import _identity
 from .evidence import _day, _label, _require
 from .replay import _wilson
-from .sale_integrity import check_receipt
+from .sale_integrity import _OFFER, check_incomplete, check_receipt
 
 _HALF = Decimal("0.5")
 _OUTCOMES = ("net_pnl", "net_return", "gross_return", "sale_rise", "win")
-_OFFER = {"ticker", "issuer", "rank", "signal_date"}
 _COMPACT = {"status", "reason", "day", *_OFFER, *_OUTCOMES}
 _BOOKED = {"status", "reason", "day", *_OFFER, "entry_day", "entry", "exit", "quantity", "exit_quantity",
            "sale_rise", "net_pnl", "net_return", "gross_pnl", "charges", "repriced"}
@@ -62,18 +61,6 @@ def _check_exit(sale, *, funded=False):
         if sale.get("gross_return") is not None:
             gross = _number(sale["gross_return"])
             _require(gross >= -1 and sale.get("sale_rise") is (gross > 0), "Inconsistent price direction")
-
-
-def _check_incomplete(sale, status):
-    # An interrupted holding may have a real debit and failed attempts.
-    # It has no sale, and a rejected purchase cannot even have a debit.
-    _require(all(sale.get(k) is None for k in (*_OUTCOMES, "exit", "exit_quantity", "sale_labels",
-                                                "label_available_at", "sell_charges", "charge_timing")),
-             "Unexpected outcome without a sale")
-    if status in ("skipped", "unfilled"):
-        qty = sale.get("quantity", 0)
-        _require(all(sale.get(k) is None for k in ("entry", "entry_day", "outlay", "buy_charges"))
-                 and type(qty) is int and qty == 0 and not sale.get("attempts"), "Execution without a purchase")
 
 
 def _number(value):
@@ -223,7 +210,7 @@ def summarize(observations) -> dict:
         _require(isinstance(status, str) and status in states, "Invalid sale status")
         states[status] += 1
         if status != "completed":
-            _check_incomplete(sale, status)
+            check_incomplete(sale)
             if status == "unresolved":
                 profit.add(forecast, "profit", None)
                 sale_rise.add(forecast, "sale_rise", None)

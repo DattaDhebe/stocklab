@@ -396,6 +396,25 @@ With the [joint example](profit.md#test-profit-and-sale-price-together), try thi
 
 > Use pick_stocks with profit_filter joint_removed. Which picks cleared the profit hurdle but failed the sale-price test? Compare their latest and previous forecasts, recent reports, and joint_reason. For each issuer, how often did a correct price call lose money after costs? Show the number of matched sales and any unknown outcomes.
 
+## Inspect a ticker change
+
+Use a separate historical review to see whether a documented name
+change explains a short price history. This optional tool operates on
+the two files selected at startup. Clients cannot supply a path.
+
+```sh
+stocklab demo --market japan --format renames --output change.renames.json
+stocklab serve --selector full --evidence change.evidence.json --renames change.renames.json --as-of 2025-12-31
+```
+
+> Use review_renames(). Which stocks entered or left the top three?
+> Compare both entry costs. Separate measured outcomes, missed openings
+> and pending prices. Did we gain history or improve forecast quality?
+
+The demo has no annual model. Report the [coverage difference](renames.md)
+and leave forecast accuracy unavailable. The separate review never
+changes `pick_stocks` or the archived forecast book.
+
 ## Optional project instructions
 
 Preview from the project where you want the rule. Add `--project PATH` to target another existing directory. Only `--apply` changes files.

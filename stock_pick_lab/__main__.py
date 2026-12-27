@@ -82,7 +82,7 @@ def parser():
     demo.add_argument("--format", choices=("csv", "evidence", "forecasts", "funded", "joint", "intraday",
                                           "stops", "stop-controls", "horizons", "horizon-replay", "interrupted",
                                           "quotes", "risk", "risk-sizing", "sales", "forecast-sales", "sale-chain",
-                                          "minute-panel"),
+                                          "minute-panel", "renames"),
                       default="csv")
     minutes = commands.add_parser("audit-intraday", help="Verify a recorded setup against local minute bars")
     minutes.add_argument("--input", type=Path, required=True)
@@ -149,6 +149,7 @@ def parser():
         ("prepare-forecasts", "Freeze a schedule and an external model identity before collecting scores"),
         ("reserve-forecast", "Record the entire scored population and refusals before entry"),
         ("forecast-calendar", "Inspect the next opening and available five, 15 and 90 session windows"),
+        ("review-renames", "Compare historical five-session screens around documented ticker changes"),
         ("forecast-capacity", "Estimate full study storage and coverage of later price dates"),
         ("forecast-status", "Check deadlines, pending outcomes and space for a forecast"),
         ("review-forecasts", "Compare reserved shortlists after maturity and audit missed dates"),
@@ -161,10 +162,18 @@ def parser():
                             "replay-horizons"}
         if not forecast and name not in {"prepare-study", "review-study", "review-notices",
                                          "prepare-stops", "review-stops", "review-quotes", "review-reactions",
-                                         "review-sales", "review-risk", "forecast-calendar", "forecast-capacity"}:
+                                         "review-sales", "review-risk", "forecast-calendar", "forecast-capacity",
+                                         "review-renames"}:
             source.add_argument("--data", type=Path, help="Local daily OHLCV CSV")
         source.add_argument("--evidence", type=Path, help="Versioned local evidence JSON")
         sub.add_argument("--selector", choices=("legacy", "full"), default="legacy")
+        if name == "forecast-calendar":
+            sub.add_argument("--worksheet", type=Path, help="Check annual closure records and missing dates")
+        if name == "review-renames":
+            sub.set_defaults(selector="full")
+        if name in {"review-renames", "serve"}:
+            sub.add_argument("--renames", type=Path, required=name == "review-renames",
+                             help="Dated security changes for a separate full-selector comparison")
         if name == "dashboard":
             source.add_argument("--demo", choices=DEMO_MARKETS, help="Use a fictional CSV market")
             sub.add_argument("--output", type=Path, default=Path("stocklab.html"), help="New .html or .svg file")
@@ -384,6 +393,9 @@ def run(args):
                                         "horizon-replay", "interrupted")
         if args.compress and not forecast_demo:
             raise ValueError("Use --compress with a forecast book demo")
+        if args.format == "renames":
+            from .renames import write_rename_demo
+            return write_rename_demo(args.output, args.market)
         if args.format == "forecast-sales":
             from .forecast_sales import write_linked_demo
             return write_linked_demo(args.output, args.market)
@@ -496,8 +508,15 @@ def run(args):
     if args.command == "review-risk":
         return risk
     if args.command == "forecast-calendar":
-        from .forecast_calendar import forecast_calendar
-        return forecast_calendar(market)
+        from .forecast_calendar import forecast_calendar, load_worksheet
+        return forecast_calendar(market, worksheet=load_worksheet(args.worksheet) if args.worksheet else None)
+    renames = None
+    if getattr(args, "renames", None) is not None:
+        from .renames import review_renames
+        from .validation import _read
+        renames = review_renames(market, _read(args.renames))
+        if args.command == "review-renames":
+            return renames
     if args.command == "data-health":
         return attach_quotes(market.health(), quotes)
     if args.command == "explain-rejection":
@@ -654,7 +673,7 @@ def run(args):
             return serve(market, evaluate(market, args.snapshot) if args.snapshot else None,
                          forecast_review=forecast_review, capacity_enabled=args.forecast_capacity,
                          history=history, quotes=quotes, horizon_replay=comparison, reactions=reactions, sales=sales,
-                         risk=risk,
+                         risk=risk, renames=renames,
                          minute_replay=_minutes(args), feedback_index=feedback_index, quantity_index=quantity_index)
         result = pick_stocks(market, history=history, ticker=args.ticker, limit=args.limit,
                              basis=args.basis, direction=args.direction, change=args.change, updated=args.updated,

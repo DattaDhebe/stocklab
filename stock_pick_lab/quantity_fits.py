@@ -21,6 +21,7 @@ from .horizon_interruptions import _boundary, _isolate
 from .horizon_metrics import _check_exit
 from .horizon_sale import _simulate
 from .research import protection_levels
+from .sale_integrity import check_incomplete
 from .validation import _digest
 
 _PERIODS = {"swing": 15, "positional": 90}
@@ -160,6 +161,18 @@ class _Builder:
 
     def record(self, day, end, rows, gap):
         _require(day < end and (self.through is None or self.through < end), "Invalid sale cohort order")
+        # Validate the whole date before applying a single date weight.
+        for _, sale, _, ratio in rows:
+            status = sale["status"]
+            _require(status in self.states and (status == "completed") == (ratio is not None),
+                     "Inconsistent historical sale status")
+            if status == "completed":
+                _check_exit(sale)
+                _require(type(sale["sale_rise"]) is bool and type(ratio) is Fraction and ratio > 0,
+                         "Expected a completed price observation")
+            else:
+                check_incomplete(sale)
+                _require("reason" in sale, "Missing historical exclusion")
         self.through = end
         self.decisions += 1
         if gap:
@@ -172,17 +185,12 @@ class _Builder:
             self.years.add(day.year)
         for row, sale, reason, ratio in rows:
             status = sale["status"]
-            _require(status in self.states and (status == "completed") == (ratio is not None),
-                     "Inconsistent historical sale status")
             self.states[status] += 1
             if reason:
                 self.gaps[reason] += 1
             if status != "completed":
                 self.exclusions[sale["reason"]] += 1
             else:
-                _check_exit(sale)
-                _require(type(sale["sale_rise"]) is bool and type(ratio) is Fraction and ratio > 0,
-                         "Expected a completed price observation")
                 self.recovered += reason is not None
                 if sale["sale_rise"]:
                     self.rises += 1

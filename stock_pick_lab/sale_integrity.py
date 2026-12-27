@@ -1,4 +1,4 @@
-"""Validate completed long-horizon receipts against the simulation that issued them."""
+"""Validate long-horizon sales and refusals against their simulated execution rules."""
 
 from decimal import Decimal
 from fractions import Fraction
@@ -6,11 +6,12 @@ from math import ulp
 from sys import float_info
 
 from .arithmetic import research_arithmetic
-from .economics import _GAP, _sensitivity_bill, _Terms
+from .economics import _GAP, _REFUSALS, _UNKNOWN, _sensitivity_bill, _Terms
 from .evidence import _clock, _day, _require
 from .sale_labels import _reported, _same, sale_labels
 
 _BLOCKERS = ("locked", "volume", "price_limit", "target_retry_not_yet_known")
+_OFFER = {"ticker", "issuer", "rank", "signal_date"}
 _RECEIPT = {
     "status", "reason", "day", "entry_day", "entry", "exit", "quantity", "exit_quantity", "outlay",
     "distributions", "costs", "buy_charges", "sell_charges", "charge_timing", "net_pnl", "net_return",
@@ -18,6 +19,16 @@ _RECEIPT = {
     "adjustments", "initial_stop", "initial_target", "prior_volume_cap", "planned_quantity", "sale_labels",
 }
 _OPTIONAL = {"held_quantity", "target_refusal_received_at", "retry_opened_at"}
+_INCOMPLETE = {
+    "skipped": {"invalid_stop", "prior_volume", "size_below_lot"},
+    "unfilled": {*_REFUSALS, "entry_at_target", "prior_volume", "above_signal_close"},
+    "unresolved": {
+        *_UNKNOWN, "target_retry_not_yet_known", "interrupted_holding", "interrupted_before_entry",
+        "late_price_receipt", "late_action_review", "late_dividend_receipt", "reservation_exceeded",
+        "opening_unknown", "sale_unknown", "calendar_unavailable", "listing_ineligible", "ambiguous_listing",
+        "unknown", "unresolved", "open", "exit_blocked", "partial_exit",
+    },
+}
 _ATTEMPT = {"date", "reason", "raw", "slipped", "opening", "stop", "target", "stop_gap_per_share",
             "target_capped", "target_cap_per_share", "available_shares", "required_shares", "blocked_by",
             "opened_at", "after_refusal"}
@@ -60,6 +71,53 @@ def check_price_direction(sale):
     if "gross_return" in sale:
         _require(_matches(sale["gross_return"], sell_low * sell / (buy_high * buy) - 1,
                           sell_high * sell / (buy_low * buy) - 1), "Gross return conflicts with execution prices")
+
+
+def check_fixed_sale(row, gross, net, change):
+    """Bounds for booked positions with explicit quantities and income-inclusive gross cash."""
+    same = row["day"] == row["entry_day"]
+    _require(not same or row["quantity"] == row["exit_quantity"], "Share count changed on the entry session")
+    if row["reason"] == "stop":
+        # The stop starts strictly below the opening. Splits preserve its
+        # total and a dividend reduces it by the amount of the credit.
+        buy = _bounds(row["entry"])[1] * row["quantity"]
+        sell = _bounds(row["exit"])[0] * row["exit_quantity"]
+        _require(gross < 0 and not row["sale_rise"] and sell * (1 + min(_SLIPS)) < buy * (1 - min(_SLIPS)),
+                 "Fixed stop conflicts with the purchase")
+    elif row["reason"] == "target":
+        # Raw target exceeds the purchase. Slippage can still turn a narrow
+        # target into a loss. The debit (net / change) includes buy charges,
+        # so it gives a conservative bound even without the individual bills.
+        _require(gross >= 0 or gross > -max(_SLIPS) * (net / change),
+                 "Target loss exceeds the maximum sale slippage")
+        if same:
+            _require(_bounds(row["exit"])[1] > _bounds(row["entry"])[0] * (1 - max(_SLIPS)),
+                     "Opening-session proceeds conflict with the target")
+
+
+def check_incomplete(sale):
+    """Preserve potential outcomes when entry or sale evidence remains incomplete."""
+    # Statistical rows may carry just a status. If reasons or execution
+    # metadata are supplied, they must agree with the simulator's decision.
+    status = sale.get("status")
+    _require(type(status) is str and status in _INCOMPLETE and sale.keys() <= _RECEIPT | _OPTIONAL | _OFFER
+             and ("reason" not in sale and sale.keys() <= {"status", "day"} | _OFFER
+                  or type(sale.get("reason")) is str and sale["reason"] in _INCOMPLETE[status]),
+             "Conflicting incomplete sale reason or fields")
+    _require(all(sale.get(k) is None for k in ("net_pnl", "net_return", "gross_return", "sale_rise", "win",
+                                               "exit", "exit_quantity", "sale_labels", "label_available_at",
+                                               "sell_charges", "charge_timing", "retry_opened_at", "costs")),
+             "Unexpected outcome without a sale")
+    if status in ("skipped", "unfilled"):
+        adjustments = sale.get("adjustments", [])
+        _require(all(sale.get(k) is None for k in ("entry", "entry_day", "outlay", "buy_charges", "distributions",
+                                                  "target_trigger_day", "target_refusal_received_at"))
+                 and all(_same(sale.get(k, 0), 0) for k in ("quantity", "held_quantity"))
+                 and all(sale.get(k, []) == [] for k in ("attempts", "retry_days"))
+                 and type(adjustments) is list and len(adjustments) <= 1
+                 and all(type(change) is dict and change.get("shares_before") == change.get("shares_after") == 0
+                         and change.get("credit", 0) == 0 for change in adjustments),
+                 "Execution without a purchase")
 
 
 def _bill(value):
@@ -266,6 +324,9 @@ def check_receipt(sale, *, funded=False):
     # secondary execution state attached to an otherwise complete receipt.
     _require(_RECEIPT <= sale.keys() <= _RECEIPT | _OPTIONAL, "Incomplete or disputed exit receipt")
     start, end = _date(sale.get("entry_day")), _date(sale.get("day"))
+    # At most one daily session per local date. Exact membership in the
+    # chosen 15- or 90-session calendar is checked when replaying the lot.
+    _require(sale["reason"] != "time" or (end - start).days >= 14, "Premature scheduled exit")
     _require(start <= end and all(_whole(sale.get(k)) for k in
                                  ("quantity", "exit_quantity", "planned_quantity", "prior_volume_cap"))
              and sale["quantity"] == sale["planned_quantity"] <= sale["prior_volume_cap"]

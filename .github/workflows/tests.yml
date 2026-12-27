@@ -30,6 +30,9 @@ jobs:
           cmp short.json long.json
           stock-pick-lab overview --data demo.csv --as-of 2025-12-31 --exchange XNAS --benchmark INDEX:DEMO_US
           stock-pick-lab demo --market uk --format evidence --output demo.evidence.json
+          stocklab demo --market japan --format renames --output change.renames.json
+          stocklab review-renames --evidence change.evidence.json --renames change.renames.json --as-of 2025-12-31 > history.json
+          python -c 'import json; r = json.load(open("history.json")); assert r["changes"][0]["feature_dates"] == 14 and r["overall"]["normal"]["added"]["rows"] > 0 and r["comparison"]["status"] == "insufficient_evidence" and not r["automatic_promotion"]'
           stocklab forecast-capacity --evidence demo.evidence.json --selector full --as-of 2025-06-30 --windows 40 --cadence 1 --reservation-bytes 30000 --source-bytes 200 --free-bytes 250000 > forecast-room.json
           python -c 'import json; r = json.load(open("forecast-room.json")); assert r["schedule"]["additional"] == 7 and r["horizons"]["positional"]["disjoint_with_terminal"] == 1 and r["planning_only"]'
           stock-pick-lab demo --market uk --format minute-panel --output sample.intraday.json

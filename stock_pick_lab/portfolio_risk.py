@@ -10,6 +10,7 @@ from fractions import Fraction
 from pathlib import Path
 
 from .arithmetic import research_arithmetic
+from .calendar_receipts import PreciseReceipt, parse_receipt
 from .economics import _SALE_PRECISION, _venue_terms
 from .evidence import EvidenceMarket, _clock, _require, _unique
 from .provenance import implementation_pin
@@ -20,6 +21,7 @@ from .stop_budget import money as _money
 _FIELDS = {"format", "synthetic", "session", "currency", "cash", "unpaid_income", "opening_equity",
            "prior_peak", "daily_loss_bps", "drawdown_bps", "max_gap_pct", "positions", "snapshots"}
 _POSITION = {"ticker", "issuer", "quantity"}
+_CLOSE = {"sequence", "session", "observed_at", "received_at", "equity", "peak"}
 _CAPS = {"max_exposure_bps", "max_open_risk_bps", "max_trade_risk_bps"}
 _SIDES = ("primary", "secondary")
 
@@ -38,7 +40,7 @@ def _validate(data, market):
     sizing = data["format"] == 2
     caps = _CAPS if sizing else set()
     required = _FIELDS | caps
-    _require(required <= data.keys() <= required | {"proposal"} and type(data["synthetic"]) is bool,
+    _require(required <= data.keys() <= required | {"proposal", "prior_balances"} and type(data["synthetic"]) is bool,
              "Invalid paper risk book fields")
     _require(data["session"] == str(market.as_of) and data["currency"] == evidence.currency,
              "Use the selected session and its settlement currency")
@@ -79,6 +81,54 @@ def _validate(data, market):
                          for k in ("entry_cost", "exit_cost", "stop"))
                      and Decimal("1e-8") <= row["stop"] <= 10**12, "Invalid stop or paper costs")
     return requested
+
+
+def _instant(text):
+    # Keep positive fractions beyond the sixth decimal when comparing receipts.
+    instant = parse_receipt(text)
+    return (instant.floor, instant.remainder) if isinstance(instant, PreciseReceipt) else (instant, "")
+
+
+def _rollover_issue(evidence, data):
+    """Match each supplied close to one scheduled session, ending immediately before today."""
+    rows = data["prior_balances"]
+    _require(type(rows) is list, "Expected a closing balance history")
+    # Check the entire input before binding it to the report, including rows
+    # after a gap. A null record is explicit missing evidence.
+    for row in rows:
+        if row is None:
+            continue
+        _require(type(row) is dict and row.keys() <= _CLOSE
+                 and not any(isinstance(v, (dict, list)) for v in row.values()),
+                 "Invalid closing balance fields")
+        for field in ("equity", "peak"):
+            if row.get(field) is not None:
+                _require(type(row[field]) in (int, Decimal) and 0 <= row[field] <= 10**30,
+                         "Invalid prior account balance")
+    if not rows or len(rows) >= len(evidence.sessions):
+        return "prior_balance_missing"
+    days = evidence.sessions[-len(rows) - 1:-1]
+    peak = 0
+    for index, (day, row) in enumerate(zip(days, rows, strict=True), 1):
+        if row is None or row.keys() != _CLOSE or None in row.values():
+            return "prior_balance_missing"
+        if type(row["sequence"]) is not int or row["sequence"] != index or row["session"] != str(day):
+            return "prior_balance_order"
+        session = evidence._source.calendar[day]
+        if not session.valid_at(session.close) or not session.valid_at(session.decision):
+            return "prior_calendar_unavailable"
+        try:
+            observed, received = _instant(row["observed_at"]), _instant(row["received_at"])
+        except ValueError:
+            return "prior_balance_clock"
+        if not (session.close, "") <= observed <= received <= (session.decision, ""):
+            return "prior_balance_clock"
+        if row["peak"] < max(peak, row["equity"]):
+            return "prior_peak_reset"
+        peak = row["peak"]
+    if rows[-1]["equity"] != data["opening_equity"] or peak != data["prior_peak"]:
+        return "prior_balance_mismatch"
+    return None
 
 
 def _inventory(evidence, requested):
@@ -184,12 +234,21 @@ def _review(market, data, prior_risk_id):
     peaks = dict.fromkeys(_SIDES, Decimal(data["prior_peak"]))
     session = evidence._source.calendar[evidence.as_of]
     _require(evidence.cutoff >= session.decision, "Review the completed session at its decision or later")
-    if data["opening_equity"] * 10000 <= data["prior_peak"] * (10000 - data["drawdown_bps"]):
+    issue, rollover = None, None
+    if "prior_balances" in data:
+        issue = _rollover_issue(evidence, data)
+        rollover = {
+            "status": "withheld" if issue else "consistent", "reason": issue,
+            "prior_session": str(evidence.sessions[-2]) if len(evidence.sessions) > 1 else None,
+            "balances": len(data["prior_balances"]),
+        }
+    if not issue and data["opening_equity"] * 10000 <= data["prior_peak"] * (10000 - data["drawdown_bps"]):
         first["drawdown"] = session.opening.isoformat()
     terms = {k: v for k, v in data.items() if k != "snapshots"}
     implementation = implementation_pin()
     chain = _digest([implementation, evidence.input_id, terms])
-    previous = sources = original_levels = incomplete_at = None
+    previous = sources = original_levels = None
+    incomplete_at = session.opening.isoformat() if issue else None
 
     for snapshot in data["snapshots"]:
         pair = _compare(snapshot, market, threshold)
@@ -214,6 +273,11 @@ def _review(market, data, prior_risk_id):
                 if carried and Fraction(carried) != Fraction(holding["stop"]):
                     protected.add(ticker)
                     proposal_reasons.append(f"{ticker}/different_stop")
+                # A missing opening basis cannot erase a reached stop on a valid pair.
+                if issue and not reasons and any(prices[side][ticker] <= holding["stop"] for side in _SIDES):
+                    protected.add(ticker)
+        if issue:
+            reasons.append(issue)
         balances = dict.fromkeys(_SIDES)
         if not reasons:
             for side in _SIDES:
@@ -247,6 +311,7 @@ def _review(market, data, prior_risk_id):
         "kind": "portfolio_risk", "format": data["format"], "context": market.context(), "implementation": implementation,
         **({"costs": fees.report()} if fees else {}),
         "risk_id": chain, "prior_verified": prior_risk_id is not None,
+        **({"rollover": rollover} if rollover is not None else {}),
         "synthetic": data["synthetic"] or evidence.synthetic, "trading_authority": False,
         "sources": dict(zip(_SIDES, sources, strict=True)), "status": reviews[-1]["status"],
         "first_breaches": first, "first_incomplete_at": incomplete_at, "reviews": reviews,

@@ -622,6 +622,7 @@ def _check_amounts(fill, terms, period):
     with localcontext(prec=_SALE_PRECISION):
         if (fill.turnover != buy + sell or fill.outlay != buy + purchase
                 or fill.profit != sell - disposal + income - fill.outlay
+                or fill.reason == "stop" and sell + income >= buy
                 or fill.sale_above_entry is not (sell > buy)
                 or fill.gross_pnl is not None and fill.gross_pnl != sell + income - buy):
             raise ValueError("Cannot reconcile sale turnover, fees, income and net outcome")

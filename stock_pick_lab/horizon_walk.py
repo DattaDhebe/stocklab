@@ -14,8 +14,9 @@ from .horizon_comparison import Comparison
 from .horizon_coverage import coverage
 from .horizon_interruptions import _boundary
 from .horizon_learning import PriorSales, revise, score_feature
-from .horizon_metrics import _OFFER, _check_exit, _check_incomplete
-from .horizon_sale import _Position
+from .horizon_metrics import _check_exit
+from .horizon_sale import _Position, _simulate
+from .sale_integrity import _OFFER, check_incomplete
 from .sale_labels import _same
 
 _ZERO = (Decimal(0),) * 3
@@ -107,6 +108,18 @@ class _TrainingWindow:
         # Quantities, attempted dates and proceeds may differ between costs.
         _require(_same(sale, self._checked[cost]), "Training sale differs from the original execution")
 
+    def check_refusal(self, signal, terminal, cost, sale, gap):
+        """Verify the original decision or first open without inspecting a later exit."""
+        _require(signal == self.signal and terminal == self.period[-1]
+                 and self.terms[cost].multiple == _COSTS.index(cost) + 1,
+                 "Mismatched training refusal or cost case")
+        if cost not in self._checked:
+            boundary = self.period[1] if gap is None else min(gap, self.period[1])
+            self._checked[cost] = _simulate(
+                self.view, self.row, signal, self.period, self.terms[cost], self.capital, self.levels,
+                interrupt_at=(boundary, None), retry_after_receipt=self.retry)
+        _require(_same(sale, self._checked[cost]), "Training refusal differs from the original opening")
+
 
 class WalkForward:
     """Per-horizon, per-book replay. Only terminal-vintage observations enter this class."""
@@ -164,6 +177,7 @@ class WalkForward:
         if complete:
             _require(all(original["coverage"].get(k) is None for k in ("reason", "first_gap")),
                      "Training coverage contradicts an interruption")
+        gap = None
         if pre_gap is not None:
             gap = _day(pre_gap["first_gap"])
             _require(not complete and decision.day < gap <= terminal, "Unexpected interruption date")
@@ -189,7 +203,9 @@ class WalkForward:
                         # Only compact statistical rows lack an execution trail.
                         _require("entry_day" not in result, "Missing original training window")
                 else:
-                    _check_incomplete(result, result["status"])
+                    check_incomplete(result)
+                    if window is not None and result["status"] in ("skipped", "unfilled"):
+                        window.check_refusal(decision.day, terminal, cost, result, gap)
             ordinary, stress = outcomes["normal"], outcomes["doubled"]
             _require(all(type(ordinary[k]) is type(stress[k]) and ordinary[k] == stress[k]
                          for k in _OFFER.intersection(ordinary, stress)), "Mismatched training offers")

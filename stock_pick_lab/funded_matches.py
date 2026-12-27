@@ -40,6 +40,7 @@ def check_offer(row, period):
                  and labels["economic"].get("result") == ("win" if result["win"] else
                                                           "loss" if result["net_pnl"] < 0 else "breakeven")
                  and result.get("entry_day") == str(period[0]) and result.get("day") in map(str, period)
+                 and (result["reason"] != "time" or result["day"] == str(period[-1]))
                  and (result.get("initial_stop"), result.get("initial_target")) == tuple(map(float, row["levels"]))
                  and all(type(result.get(k)) is int and result[k] > 0 for k in ("quantity", "exit_quantity")),
                  "Missing or inconsistent isolated sale")
