@@ -1,0 +1,241 @@
+"""Validate completed long-horizon receipts against the simulation that issued them."""
+
+from decimal import Decimal
+from fractions import Fraction
+from sys import float_info
+
+from .arithmetic import research_arithmetic
+from .economics import _GAP, _sensitivity_bill
+from .evidence import _clock, _day, _require
+from .sale_labels import _same, sale_labels
+
+_BLOCKERS = ("locked", "volume", "price_limit", "target_retry_not_yet_known")
+
+
+def _whole(value):
+    return type(value) is int and value > 0
+
+
+def _price(value):
+    return type(value) in (int, float) and 0 < value <= float_info.max
+
+
+def _date(value):
+    _require(type(value) is str, "Missing exit receipt date")
+    return _day(value)
+
+
+def _shares(sale, purchase, exit_day):
+    """Apply only post-purchase split ratios to the quantity on the entry receipt."""
+    changes = sale.get("adjustments")
+    _require(type(changes) is list and len(changes) <= 90, "Invalid exit adjustments")
+    previous, shares = None, sale["quantity"]
+    adjustments = {}
+    for item in changes:
+        _require(type(item) is dict, "Invalid exit adjustment")
+        day = _date(item.get("date"))
+        _require(purchase <= day <= exit_day and (not previous or day > previous),
+                 "Out-of-order exit adjustments")
+        previous = day
+        before = 0 if day == purchase else shares
+        _require(_same(item.get("shares_before"), before), "Inconsistent pre-action quantity")
+        if item.get("kind") == "split":
+            n, d = item.get("numerator"), item.get("denominator")
+            _require(_whole(n) and _whole(d) and n != d and (before * n) % d == 0, "Invalid split at exit")
+            if before:
+                shares = before * n // d
+        else:
+            _require(item.get("kind") == "dividend" and _price(item.get("amount")), "Invalid sale distribution")
+        _require(_same(item.get("shares_after"), shares if before else 0), "Inconsistent post-action quantity")
+        adjustments[day] = shares
+    _require(shares == sale["exit_quantity"], "Partial or inconsistent sale quantity")
+    return adjustments
+
+
+def _trail(sale, start, end, funded, adjustments):
+    attempts = sale.get("attempts")
+    _require(type(attempts) is list and 1 <= len(attempts) <= 90
+             and all(type(a) is dict for a in attempts), "Missing exit attempts")
+    target = attempts[0].get("reason") == "target"
+    timed = "target_refusal_received_at" in sale or "retry_opened_at" in sale
+    _require("target_trigger_day" in sale
+             and sale["target_trigger_day"] == (attempts[0].get("date") if target else None)
+             and (len(attempts) == 1 or target and sale["reason"] in ("target_retry", "issuer_notice_exit")),
+             "Unexpected target exit trail")
+    refusal = None
+    if timed:
+        _require("target_refusal_received_at" in sale and "retry_opened_at" in sale,
+                 "Incomplete exit retry timing")
+        if len(attempts) > 1:
+            refusal = _clock(sale["target_refusal_received_at"])
+        else:
+            _require(sale["target_refusal_received_at"] is sale["retry_opened_at"] is None,
+                     "Unexpected target retry clock")
+    previous = previous_open = None
+    retries = []
+    for index, attempt in enumerate(attempts):
+        day = _date(attempt.get("date"))
+        reason, raw, opening = attempt.get("reason"), attempt.get("raw"), attempt.get("opening")
+        stop, limit = attempt.get("stop"), attempt.get("target")
+        final = index == len(attempts) - 1
+        block = attempt.get("blocked_by", False)
+        needed, available = attempt.get("required_shares"), attempt.get("available_shares")
+        _require(start <= day <= end and (previous is None or day > previous)
+                 and all(_price(x) for x in (raw, opening, stop, limit, attempt.get("slipped")))
+                 and stop < limit and attempt["slipped"] < raw, "Invalid exit dates or prices")
+        previous = day
+        held = next((q for d, q in reversed(adjustments.items()) if d <= day), sale["quantity"])
+        _require(_whole(needed) and needed == held and type(available) is int and available >= 0
+                 and (block == "locked" or (block == "volume") == (available < needed)),
+                 "Invalid exit capacity")
+        if final:
+            _require(block is None and needed == sale["exit_quantity"] and day == end
+                     and reason == sale["reason"] and attempt["slipped"] == sale["exit"],
+                     "Completed sale requires a matching unblocked exit")
+        else:
+            _require(block in _BLOCKERS and reason == ("target_retry" if index else "target"),
+                     "Only a blocked target can precede another exit")
+        if reason == "target_retry":
+            _require(index > 0, "Missing target refusal before retry")
+            retries.append(attempt["date"])
+        if timed and reason == "target_retry":
+            opened = _clock(attempt.get("opened_at"))
+            _require((previous_open is None or opened > previous_open)
+                     and attempt.get("after_refusal") is (opened > refusal)
+                     and (block != "target_retry_not_yet_known" or opened <= refusal)
+                     and (not final or opened > refusal and sale["retry_opened_at"] == attempt["opened_at"]),
+                     "Invalid target refusal or retry clock")
+            previous_open = opened
+        else:
+            _require("opened_at" not in attempt and "after_refusal" not in attempt
+                     and block != "target_retry_not_yet_known", "Unverified target retry")
+        if reason == "target":
+            valid = raw == limit
+        elif reason == "stop":
+            valid = raw <= min(opening, stop) if funded else raw == min(opening, stop)
+        elif reason in ("issuer_notice_exit", "target_retry"):
+            valid = raw == min(opening, limit) and day > start and (funded or reason == "target_retry")
+        else:
+            valid = reason == "time" and stop <= raw <= limit and day > start
+        _require(valid, "Exit violates its protected price")
+    _require(sale.get("retry_days") == retries, "Missing or extra target retry dates")
+
+
+def check_receipt(sale, *, funded=False):
+    """Check the complete execution evidence before reading a simulator outcome."""
+    _require(isinstance(sale, dict) and sale.get("status") == "completed" and type(sale.get("reason")) is str,
+             "Expected a completed exit receipt")
+    start, end = _date(sale.get("entry_day")), _date(sale.get("day"))
+    _require(start <= end and all(_whole(sale.get(k)) for k in
+                                 ("quantity", "exit_quantity", "planned_quantity", "prior_volume_cap"))
+             and sale["quantity"] == sale["planned_quantity"] <= sale["prior_volume_cap"]
+             and all(_price(sale.get(k)) for k in ("entry", "exit", "outlay", "initial_stop", "initial_target"))
+             and _same(sale.get("held_quantity", 0), 0), "Invalid completed exit quantities or prices")
+    _require(sale.get("charge_timing") == ("same_session" if start == end else "separate_sessions")
+             and all(type(sale.get(k)) is dict for k in ("sale_labels", "buy_charges", "sell_charges"))
+             and type(sale["sale_labels"].get("economic")) is dict,
+             "Unverified exit labels or billing")
+    _clock(sale.get("label_available_at"))
+    _trail(sale, start, end, funded, _shares(sale, start, end))
+
+
+def _execution(lot, sale, period, funded, adverse):
+    """Use exact protected levels, including recurring prices, for the final trigger."""
+    start, end = _date(sale["entry_day"]), _date(sale["day"])
+    reason = sale["reason"]
+    _require(type(lot.entry_open) is Fraction and type(lot.executed_price) is Fraction
+             and start == period[0] and end in period and (reason != "time" or end == period[-1])
+             and sale["label_available_at"] == lot.known.isoformat()
+             and reason == lot.exit_reason and sale["day"] == lot.result["day"],
+             "Exit does not match the simulated session or maturity")
+    _require(all(_same(sale[k], lot.result[k]) for k in ("entry_day", "initial_stop", "initial_target",
+                                                        "prior_volume_cap", "quantity", "adjustments")),
+             "Changed original entry or adjustment record")
+    attempts = sale["attempts"]
+    index = period.index(end) + 1
+    _require(len(attempts) == len(lot.execution_trace) <= index
+             and all(_same(a, b) and a["date"] == day.isoformat() for a, b, day in
+                     zip(attempts, lot.execution_trace, period[index - len(attempts):index], strict=True)),
+             "Unverified or discontinuous exit trail")
+    if lot.retry_after_receipt:
+        _require(sale.get("target_refusal_received_at") == (lot.refusal.isoformat() if lot.refusal else None)
+                 and "retry_opened_at" in sale, "Unverified retry clock")
+    else:
+        _require("target_refusal_received_at" not in sale and "retry_opened_at" not in sale,
+                 "Unexpected retry receipt")
+    if not funded:
+        evidence = lot.view.evidence
+        _require(lot.known >= evidence._source.calendar[period[-1]].decision and lot.known <= evidence.cutoff
+                 and lot.entry_open == Fraction(str(lot.view.series[lot.ticker][start].open)),
+                 "Unavailable exit clock or changed opening price")
+        if lot.retry_after_receipt and len(attempts) > 1:
+            _require(lot.refusal == evidence.received[lot.ticker][_day(attempts[0]["date"])]
+                     and all(a["opened_at"] == evidence._source.calendar[_day(a["date"])].opening.isoformat()
+                             for a in attempts[1:]), "Changed receipt or retry session")
+
+    slip = Fraction(lot.terms.slip)
+    opening = lot.entry_open
+    entry = opening * (1 + slip)
+    band = lot.price * Fraction(_GAP)
+    _require(0 < opening and abs(opening - lot.price) <= band and abs(entry - lot.price) <= band
+             and (not lot.opening_cap or entry <= lot.price)
+             and sale["entry"] == float(entry) and lot.buy == entry * sale["quantity"] * Fraction(lot.terms.scale)
+             and sale["quantity"] % lot.lot == 0 and sale["quantity"] <= lot.capacity
+             and (not funded or sale["quantity"] == lot.fixed_quantity)
+             and sale["exit_quantity"] == lot.shares and lot.shares % lot.lot == 0,
+             "Entry band or quantity differs from the simulated position")
+    last = attempts[-1]
+    raw = lot.executed_price / (1 - slip)
+    at_open = Fraction(str(last["opening"]))
+    _require(last["raw"] == float(raw) and sale["exit"] == float(lot.executed_price)
+             and last["stop"] == float(lot.stop) and last["target"] == float(lot.target),
+             "Exit prices differ from simulation")
+    if reason == "target":
+        valid = raw == lot.target
+    elif reason == "stop":
+        valid = raw <= min(at_open, lot.stop) if adverse else raw == min(at_open, lot.stop)
+    elif reason in ("target_retry", "issuer_notice_exit"):
+        valid = raw == min(at_open, lot.target)
+    else:
+        valid = reason == "time" and lot.stop < raw < lot.target
+    _require(valid, "Inconsistent protected exit")
+
+
+@research_arithmetic()
+def verify_sale(position, result, period, *, funded=False, adverse=False):
+    """Bind a receipt to its exact execution and recompute both bills before grading."""
+    check_receipt(result, funded=funded)
+    lot = position
+    _execution(lot, result, period, funded, adverse)
+    terms = lot.terms
+    amount = lot.executed_price * lot.shares * Fraction(terms.scale)
+    billed = Decimal(amount.numerator) / amount.denominator
+    buy = _sensitivity_bill(terms, "buy", lot.buy)
+    sell = (terms.charges.sale_after_buy(lot.buy, billed, terms.multiple)
+            if result["entry_day"] == result["day"] and terms.charges
+            else _sensitivity_bill(terms, "sell", billed))
+    debit = Fraction(lot.buy) + Fraction(buy.total)
+    net = amount - Fraction(sell.total) + Fraction(lot.paid) - debit
+    labels = sale_labels(buy_gross=lot.buy, sell_gross=billed, buy_cost=buy.total,
+                         sell_cost=sell.total, settled_income=lot.paid)
+    _require(lot.buy_fee == buy.total and lot.sale_gross == billed and lot.sale_charges == sell.total
+             and _same(result["buy_charges"], buy.report()) and _same(result["sell_charges"], sell.report())
+             and _same(result["sale_labels"], labels) and labels["price_rise"] is result.get("sale_rise")
+             and result.get("win") is (net > 0), "Exit labels or bills differ from the simulated sale")
+    figures = {"outlay": debit, "net_pnl": net, "net_return": net / debit,
+               "gross_return": amount / Fraction(lot.buy) - 1, "costs": buy.total + sell.total,
+               "distributions": lot.paid}
+    _require(all(_same(result.get(k), float(value)) for k, value in figures.items()),
+             "Exit cash differs from the simulated ledger")
+
+
+def verify_funded(position, result):
+    """A daily account may release cash only on its actual completed exit."""
+    _require(position._done and 0 < position._index <= len(position._period)
+             and position.value == 0 and _same(result.get("held_quantity"), 0)
+             and result.get("day") == position._period[position._index - 1].isoformat(),
+             "Completed sale retains exposure or has a different settlement date")
+    verify_sale(position._lot, result, position._period, funded=True, adverse=position._adverse)
+    _require(position.cost == Fraction(position.buy_gross) + Fraction(position._lot.buy_fee)
+             and position.proceeds == (Fraction(position.sale_gross) - Fraction(position.sale_charges)
+                                       + Fraction(position.distributions)), "Changed exit cash ledger")

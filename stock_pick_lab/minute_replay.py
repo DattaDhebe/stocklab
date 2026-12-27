@@ -7,7 +7,7 @@ from hashlib import sha256
 
 from .evidence import _require
 from .intraday import _MINUTE, _SCALE, _zone
-from .minute_account import fee, simulate_day
+from .minute_account import _SIZING_WAIT, fee, simulate_day
 from .minute_panel import parse_panel
 from .provenance import implementation_pin, require_implementation
 from .replay import _wilson
@@ -33,7 +33,8 @@ def _prior_test(panel, index, stress, mode):
 
     def veto(ticker, execution, price, quantity):
         # Both window policies have a one-minute delay after the sizing print.
-        decision = session.start + (execution - 1) * _MINUTE + timedelta(seconds=10)
+        sizing = execution - 1
+        decision = session.start + sizing * _MINUTE + timedelta(seconds=10)
         factors = []
         for previous in prior:
             if (previous.start.astimezone(zone).time() != session.start.astimezone(zone).time()
@@ -50,13 +51,18 @@ def _prior_test(panel, index, stress, mode):
         if len(factors) != 20:
             return {"reason": "window_unknown", "sessions": len(factors)}
         mean = sum(factors) / 20
-        # Check the actual integer fee rule at the hypothetical mean price.
-        # Round down to a possible tick before testing the strict inequality.
-        assumed = int(mean * price)
+        # The prior highs remain observations. The proposed exit can earn
+        # at most the target fixed at this stock's original signal.
+        signal = sizing - _SIZING_WAIT
+        targets = [row.target for row in session.signals.get(signal, ())
+                   if row.ticker == ticker and row.signal == signal]
+        _require(len(targets) == 1, "Expected a single matching intraday target")
+        assumed = min(int(mean * price), targets[0])
         net = ((assumed - price) * quantity - fee(panel, price, quantity, stress=stress)
                - fee(panel, assumed, quantity, stress=stress, sale=True))
         return {"reason": "cost_veto" if mode == "profitable" and net <= 0 else None,
-                "sessions": 20, "mean_high_factor": float(mean), "estimated_net": net / _SCALE}
+                "sessions": 20, "mean_high_factor": float(mean), "estimated_sale": assumed,
+                "estimated_net": net / _SCALE}
 
     return veto
 
@@ -266,7 +272,7 @@ def replay_intraday(data: dict, *, policy="delayed", controls=False, detail_limi
         "opportunities": _opportunities(panel), "initial_cash": panel.capital / _SCALE,
         "cost_bps": panel.cost_bps, "fixed_fee": panel.fixed_fee / _SCALE, "cash_return_pct": 0,
         "event_ticks_per_currency_unit": _SCALE, "precommitted_exit_retries": not retry_after_receipt,
-        "retry_after_receipt": retry_after_receipt,
+        "retry_after_receipt": retry_after_receipt, "target_cap_version": 1,
         "detail_limit": detail_limit, "accounts": _accounts(panel, policy, detail_limit, retry_after_receipt),
         "listing_controls": _controls(panel, policy, retry_after_receipt) if controls else None,
         "trading_authority": False, "verified_execution": False, "verified_accuracy": False,

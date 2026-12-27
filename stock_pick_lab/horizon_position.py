@@ -37,7 +37,7 @@ class HorizonPosition:
     """Track one lot. Only a completed sale releases proceeds, including cash income."""
 
     @research_arithmetic()
-    def __init__(self, row, signal, period, terms, plan, levels, *, adverse=False):
+    def __init__(self, row, signal, period, terms, plan, levels, *, adverse=False, opening_cap=False):
         _require(type(signal) is date and type(period) is tuple and len(period) in (15, 90)
                  and all(type(d) is date for d in period)
                  and all(a < b for a, b in pairwise((signal,) + period)),
@@ -45,7 +45,7 @@ class HorizonPosition:
         _require(type(adverse) is bool, "Expected an explicit stop stress flag")
         _check_reservation(row, terms, plan, levels)
         self._lot = _Position(None, row, signal, period, terms, plan["reserved"], levels,
-                              fixed_quantity=plan["quantity"])
+                              fixed_quantity=plan["quantity"], opening_cap=opening_cap)
         self._signal, self._period, self._issuer = signal, period, row["issuer"]
         self._adverse = adverse
         self._index, self._done = 0, False

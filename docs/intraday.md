@@ -113,3 +113,9 @@ failed checks. An attempted entry without a qualifying setup, a mismatch
 or malformed evidence fails the audit. A successful `matched` result measures
 agreement with the supplied record only. It provides no evidence of
 profitability, available liquidity or stock-picking accuracy.
+
+To follow the recorded level through a hypothetical sale, use the
+[minute panel replay](minute_replay.md). A target touch alone cannot
+establish a fill. The [account](minute_account.md#sales-and-missing-outcomes)
+checks traded volume and limits target proceeds to the original level,
+including when a later opening permits a retry.

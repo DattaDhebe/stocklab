@@ -30,6 +30,24 @@ class HistoricalHorizonTests(unittest.TestCase):
     def replay(self, *args, day=None):
         return self.invoke("replay-horizons", *self.inputs, "--as-of", day or self.demo["as_of"], *args)
 
+    def test_opening_comparison_requires_funding_and_keeps_the_independent_offers(self):
+        self.create()
+        with self.assertRaisesRegex(ValueError, "funded-horizons"):
+            self.replay("--opening-cap")
+        with self.assertRaisesRegex(ValueError, "horizon-replay"):
+            self.invoke("serve", *self.inputs, "--as-of", self.demo["as_of"], "--funded-horizons", "--opening-cap")
+        base = self.replay("--funded-horizons", "--recover-sales")
+        replay = self.replay("--funded-horizons", "--opening-cap")
+        self.assertNotIn("opening_review", base)
+        self.assertEqual(replay["evidence_id"], base["evidence_id"])
+        self.assertNotEqual(replay["funded"]["comparison_id"], base["funded"]["comparison_id"])
+        self.assertEqual(replay["opening_review"]["unknown"], 8)
+        self.assertEqual(replay["opening_review"]["status"], "insufficient_evidence")
+        for old, new in zip(base["funded"]["scenarios"], replay["funded"]["scenarios"], strict=True):
+            self.assertEqual({k: new[k] for k in old}, old)
+            self.assertTrue(new["capped"]["complete"])
+            self.assertIsNotNone(new["opening_audit"])
+
     def test_earlier_exit_recovery_is_a_separate_mature_sample(self):
         self.create("interrupted")
         before = {p: p.read_bytes() for p in self.book.iterdir()}

@@ -104,7 +104,8 @@ jobs:
           stocklab pick-stocks --evidence historical/demo.evidence.json --selector full --as-of "$signal" --book historical/demo.forecast-book --study-id "$historical_id" --horizon swing --feedback-filter reviewed --order-size 10 > reviewed.json
           python -c 'import json; r = json.load(open("reviewed.json")); assert all(p["order_analysis"]["current"]["quantity"] == 10 and p["order_analysis"]["current"]["normal"]["probability"] is None for p in r["matches"])'
           python -c 'import json; r = json.load(open("reviewed.json")); assert r["matches"] and all(p["feedback"]["current"]["signal_date"] == r["signal_date"] for p in r["matches"])'
-          stock-pick-lab replay-horizons --evidence historical/demo.evidence.json --selector full --as-of 2025-12-31 --book historical/demo.forecast-book --study-id "$historical_id" --detail-limit 0 --funded-horizons --peer-momentum --rsi-momentum --positive-feedback --quantity-model > replayed.json
+          stock-pick-lab replay-horizons --evidence historical/demo.evidence.json --selector full --as-of 2025-12-31 --book historical/demo.forecast-book --study-id "$historical_id" --detail-limit 0 --funded-horizons --peer-momentum --rsi-momentum --positive-feedback --quantity-model --opening-cap > replayed.json
+          python -c 'import json; r = json.load(open("replayed.json")); assert r["opening_review"]["unknown"] == 8 and all(c["capped_vs_refit"] is not None and not c["opening_audit"]["details"] for c in r["funded"]["scenarios"])'
           python -c 'import json; r = json.load(open("replayed.json")); assert r["quantity_review"]["unknown"] == 11 and all("quantity_audit" in c for c in r["funded"]["scenarios"])'
           python -c 'import json; r = json.load(open("replayed.json")); assert r["feedback_review"]["unknown"] == 10 and all("funded_matches" in c for c in r["funded"]["scenarios"])'
           python -c 'import json; r = json.load(open("replayed.json")); assert r["swing"]["rsi_momentum"]["comparison"]["normal"]["adjusted"] == 0 and all("rsi_vs_refit" in case for case in r["funded"]["scenarios"])'
@@ -112,6 +113,10 @@ jobs:
           python -c 'import json; pairs = json.load(open("replayed.json"))["funded"]["scenarios"]; assert len(pairs) == 4 and all(p["complete"] and p["difference"]["net_change"] == 0 for p in pairs)'
           python -c 'import json; r = json.load(open("replayed.json")); assert not r["verified_accuracy"] and all(r[h]["latest"]["normal"]["all"]["completed"] > 0 and not r[h]["details"] for h in ("swing", "positional"))'
           python -c 'import json; w = json.load(open("replayed.json"))["swing"]["walk_forward"]; assert w["released_sales"] == 0 and w["normal"]["completed"] == 0 and not w["automatic_promotion"]'
+          stocklab demo --format horizon-replay --market uk --output thin > thin.json
+          thin_id=$(python -c 'import json; print(json.load(open("thin.json"))["study_id"])')
+          stocklab replay-horizons --evidence thin/demo.evidence.json --selector full --as-of 2025-12-31 --book thin/demo.forecast-book --study-id "$thin_id" --detail-limit 0 --funded-horizons --opening-cap > thin-replay.json
+          python -c 'import json; r = json.load(open("thin-replay.json")); swing = [s for s in r["funded"]["scenarios"] if s["horizon"]=="swing"]; assert len(swing)==2 and all(s["capped"]["complete"] and s["refit"]["ending_cash"] is None and s["capped_vs_refit"] is None and s["opening_audit"] is None and s["refit"]["halt"]["attempt"]["available_shares"]==5 and s["refit"]["halt"]["attempt"]["required_shares"]==10 for s in swing)'
           stock-pick-lab demo --market us --format interrupted --output gap > gap.json
           gap_id=$(python -c 'import json; print(json.load(open("gap.json"))["study_id"])')
           stock-pick-lab replay-horizons --evidence gap/demo.evidence.json --selector full --as-of 2025-12-31 --book gap/demo.forecast-book --study-id "$gap_id" --recover-sales --detail-limit 0 > gap-report.json

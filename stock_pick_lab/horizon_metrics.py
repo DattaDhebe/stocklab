@@ -9,6 +9,7 @@ from sys import float_info
 from .arithmetic import research_arithmetic
 from .evidence import _require
 from .replay import _wilson
+from .sale_integrity import check_receipt
 
 _HALF = Decimal("0.5")
 _OUTCOMES = ("net_pnl", "net_return", "gross_return", "sale_rise", "win")
@@ -20,12 +21,16 @@ def _check_exit(sale, *, funded=False):
     _require(type(reason) is str and (reason in ("target", "stop", "target_retry", "time")
                                       or funded and reason == "issuer_notice_exit"),
              "Invalid exit reason for completed sale")
-    if "attempts" in sale:
-        attempts = sale["attempts"]
-        _require(isinstance(attempts, list) and attempts and isinstance(attempts[-1], dict)
-                 and attempts[-1].get("reason") == reason and attempts[-1].get("blocked_by", True) is None
-                 and attempts[-1].get("date") == sale.get("day"),
-                 "Completed sale requires a matching unblocked exit")
+    # Compact statistical observations and closed account rows have no
+    # simulator trail. Never accept a partial trail as a compact observation.
+    detailed = ("attempts", "adjustments", "target_trigger_day", "retry_days", "planned_quantity",
+                "held_quantity", "initial_stop", "initial_target", "sale_labels", "label_available_at",
+                "target_refusal_received_at", "retry_opened_at", "buy_charges", "sell_charges", "charge_timing")
+    if any(k in sale for k in detailed) or not funded and any(
+            k in sale for k in ("entry", "exit", "entry_day", "quantity", "exit_quantity", "outlay")):
+        check_receipt(sale, funded=funded)
+    elif "exit_quantity" in sale:
+        _require(type(sale["exit_quantity"]) is int and sale["exit_quantity"] > 0, "Invalid exit quantity")
 
 
 def _number(value):

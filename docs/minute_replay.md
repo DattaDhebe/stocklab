@@ -33,6 +33,14 @@ an order or swapping inputs fails even when ending cash stays the same.
 Preserve the original report independently. A matching local digest
 cannot establish authenticity or when the record was made.
 
+Reports with `target_cap_version` equal to 1 apply the planned price
+ceiling to every [target attempt](minute_account.md#sales-and-missing-outcomes),
+including retries. The capped sale flows through fees, cash, training
+returns and test results in both pooled and individual accounts. Raw
+observations enter the event digest even when `--minute-limit 0` hides
+all event details. Keep reports produced by earlier releases with the
+matching implementation.
+
 ## Five execution scenarios
 
 Choose `--minute-policy` before looking at returns. The first eligible
@@ -56,7 +64,10 @@ traded price through its end by that minute's traded opening price.
 Require every close receipt by today's sizing decision. A missing
 opening trade or late window withholds the purchase. The cost case
 applies the average ratio to today's sizing price, rounds down to an
-accounting tick, then deducts both invoices on the proposed quantity.
+accounting tick and caps the result at the candidate's original target.
+The `cost_test` object retains the raw `mean_high_factor`, the capped
+`estimated_sale` in ticks and `estimated_net` in currency units after
+both invoices on the proposed quantity.
 An earlier high is an optimistic observation. It establishes neither
 available volume nor the ability to exit at that price.
 

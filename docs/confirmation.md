@@ -6,6 +6,10 @@ the same initial cash, original stock rankings and exchange sessions.
 The first portfolio uses the recorded forecasts. The second can decline
 a purchase when a forecast adjusted for earlier errors disagrees.
 
+To test a limit on the next opening, [compare the same closing
+reservations](opening_cap.md) under two entry rules. Follow the
+refusals and any replacement purchases on later dates.
+
 ## Run a fictional comparison
 
 [Install Stock Pick Lab](../README.md#try-a-fictional-market) and run this

@@ -79,7 +79,21 @@ An opening below the stop realizes the lower opening price. A clear opening
 above target uses the target. If both levels trade within one minute and
 their sequence is unknown, the stop wins precedence. A blocked protective
 sale retries at subsequent openings, keeping its original trigger and
-trigger minute. The realized retry price can differ from that level.
+trigger minute. A target retry receives the **lower of the traded opening
+and the original target**. A stop retry uses the traded opening.
+
+For a target of 110, an opening of 118 with insufficient volume produces
+no proceeds. If the first eligible retry opens at 125, the account credits
+110 per share before charges. An opening of 94 instead credits 94.
+The simulation computes the sale fee on the credited price. Both retry
+timing policies use this rule.
+
+Each target attempt keeps the planned `target` and the raw
+`observed_price` in ticks. Its `price_source` is `open` for a gap or
+retry and `high` for a touch within the minute. The high establishes a
+touch only. The event's `price` records the capped attempt, and only a
+filled sale changes cash. Without traded volume, the price, observation
+and source remain null.
 
 Keep the final 10 or 30 minutes for liquidation. Exclude late entries
 before ranking and attempt to sell at each five-minute opening during the

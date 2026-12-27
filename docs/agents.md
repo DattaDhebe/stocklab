@@ -233,6 +233,16 @@ against the fictional amounts and missing forecasts.
 The optional `--funded-horizons` flag also shows [shared cash effects](quantity_accounts.md).
 These options work together and alongside `--reactions` and `--paper-sales`.
 
+Add `--funded-horizons --opening-cap` to test a
+[maximum entry price](opening_cap.md) against the same signal dates. Ask your agent to use
+`replay_horizons()` with this request.
+
+> Which hypothetical orders did the cap refuse after slippage? For each
+> missing purchase, show the exact reason, whether it was a winner after
+> costs and which later purchase became possible. Separate the effect of
+> doubling costs on the original trades from changes in the trades themselves.
+> Report the number of closed sales, drawdown and any unresolved holdings.
+
 > Use pick_stocks with horizon swing and feedback_filter reviewed. Which stocks
 > have new reports and a change in estimated profit? Show both forecasts,
 > dates, stops and targets. Which estimates fell back to the old model?

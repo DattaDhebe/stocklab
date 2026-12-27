@@ -245,6 +245,7 @@ def _raw_ratio(view, ticker, levels, sale, terms):
     return ratio
 
 
+@research_arithmetic()
 def _settle(view, row, levels, day, period, terms, capital, retry):
     audit = coverage(view, row, day, period)
     boundary = None
@@ -262,7 +263,9 @@ def _settle(view, row, levels, day, period, terms, capital, retry):
     if sale["status"] == "completed":
         _check_exit(sale)
         exit_day = date.fromisoformat(sale["day"])
-        _require(exit_day in period and (boundary is None or exit_day < boundary[0]),
+        _require(sale["entry_day"] == period[0].isoformat() and exit_day in period
+                 and (sale["reason"] != "time" or exit_day == period[-1])
+                 and (boundary is None or exit_day < boundary[0]),
                  "Historical sale outside the observable window")
         ratio = _raw_ratio(view, row["ticker"], levels, sale, terms)
     return row, sale, audit["reason"], ratio

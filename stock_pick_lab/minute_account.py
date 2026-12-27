@@ -10,6 +10,7 @@ from math import isfinite
 from .evidence import _require
 
 _DECISION = timedelta(seconds=10)
+_SIZING_WAIT = 5
 
 
 @dataclass(frozen=True, slots=True)
@@ -138,7 +139,7 @@ class _Account:
                  and all(r.signal == i and r.ticker in self.session.rows for r in candidates),
                  "Duplicate or misplaced minute candidate")
         busy = self.order or self.held or self.free > self.at(i) + _DECISION
-        block = ("liquidation_window" if i + 5 + self.delay >= self.liquidate else
+        block = ("liquidation_window" if i + _SIZING_WAIT + self.delay >= self.liquidate else
                  "slot_busy" if busy else "daily_limit" if self.buys >= 3 else None)
         ranked, excluded = [], []
         for row in candidates:
@@ -247,23 +248,23 @@ class _Account:
         due = i >= self.liquidate and (i - self.liquidate) % 5 == 0
         protection = None
         if bar.volume and bar.low <= row.stop:
-            protection = "stop", row.stop
+            protection = "stop", row.stop, "low"
         elif bar.volume and bar.high >= row.target:
-            protection = "target", row.target
+            protection = "target", bar.high, "high"
         if held.retry:
-            trigger, price = held.retry, bar.open
+            attempt = held.retry, bar.open, "open"
         elif bar.volume and bar.open <= row.stop:
-            trigger, price = "stop", bar.open
+            attempt = "stop", bar.open, "open"
         elif bar.volume and bar.open >= row.target:
-            trigger, price = "target", row.target
+            attempt = "target", bar.open, "open"
         elif due:
-            trigger, price = "liquidation", bar.open
+            attempt = "liquidation", bar.open, "open"
         elif protection:
-            trigger, price = protection
+            attempt = protection
         else:
             return
-        reason = self._sale_attempt(i, used, bar, received, trigger, price)
-        if trigger == "liquidation" and protection:
+        reason = self._sale_attempt(i, used, bar, received, *attempt)
+        if attempt[0] == "liquidation" and protection:
             if reason == "liquidation_retry_not_yet_known":
                 # No eligible opening order. An independent standing stop or
                 # target can still trade within the minute at its own price.
@@ -274,11 +275,18 @@ class _Account:
                 if self.retry_after_receipt:
                     held.protection_receipt = received
 
-    def _sale_attempt(self, i, used, bar, received, trigger, price):
+    def _sale_attempt(self, i, used, bar, received, trigger, price, source):
         held = self.held
         row, qty = held.candidate, held.quantity
         capacity = bar.volume // 1000 - used
         reason, charge = None, 0
+        detail = {}
+        if trigger == "target":
+            # The original print can establish a touch or a worse retry.
+            # Only the planned price or less can enter the invoice and cash.
+            detail = {"target": row.target, "observed_price": price if bar.volume else None,
+                      "price_source": source if bar.volume else None}
+            price = min(price, row.target)
         attempted = held.triggered if held.retry else i
         after = held.retry_clock(trigger)
         if trigger == "liquidation" and held.liquidation_minute is not None:
@@ -306,11 +314,10 @@ class _Account:
                                    held.cost, held.available))
             self.free = max(self.free, held.available)
             self.held = None
-        detail = {}
         if self.retry_after_receipt:
-            detail = {"retry_after": after.isoformat() if after is not None else None,
-                      "retry_open": bar.open if after is not None and bar.volume else None,
-                      "opening_at": self.at(i).isoformat(), "received_at": received.isoformat()}
+            detail.update(retry_after=after.isoformat() if after is not None else None,
+                          retry_open=bar.open if after is not None and bar.volume else None,
+                          opening_at=self.at(i).isoformat(), received_at=received.isoformat())
         self.events.append(_event(row, i, "sell", "rejected" if reason else "filled", reason,
                                   quantity=qty, price=price, fee=charge, capacity=capacity, cash=self.cash,
                                   trigger=trigger, trigger_minute=attempted, available_at=held.available.isoformat(),
@@ -319,7 +326,7 @@ class _Account:
 
     def run(self):
         for i in range(105, self.length):
-            if self.pending and self.pending[0].signal + 5 == i:
+            if self.pending and self.pending[0].signal + _SIZING_WAIT == i:
                 self.size_order(i)
             if i in self.session.signals:
                 self.select(i, self.session.signals[i])

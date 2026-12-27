@@ -154,6 +154,8 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
             Read feedback_review for earlier positive calls, unknown tests and matched account outcomes.
             Inspect quantity_model for earlier sales and quantity_review for unsupported comparisons.
             Use quantity_audit on identical purchases and fixed_fill_stress to separate fees from changed trades.
+            For opening_review, explain order refusals using opening_audit. Compare capped_vs_refit with
+            refit_cost_stress separately. Only complete shared accounts support a full comparison.
             Check retry_after_receipt before comparing different retry clocks.
             For recovery, keep full paths separate from sales before a gap. Report unresolved
             holdings and separate the effect of adding sales from changing the forecast.

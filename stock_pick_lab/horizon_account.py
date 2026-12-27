@@ -9,10 +9,9 @@ from hashlib import sha256
 from .evidence import _require
 from .horizon_account_metrics import concentration, sales_summary
 from .horizon_allocation import allocate
-from .horizon_metrics import _check_exit
 from .horizon_position import HorizonPosition
 from .quantity_metrics import reprice
-from .sale_labels import _same, sale_labels
+from .sale_integrity import verify_funded
 from .snapshot import _encode
 
 _ZERO = Decimal(0)
@@ -31,19 +30,18 @@ class _Lot:
                 "exposure": self.position.value, "risk": self.plan["planned_stop_loss"]}
 
     def sale(self, result):
-        _check_exit(result, funded=True)
         p = self.position
+        verify_funded(p, result)
+        _require(self.signal == p._signal and self.row["ticker"] == p._lot.ticker
+                 and self.row["issuer"] == p._issuer, "Changed funded sale identity")
         with localcontext(prec=200):
             profit = p.proceeds - p.cost
             charges = p.cost - p.buy_gross + p.sale_charges
             # Reconcile against the actual debits and credits before releasing
             # cash. The account gross includes income, unlike the price label.
-            labels = sale_labels(buy_gross=p.buy_gross, sell_gross=p.sale_gross, buy_cost=p.cost - p.buy_gross,
-                                 sell_cost=p.sale_charges, settled_income=p.distributions)
-            _require(p.value == 0 and type(result.get("held_quantity")) is int and result["held_quantity"] == 0,
-                     "Completed sale retains exposure")
-            _require(p.cost > 0 and (profit > 0) is result["win"] and labels["price_rise"] is result["sale_rise"]
-                     and Decimal(labels["economic"]["net_pnl"]) == profit and _same(result.get("sale_labels"), labels),
+            labels = result["sale_labels"]
+            _require(p.cost > 0 and (profit > 0) is result["win"]
+                     and Decimal(labels["economic"]["net_pnl"]) == profit and Decimal(labels["charges"]) == charges,
                      "Inconsistent proceeds or sale labels")
             return {
                 **{k: self.row[k] for k in ("ticker", "issuer", "rank")},
@@ -57,12 +55,16 @@ class _Lot:
 class Account:
     """Simultaneous reservations use only the cash available at the signal close."""
 
-    def __init__(self, initial, terms, allocation, adverse, notices, method, detail, *, track=False, quantity_audit=None):
+    def __init__(self, initial, terms, allocation, adverse, notices, method, detail, *, track=False,
+                 quantity_audit=None, openings=None):
         self.initial = self.cash = self.equity = self.peak = initial
         self.terms, self.allocation = terms, allocation
         self.adverse, self.notices = adverse, notices
         self.confirmation = {"confirmed": "score", "refit": "refit", "rsi": "rsi", "feedback": "feedback",
-                             "quantity": "refit"}.get(method)
+                             "quantity": "refit", "capped": "refit"}.get(method)
+        self.openings = openings
+        self.capped = method == "capped"
+        _require(not self.capped or openings is not None, "Missing opening audit")
         self.quantity_audit = quantity_audit
         self.selection = "original" if self.confirmation else method
         self.lots, self.sales = [], []
@@ -72,7 +74,7 @@ class Account:
         self.days = self.considered = self.reserved = self.unfilled = 0
         self.reasons = Counter()
         self.events = deque(maxlen=detail)
-        self.trail = {} if track or quantity_audit is not None else None
+        self.trail = {} if track or quantity_audit is not None or openings is not None else None
         self._digest = sha256()
 
     def _event(self, day, row, reason, **data):
@@ -98,6 +100,13 @@ class Account:
         if self.halt:
             return
         day = view.as_of
+        # A late corporate action can expose a change of units even after a
+        # holding closed. Keep its original receipt and stop at discovery.
+        for ticker, ex_date in sorted(view.evidence._unresolved_actions):
+            if any(s["ticker"] == ticker and s["signal_date"] < str(ex_date) <= s["day"] for s in self.sales):
+                self.stop(day, "disputed_sale_action", ticker)
+                self.halt["ex_date"] = str(ex_date)
+                return
         results = []
         for lot in self.lots:
             notice = lot.entered and self._flag(lot.row, view.sessions[-2])
@@ -116,6 +125,8 @@ class Account:
             for lot, result in results:
                 status, reason = result["status"], result["reason"]
                 position = lot.position
+                if self.openings is not None and not lot.entered:
+                    self.openings.observe(view, lot, result)
                 if status == "unfilled":
                     _require(not lot.entered, "Cannot cancel an existing holding")
                     self.unfilled += 1
@@ -131,7 +142,7 @@ class Account:
                                 quantity=result["quantity"], debit=float(position.cost))
                 if status == "completed":
                     sale = lot.sale(result)
-                    if self.quantity_audit is not None and self.terms.multiple == 1:
+                    if (self.quantity_audit is not None or self.openings is not None) and self.terms.multiple == 1:
                         sale["repriced"] = reprice(position, result, self.terms)
                     self.sales.append(sale)
                     self.cash += position.proceeds
@@ -196,7 +207,10 @@ class Account:
                 continue
             commitment += plan["reserved"]
             _require(commitment <= self.cash, "Overcommitted cash")
-            position = HorizonPosition(row, day, period, self.terms, plan, row["levels"], adverse=self.adverse)
+            position = HorizonPosition(row, day, period, self.terms, plan, row["levels"],
+                                       adverse=self.adverse, opening_cap=self.capped)
+            if self.openings is not None:
+                self.openings.reserve(day, row, plan)
             self.lots.append(_Lot(row, plan, day, position))
             self.reserved += 1
             self._event(day, row, "reservation", quantity=plan["quantity"], reserved=float(plan["reserved"]),

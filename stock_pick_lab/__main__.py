@@ -203,6 +203,8 @@ def parser():
                              help="Test earlier positive calls against the unmodified score refit")
             sub.add_argument("--quantity-model", action="store_true",
                              help="Price a proposed quantity using earlier years of protected sales")
+            sub.add_argument("--opening-cap", action="store_true",
+                             help="With --funded-horizons, test refusing entries above the adjusted signal close")
             sub.add_argument("--peer-momentum", action="store_true",
                              help="Compare frozen forecasts with prior market and peer momentum corrections")
             sub.add_argument("--rsi-momentum", action="store_true",
@@ -508,7 +510,7 @@ def run(args):
                 funding = FundingOptions(allocation=args.allocation or "rank", stop=args.stop_case or "standard",
                                          review=args.review_delay or "first_close", notices=args.notices,
                                          split_on=args.split_on, grid=args.scenario_grid)
-            elif any((args.scenario_grid, args.notices, args.allocation, args.review_delay,
+            elif any((args.opening_cap, args.scenario_grid, args.notices, args.allocation, args.review_delay,
                       args.stop_case, args.split_on)):
                 raise ValueError("Use --funded-horizons with shared account options")
         comparison = None
@@ -525,6 +527,7 @@ def run(args):
                                          recover_sales=args.recover_sales, rsi_momentum=args.rsi_momentum,
                                          positive_feedback=args.positive_feedback, _feedback_index=feedback_index,
                                          quantity_model=args.quantity_model, _quantity_index=quantity_index,
+                                         opening_cap=args.opening_cap,
                                          retry_after_receipt=args.retry_after_receipt,
                                          detail_limit=args.detail_limit if args.detail_limit is not None else 20)
             if args.command == "replay-horizons":

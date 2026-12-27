@@ -298,7 +298,7 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
                     reservation_set_id: str | None = None, funding: FundingOptions | None = None,
                     peer_momentum: bool = False, recover_sales: bool = False, rsi_momentum: bool = False,
                     retry_after_receipt: bool = False, positive_feedback: bool = False, _feedback_index=None,
-                    quantity_model: bool = False, _quantity_index=None) -> dict:
+                    quantity_model: bool = False, _quantity_index=None, opening_cap: bool = False) -> dict:
     """Check original ranked names on two historical evidence vintages. No change to forward grades."""
     _require(isinstance(market, EvidenceMarket) and isinstance(history, ForecastHistory)
              and history.horizon_models_id, "Supply a dated book with frozen horizon forecasts")
@@ -310,7 +310,9 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
     _require(type(positive_feedback) is bool, "Expected an explicit positive feedback flag")
     _require(type(quantity_model) is bool and (quantity_model or _quantity_index is None),
              "Expected an explicit quantity model flag")
-    recover_sales = recover_sales or rsi_momentum or positive_feedback or quantity_model
+    _require(type(opening_cap) is bool and (not opening_cap or isinstance(funding, FundingOptions)),
+             "Opening price comparison requires funded accounts and an explicit boolean")
+    recover_sales = recover_sales or rsi_momentum or positive_feedback or quantity_model or opening_cap
     market = market.reproject()
     history.check_horizon_calendar(market)
     dates = market.sessions
@@ -327,7 +329,7 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
         orders = _quantity_index if _quantity_index is not None else QuantityIndex()
         pools = build_pools(market, history, retry_after_receipt=retry_after_receipt)
     plan = ()
-    if positive_feedback or quantity_model:
+    if positive_feedback or quantity_model or opening_cap:
         calendar = tuple(market.evidence._source.calendar)
         plan = tuple(calendar[i] for i in history.planned_indexes)
     feedback_year = plan[0].year if positive_feedback else None
@@ -435,7 +437,12 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
                                              original_span=history.horizon_calendar_sessions,
                                              replay_id=identifier, peer_momentum=peer_momentum,
                                              recover_sales=recover_sales, rsi_momentum=rsi_momentum,
-                                             positive_feedback=positive_feedback, quantity_pools=pools)
+                                             positive_feedback=positive_feedback, quantity_pools=pools,
+                                             opening_cap=opening_cap)
+    if opening_cap:
+        from .opening_review import review_opening
+
+        report["opening_review"] = review_opening(report, schedule=plan)
     if orders is not None:
         from .quantity_review import review_quantity
 

@@ -62,8 +62,12 @@ class _Position:
     """Entry quantity is immutable after purchase. Held shares can change at ex-dates."""
 
     def __init__(self, view, row, signal, period, terms, capital, levels, *, fixed_quantity=None,
-                 retry_after_receipt=False):
+                 retry_after_receipt=False, opening_cap=False):
         _require(type(retry_after_receipt) is bool, "Expected an explicit target retry timing flag")
+        _require(type(opening_cap) is bool, "Expected an explicit opening price flag")
+        self.opening_cap = opening_cap
+        self.entry_open = self.executed_price = self.exit_reason = None
+        self.execution_trace = []
         self.retry_after_receipt = retry_after_receipt
         self.refusal = None
         self.view, self.terms = view, terms
@@ -147,6 +151,7 @@ class _Position:
     def enter(self, bar):
         terms = self.terms
         opening = _decimal(bar.open)
+        self.entry_open = Fraction(opening)
         entry = opening * (1 + terms.slip)
         band = self.price * Fraction(_GAP)
         if abs(Fraction(opening) - self.price) > band:
@@ -172,6 +177,10 @@ class _Position:
         if (bar.high == bar.low or not bar.volume
                 or _limited(self.view, self.ticker, bar.date, opening, entry)):
             return self.end("entry_locked_or_limited")
+        # The optional account keeps the original reservation. The ex-date
+        # reference is exact even when a split yields a recurring fraction.
+        if self.opening_cap and self.entry_open * (1 + Fraction(terms.slip)) > self.price:
+            return self.end("above_signal_close", "unfilled")
         if qty > bar.volume // 100:
             return self.end("entry_capacity", "unfilled")
         buy = entry * qty * terms.scale
@@ -186,6 +195,7 @@ class _Position:
         return None
 
     def settle(self, price, reason, same_session):
+        self.executed_price, self.exit_reason = price, reason
         terms = self.terms
         value = price * self.shares * Fraction(terms.scale)
         gross = _money(value)
@@ -261,6 +271,7 @@ class _Position:
             "target_capped": opening > self.target, "target_cap_per_share": float(max(0, opening - self.target)),
             "available_shares": available, "required_shares": self.shares, "blocked_by": blocker, **timing,
         })
+        self.execution_trace.append(dict(self.result["attempts"][-1]))
         if not blocker:
             sale = self.settle(price, reason, first)
             if timing and sale["status"] == "completed":
@@ -310,6 +321,9 @@ def _simulate(view, row, signal, period, terms, capital, levels, *, interrupt_at
             reason = "interrupted_holding" if position.shares else "interrupted_before_entry"
             return position.end(interrupt_at[1] or reason)
         if result := position.session(previous, day, day == period[0], day == period[-1]):
+            if result["status"] == "completed":
+                from .sale_integrity import verify_sale
+                verify_sale(position, result, period)
             return result
         previous = day
     raise AssertionError("A full horizon must settle or report an unavailable exit")

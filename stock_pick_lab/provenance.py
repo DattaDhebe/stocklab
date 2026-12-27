@@ -17,6 +17,7 @@ _MODULES = (
     "horizon_recovery", "horizon_recovery_metrics", "horizon_replay", "horizon_sale",
     "horizon_walk", "horizons", "intraday", "minute_account", "minute_panel", "minute_replay",
     "notices", "paper_sales", "peer_context", "peer_learning", "peer_metrics", "profit_metrics", "profit_reference",
+    "opening_audit", "opening_review", "sale_integrity",
     "positive_feedback", "positive_metrics", "provenance", "ranking", "reaction_prices", "reactions", "replay",
     "quantity_accounts", "quantity_fits", "quantity_metrics", "quantity_overlap", "quantity_picks", "quantity_review",
     "research", "rsi_metrics", "rsi_momentum", "sale_labels", "sectors", "shortlist", "snapshot",

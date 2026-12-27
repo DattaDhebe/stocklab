@@ -13,8 +13,10 @@ from .funded_matches import check_offer, match_accounts
 from .horizon_account import Account
 from .horizon_account_metrics import compare_sales
 from .notices import _schedule
+from .opening_audit import OpeningLedger, attach_refusals, compare_openings
 from .quantity_accounts import QuantityAudit, check_inputs
 from .quantity_metrics import attach_stress
+from .research import protection_levels
 from .validation import _digest
 
 _POLICY = "confirmed-horizon-accounts-v1"
@@ -27,6 +29,7 @@ _REFIT = ("confirmed", "refit")
 _RSI = ("refit", "rsi")
 _FEEDBACK = ("refit", "feedback")
 _QUANTITY = ("refit", "quantity")
+_CAP = ("refit", "capped")
 _JUDGMENTS = {"kept", "abstained", "profit_above_sale_rise", "at_prior", "below_prior", "below_half"}
 
 
@@ -46,7 +49,25 @@ def _account_checks(before, after, *, require_sales=False):
     }
 
 
-def _check_judgments(rows, peer_momentum, recover_sales, rsi_momentum, positive_feedback, period, quantity_model):
+def _check_signals(view, rows):
+    """Use the original session's price, identity and adjusted history for every funded offer."""
+    history_by_ticker = view.signal_series(len(view.sessions) - 1) if rows and view.evidence.actions else view.series
+    for row in rows:
+        ticker = row.get("ticker")
+        history = history_by_ticker.get(ticker, {})
+        window = [_bar_at(history, ticker, d) for d in view.sessions[-15:]]
+        _require(len(window) == 15 and None not in window
+                 and row.get("issuer") == view.evidence.issuers.get(ticker)
+                 and row.get("close") == window[-1].close and row.get("volume") == window[-1].volume
+                 and row.get("lot_size") == view.evidence.lots.get(ticker),
+                 "Funded offer differs from the original signal")
+        levels = protection_levels(window, 3 if view.selector == "full" else 2)
+        _require(row.get("levels") == levels and (row.get("stop"), row.get("target")) == tuple(map(float, levels)),
+                 "Protection differs from the original signal")
+
+
+def _check_judgments(rows, peer_momentum, recover_sales, rsi_momentum, positive_feedback, period, quantity_model,
+                     opening_cap=False):
     """Validate the shared shortlist before any account can filter a rank away."""
     previous = 0
     seen = set()
@@ -61,7 +82,7 @@ def _check_judgments(rows, peer_momentum, recover_sales, rsi_momentum, positive_
                      "Expected explicit original, score and refit judgments")
         if rsi_momentum:
             _require(type(row.get("rsi")) is str and row["rsi"] in _JUDGMENTS, "Expected an explicit RSI judgment")
-        if positive_feedback or quantity_model:
+        if positive_feedback or quantity_model or opening_cap:
             _require(row["ticker"] not in seen, "Duplicate funded offer")
             seen.add(row["ticker"])
         if quantity_model:
@@ -111,16 +132,18 @@ class _Pair:
         self.due = days[self.end] if self.end < len(days) else None
         self.benchmark = replace(terms, benchmark_gross=capital) if terms.charges else terms
         self.index_open = self.index_close = self.common = self.through = None
-        self.common_by_pair = {pair: None for pair in (_REFIT, _RSI, _FEEDBACK, _QUANTITY) if pair[1] in methods}
+        self.common_by_pair = {p: None for p in (_REFIT, _RSI, _FEEDBACK, _QUANTITY, _CAP) if p[1] in methods}
         self.index_gap = False
         match = ("feedback" in methods and allocation == "rank" and stop == "standard"
                  and review in ("first_close", "none"))
         self.samples = [] if match else None
         self.quantity = ({name: QuantityAudit(quantity_pools, horizon, terms, first_year, name == "quantity", detail)
                           for name in _QUANTITY} if quantity_pools is not None else {})
+        self.detail = detail
         self.books = {
             name: Account(capital, terms, allocation, stop == "adverse", notices, name, detail,
-                          track=match and name in _FEEDBACK, quantity_audit=self.quantity.get(name))
+                          track=match and name in _FEEDBACK, quantity_audit=self.quantity.get(name),
+                          openings=OpeningLedger(name == "capped") if "capped" in methods and name in _CAP else None)
             for name in methods
         }
 
@@ -203,6 +226,10 @@ class _Pair:
                     change["checks"] = _account_checks(before, after, require_sales=new != "rsi")
                 if new == "quantity":
                     change["checks"]["at_least_control_net"] = after.cash >= before.cash if after.sales else None
+                if new == "capped":
+                    change["checks"] = _account_checks(before, after)
+            if new == "capped":
+                extra["opening_audit"] = compare_openings(self.books[old], self.books[new], change, self.detail)
             extra[new + "_last_common_close"] = common
             extra[f"{new}_vs_{old}"] = change
         if self.samples is not None:
@@ -227,19 +254,22 @@ def _notices(view, path):
 @research_arithmetic()
 def compare_accounts(market, schedule, offers, lengths, terms, capital, options, detail_limit, opened,
                      *, original_span=None, replay_id=None, peer_momentum=False, recover_sales=False,
-                     rsi_momentum=False, positive_feedback=False, quantity_pools=None):
+                     rsi_momentum=False, positive_feedback=False, quantity_pools=None, opening_cap=False):
     """Replay original and confirmed batches with optional alternative accounts."""
     _require(isinstance(options, FundingOptions) and schedule, "Expected a planned funded comparison")
     _require(type(peer_momentum) is bool, "Expected an explicit peer momentum flag")
     _require(type(recover_sales) is bool, "Expected an explicit sale recovery flag")
     _require(type(rsi_momentum) is bool, "Expected an explicit RSI momentum flag")
     _require(type(positive_feedback) is bool, "Expected an explicit positive feedback flag")
+    _require(type(opening_cap) is bool, "Expected an explicit opening price flag")
     quantity_model = quantity_pools is not None
-    if quantity_model:
-        _require(callable(getattr(quantity_pools, "estimate", None)) and terms.keys() == {"normal", "doubled"}
+    if quantity_model or opening_cap:
+        _require(terms.keys() == {"normal", "doubled"}
                  and terms["normal"].multiple == 1 and replace(terms["normal"], multiple=2) == terms["doubled"],
-                 "Supply annual quantity estimates and matched ordinary and doubled terms")
-    recover_sales = recover_sales or rsi_momentum or positive_feedback or quantity_model
+                 "Supply matched ordinary and doubled terms")
+    if quantity_model:
+        _require(callable(getattr(quantity_pools, "estimate", None)), "Supply annual quantity estimates")
+    recover_sales = recover_sales or rsi_momentum or positive_feedback or quantity_model or opening_cap
     methods = _BASELINE + (_MOMENTUM if peer_momentum else ()) + (("refit",) if recover_sales else ())
     if rsi_momentum:
         methods += ("rsi",)
@@ -247,10 +277,13 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
         methods += ("feedback",)
     if quantity_model:
         methods += ("quantity",)
+    if opening_cap:
+        methods += ("capped",)
     days = tuple(market.evidence._source.calendar)
     if original_span is not None:
         days = days[:schedule[0] + original_span]
     cohorts = _cohorts(days, schedule, options.split_on)
+    scheduled = frozenset(schedule)
     notices, active = _notices(market, options.notices)
     primary = (options.allocation, options.stop, options.review if options.notices else "none")
     variants = list(product(_ALLOCATIONS, _STOPS, active)) if options.grid else [primary]
@@ -267,12 +300,13 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
         # Project once for all portfolios and discard after this session.
         view = market.at(i).market(market.min_turnover, selector=market.selector)
         periods = {name: days[i + 1:i + length + 1] for name, length in lengths.items()}
-        if peer_momentum or recover_sales:
-            for name in lengths:
-                if offers[name].get(i) is not None:
+        for name in lengths:
+            if offers[name].get(i) is not None and i in scheduled:
+                _check_signals(view, offers[name][i])
+                if peer_momentum or recover_sales:
                     _check_judgments(offers[name][i], peer_momentum, recover_sales, rsi_momentum,
                                      positive_feedback, periods[name] if i + lengths[name] < mature else None,
-                                     quantity_model)
+                                     quantity_model, opening_cap)
         cache = {}
         for pair in pairs:
             if pair.first <= i <= pair.end:
@@ -283,11 +317,16 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
     scenarios = [pair.report() for pair in pairs]
     if quantity_model:
         attach_stress(pairs, scenarios)
+    if opening_cap:
+        attach_refusals(pairs, scenarios)
     split = str(options.split_on) if options.split_on else None
     identity = _digest([_POLICY, replay_id, market.evidence.input_id, capital, notices, split,
                         [[p.settings, case["due"], case["benchmark_return_pct"],
                           *[(case[k]["ledger_id"], case[k]["halt"]) for k in p.books]]
                          for p, case in zip(pairs, scenarios, strict=True)]])
+    if opening_cap:
+        identity = _digest([identity, "slipped-opening-cap-v1",
+                            [(s["opening_audit"] or {}).get("digest") for s in scenarios]])
     report = {
         "policy": _POLICY, "comparison_id": identity, "initial_cash": capital, "currency": market.evidence.currency,
         "notice_count": len(notices), "notice_input_supplied": options.notices is not None,
@@ -335,4 +374,10 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
             "Quantity tests the proposed shares at doubled costs after refit confirmation. An unavailable "
             "estimate withholds the proposal and the account comparison. Fixed fills need not remain affordable."
         )
+    if opening_cap:
+        report["opening_cap"] = True
+        report["limitations"].append(
+            "Capped entries require the slipped opening to be at or below the action-adjusted signal close. "
+            "Compare completed accounts with refit. A refusal can change later positions and cash. "
+            "Repricing the original fills does not establish availability or profitability.")
     return report

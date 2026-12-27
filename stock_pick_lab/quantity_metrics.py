@@ -8,22 +8,19 @@ from .economics import _sensitivity_bill
 from .evidence import _require
 from .horizon_account_metrics import _value
 from .horizon_sale import _money
+from .sale_integrity import verify_funded
 
 
 @research_arithmetic()
 def reprice(position, result, ordinary):
     """Double expenses on the same quantities and raw prices with the original settlement timing."""
+    verify_funded(position, result)
+    _require(ordinary == position._lot.terms and ordinary.multiple == 1, "Expected ordinary sale terms")
     stressed = replace(ordinary, multiple=2)
     first, second = Fraction(ordinary.slip), Fraction(stressed.slip)
     raw_buy = Fraction(position.buy_gross) / (1 + first)
-    raw_sale = Fraction(position.sale_gross) / (1 - first)
-    # A capped target or intraday stop can be a recurring fraction. Recover
-    # the exact adjusted trigger before rounding the stressed bill afresh.
-    for level in (position._lot.stop, position._lot.target):
-        candidate = level * result["exit_quantity"] * Fraction(ordinary.scale)
-        if _money(candidate * (1 - first)) == position.sale_gross:
-            raw_sale = candidate
-            break
+    # Use the verified execution before any rounding of an adjusted trigger.
+    raw_sale = position._lot.executed_price * result["exit_quantity"] * Fraction(ordinary.scale) / (1 - first)
     buy, sale = _money(raw_buy * (1 + second)), _money(raw_sale * (1 - second))
     debit = _sensitivity_bill(stressed, "buy", buy).total
     same = result["entry_day"] == result["day"]
