@@ -226,6 +226,12 @@ after the requested date.
   with the same session schedule. Relative strength uses 64 aligned closes,
   comparing split-only stock growth with index growth over 63 sessions.
   Missing sector history leaves that comparison empty.
+* **Second market index.** For a two-index market check, set the optional
+  top-level `market_index` to a distinct uppercase code such as
+  `INDEX:SECOND`. Supply this index's raw bars on the same venue calendar.
+  The check needs 253 consecutive sessions for both indices. It does not
+  reuse an earlier price or substitute a sector index. A file without both
+  roles still supports ordinary research. Its two-index check is unavailable.
 * **Revisions.** Append changed bars with `revision` starting at zero by
   default, then 1, 2 and so on with strictly later receipts. Identical
   duplicates keep the earliest receipt. A gap, a tied revision clock or a
@@ -357,6 +363,69 @@ time falls inside the lookback. Once all those times are outside, other
 stories can contribute again. Claims on another ticker or an unrelated
 issuer's distinct story never supply a score.
 
+### Track changes to a published statement
+
+For a filing or scored story backed by a specific document, you can
+record the original notice and the bytes received. Start with the
+[small fictional file](#check-a-small-example). This example adds one
+reviewed quarterly statement.
+
+```python
+import hashlib
+import json
+from pathlib import Path
+
+data = json.loads(Path("private/market.json").read_bytes())
+body = b"Fictional quarterly revenue 100 and net profit 12"
+notice = dict(ticker="XLON:007.A", issuer="COMPANY7",
+              publication_id="bulletin-12", document_id="quarter-three",
+              published_at="2025-12-24T10:00:00Z")
+receipt = dict(document_id=notice["document_id"], received_at="2025-12-24T10:05:00Z",
+               sha256=hashlib.sha256(body).hexdigest())
+claim_time = "2025-12-24T10:08:00Z"
+data["filing_documents"] = [receipt]
+data["filing_notices"] = [dict(notice, received_at=claim_time)]
+data["filings"] = [{
+    **notice, **receipt, "verification_received_at": claim_time,
+    "reviewed_at": "2025-12-24T10:15:00Z", "period_end": "2025-09-30",
+    "period": "quarter", "scope": "group", "basis": "local", "currency": "GBP",
+    "revenue": 100, "net_profit": 12
+}]
+with open("private/linked.evidence.json", "x", encoding="utf-8") as out:
+    json.dump(data, out)
+```
+
+```sh
+stock-pick-lab analyze --evidence private/linked.evidence.json --as-of 2025-12-24 --ticker XLON:007.A
+```
+
+The filing's profit margin is 0.12. To see a replacement, append
+`dict(receipt, received_at="2025-12-24T12:39:00Z", sha256=hashlib.sha256(b"amended").hexdigest())`
+to `filing_documents` before saving a **new** file. At the 12:40 decision,
+the original statement is unavailable.
+
+* Keep a stable opaque `document_id` for each source location and
+  `publication_id` for each distinct publication. No paths or URLs are
+  required. Hash the actual bytes received. Record changed bodies even
+  if parsing failed. A failed request without bytes adds no document.
+* With these fields, a filing or score must include all three identifiers
+  (`publication_id`, `document_id`, `sha256`) plus the exact body receipt
+  in `received_at` and exact successful notice receipt in
+  `verification_received_at`. The notice must match the ticker, issuer,
+  publication time and identifiers. A later revision cannot drop this link.
+  The reader checks supplied receipt claims and never fetches a document.
+* Contradictory issuers or tickers on the same publication, simultaneous
+  first observations of competing versions, or different bytes at the same
+  location at or after the selected receipt can invalidate that evidence.
+  Repeating the original bytes cannot clear an intervening change. Append
+  a reviewed revision with a fresh receipt to resolve a replacement.
+  A dispute known only later leaves earlier decisions intact.
+* A change to the comparison period suppresses year-over-year metrics
+  while preserving current ratios. Agent updates give
+  `filing_issue_known_at` for a source dispute. For valid growth figures,
+  use `comparison_known_at` if present. A later review of the prior period
+  can change growth without renewing the current filing's `known_at` or age.
+
 ## Reproducibility
 
 `data-health` counts complete histories per listing. At least one listing
@@ -443,12 +512,20 @@ beyond the sixth must be zeros.
 | `pending` | A receipt arrived but the first review is unfinished. Withhold the sector and index. |
 | `current` | The latest completed review for this ticker and issuer is still valid. A pending replacement leaves it in force. |
 | `expired` | The last review reached its expiry. Older classifications stay retired. |
-| `conflict` | Reviews at the latest review time disagree about sector, index or expiry. Resolve the conflict with a later review. |
+| `conflict` | Reviews at the latest review time disagree about sector, index or expiry, or a review disputes the listed issuer. Resolve the conflict with a later review. |
 
 `data-health` shows state counts under `evidence.sector_reviews` for
-listings with matching receipts. Pending, expired and conflicting states
+listings with applicable receipts. Pending, expired and conflicting states
 block new shared portfolio allocations. An independent price signal may
 still be visible. Check both dates using [stock picks](picks.md).
+
+For the same ticker, a completed review naming a different issuer during
+the current listing interval puts the classification in dispute. A
+review from before the listing began cannot trigger this check. A tie
+between issuers or an expiry cannot settle it. Supply a later review
+for the listed issuer. A disputed holding cannot establish room for
+additional sector exposure. The [notice comparison](notices.md#when-another-review-names-a-different-issuer)
+also checks identity at each review close.
 
 ## Preserve payment and action receipts
 

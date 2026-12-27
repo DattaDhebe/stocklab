@@ -11,7 +11,7 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
           quotes: dict | None = None, horizon_replay: dict | None = None, reactions: dict | None = None,
           sales: dict | None = None, minute_replay: dict | None = None, feedback_index=None,
           quantity_index=None, forecast_review: dict | None = None, capacity_enabled: bool = False,
-          risk: dict | None = None, renames: dict | None = None) -> None:
+          risk: dict | None = None, renames: dict | None = None, market_context: bool = False) -> None:
     try:
         from mcp.server.fastmcp import FastMCP
         from mcp.types import ToolAnnotations
@@ -20,6 +20,17 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
         from . import tool_results as schema
     except ImportError as error:
         raise ValueError('Install the server extra with python -m pip install ".[mcp]"') from error
+
+    extra = {}
+    pick_schema, overview_schema = schema.Picks, schema.Overview
+    if market_context:
+        from .market_filter import current_conditions
+
+        extra["market_conditions"] = current_conditions(market)
+        pick_schema = create_model("MarketPicks", __base__=schema.Picks,
+                                   market_conditions=(schema.MarketContext, ...))
+        overview_schema = create_model("MarketOverview", __base__=schema.Overview,
+                                       market_conditions=(schema.MarketContext, ...))
 
     server = FastMCP("Stock Pick Lab", log_level="WARNING", instructions=(
         "Use data_health and market_overview first. Quote the data date, scope and limitations. "
@@ -233,6 +244,9 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
         if "recency_review" in horizon_replay:
             replay_schema = create_model("Recency" + replay_schema.__name__, __base__=replay_schema,
                                          recency_review=(schema.HistoricalReview, ...))
+        if "market_review" in horizon_replay:
+            replay_schema = create_model("Market" + replay_schema.__name__, __base__=replay_schema,
+                                         market_review=(schema.MarketReview, ...))
         saved_replay = replay_schema.model_validate(horizon_replay)
 
         @server.tool(annotations=readonly)
@@ -250,6 +264,8 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
             on identical purchases and spacing_attribution for the separate effects on account cash.
             For recency_review, compare recent against spaced. Report effective dates, adjusted sales,
             probability errors and recency_matches on each account's own purchases. Check recent_vs_spaced.
+            In market_review, use prior_market as the primary test and same_market as a sensitivity check.
+            Keep refused proposals separate from missing market evidence in market_checks.
             For gross_correction, check gross_review and compare gross_fit against spaced. Inspect
             order_review for proposed shares, costs and refusals before explaining an idle account.
             For stop_review compare stop_fit with both spaced and gross_fit. Report adjusted sales,
@@ -270,9 +286,9 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
             return saved_replay
 
     @server.tool(annotations=readonly)
-    def market_overview() -> schema.Overview:
+    def market_overview() -> overview_schema:
         """Describe the configured exchange, data quality and market breadth at the last close."""
-        return schema.Overview.model_validate(market.overview())
+        return overview_schema.model_validate({**market.overview(), **extra})
 
     @server.tool(annotations=readonly)
     def screen_stocks(limit: StrictInt = 5) -> schema.Screen:
@@ -297,7 +313,7 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
                     compare_sessions: StrictInt | None = None, report_days: StrictInt = 120, news_days: StrictInt = 7,
                     min_rise_probability: StrictFloat | None = None, reward_risk: StrictFloat = 2.0,
                     capital: StrictFloat = 100000.0, cost_bps: StrictFloat | None = None,
-                    gross_move_pct: StrictFloat | None = None) -> schema.Picks:
+                    gross_move_pct: StrictFloat | None = None) -> pick_schema:
         """Compare latest and prior signals, filings and news. Inspect one ticker or filter the full market.
 
         Use updated for events since the comparison date. Only recorded forecasts have probabilities.
@@ -349,7 +365,7 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
         )
         if affordable_first:
             schema.Affordability.model_validate(result["affordability"])
-        return schema.Picks.model_validate(attach_quotes(result, quotes))
+        return pick_schema.model_validate({**attach_quotes(result, quotes), **extra})
 
     @server.tool(annotations=readonly)
     def analyze_stock(ticker: str) -> schema.Analysis:

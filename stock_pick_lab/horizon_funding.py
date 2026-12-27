@@ -3,7 +3,7 @@
 from dataclasses import dataclass, replace
 from datetime import date
 from fractions import Fraction
-from itertools import product
+from itertools import pairwise, product
 from pathlib import Path
 
 from . import spacing_metrics
@@ -15,6 +15,7 @@ from .funded_matches import check_offer, match_accounts
 from .gross_correction import check_estimate, match_returns
 from .horizon_account import Account
 from .horizon_account_metrics import compare_sales
+from .market_filter import TIMINGS, FilterHistory, MarketDecisions
 from .notices import _schedule
 from .opening_audit import OpeningLedger, attach_refusals, compare_openings
 from .quantity_accounts import QuantityAudit, check_inputs
@@ -174,7 +175,7 @@ class _Pair:
         self.benchmark = replace(terms, benchmark_gross=capital) if terms.charges else terms
         self.index_open = self.index_close = self.common = self.through = None
         pairs = (_REFIT, _RSI, _FEEDBACK, _DEVIATION, _QUANTITY, _CAP, *_SPACING_PAIRS, _GROSS, *_STOP_PAIRS,
-                 _RECENCY)
+                 _RECENCY, *(("original", k) for k in TIMINGS))
         self.common_by_pair = {p: None for p in pairs if p[1] in methods}
         self.forecasts = {} if "deviation" in methods or "spaced" in methods else None
         self.index_gap = False
@@ -185,10 +186,14 @@ class _Pair:
                           for name in _QUANTITY} if quantity_pools is not None else {})
         self.detail = detail
         self.order_review = order_review
+        self.filters = {k: MarketDecisions(k) for k in TIMINGS if k in methods}
         self.books = {
-            name: Account(capital, terms, allocation, stop == "adverse", notices, name, detail,
+            name: Account(capital, terms, allocation, stop == "adverse", notices,
+                          "original" if name in self.filters else name, detail,
+                          omission=self.filters[name].veto if name in self.filters else None,
                           order_review=order_review or (dependence and name == "spaced"),
-                          track=(match and name in _FEEDBACK) or (dependence and name == "spaced"),
+                          track=(match and name in _FEEDBACK) or (dependence and name == "spaced")
+                          or name in self.filters or (name == "original" and bool(self.filters)),
                           quantity_audit=self.quantity.get(name),
                           openings=OpeningLedger(name == "capped") if "capped" in methods and name in _CAP else None)
             for name in methods
@@ -203,7 +208,7 @@ class _Pair:
                    "completed": len(self.books[name].sales)} for name in names
         }}
 
-    def step(self, i, view, batch, period, opened, cache):
+    def step(self, i, view, batch, period, opened, cache, conditions=None):
         day = view.as_of
         self.through = day
         if i > self.first:
@@ -248,6 +253,9 @@ class _Pair:
                 if name in self.books:
                     revised[name] = [row[key].corrected for row in rows]
             rows = [{k: v for k, v in row.items() if k not in excluded} for row in rows]
+        if not gap:
+            for gate in self.filters.values():
+                gate.observe(self.books["original"], day, rows, conditions)
         for name, book in self.books.items():
             if gap:
                 book.stop(day, gap)
@@ -288,7 +296,8 @@ class _Pair:
                 before, after = self.books[old], self.books[new]
                 change.update(return_change_pp=float(100 * (after.cash - before.cash) / before.initial),
                               max_drawdown_change_pp=float(100 * (after.drawdown - before.drawdown)))
-                if new in ("rsi", "feedback", "deviation", "quantity", "delayed", "spaced", "gross_fit", "recent"):
+                if new in ("rsi", "feedback", "deviation", "quantity", "delayed", "spaced", "gross_fit", "recent",
+                           *TIMINGS):
                     change["checks"] = _account_checks(before, after, require_sales=new != "rsi")
                 if new == "quantity":
                     change["checks"]["at_least_control_net"] = after.cash >= before.cash if after.sales else None
@@ -299,6 +308,12 @@ class _Pair:
             label = f"{new}_vs_{old}" if (old, new) == ("refit", "spaced") or new == "stop_fit" else new
             extra[label + "_last_common_close"] = common
             extra[f"{new}_vs_{old}"] = change
+        if self.filters:
+            extra["market_checks"] = {
+                name: gate.report(self.books["original"], self.books[name],
+                                  extra[name + "_vs_original"] is not None, self.detail)
+                for name, gate in self.filters.items()
+            }
         if self.samples is not None:
             extra["funded_matches"] = match_accounts(self.samples, self.settings["costs"], self.books, accounts)
         if "deviation" in self.books:
@@ -337,7 +352,7 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
                      *, original_span=None, replay_id=None, peer_momentum=False, recover_sales=False,
                      rsi_momentum=False, positive_feedback=False, quantity_pools=None, opening_cap=False,
                      forecast_deviation=False, training_spacing=False, gross_correction=False, order_review=False,
-                     account_dependence=False, stop_correction=False, recency=False):
+                     account_dependence=False, stop_correction=False, recency=False, market_filter=False):
     """Replay original and confirmed batches with optional alternative accounts."""
     _require(isinstance(options, FundingOptions) and schedule, "Expected a planned funded comparison")
     _require(type(peer_momentum) is bool, "Expected an explicit peer momentum flag")
@@ -352,10 +367,11 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
     _require(type(stop_correction) is bool, "Expected an explicit stop correction flag")
     gross_correction = gross_correction or stop_correction
     _require(type(recency) is bool, "Expected an explicit recency flag")
+    _require(type(market_filter) is bool, "Expected an explicit market filter flag")
     training_spacing = training_spacing or gross_correction or account_dependence or recency
     _require(type(opening_cap) is bool, "Expected an explicit opening price flag")
     quantity_model = quantity_pools is not None
-    if quantity_model or opening_cap or forecast_deviation or training_spacing:
+    if quantity_model or opening_cap or forecast_deviation or training_spacing or market_filter:
         _require(terms.keys() == {"normal", "doubled"}
                  and terms["normal"].multiple == 1 and replace(terms["normal"], multiple=2) == terms["doubled"],
                  "Supply matched ordinary and doubled terms")
@@ -382,7 +398,14 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
         methods += ("quantity",)
     if opening_cap:
         methods += ("capped",)
+    conditions = FilterHistory(detail_limit) if market_filter else None
+    if market_filter:
+        methods += TIMINGS
     days = tuple(market.evidence._source.calendar)
+    if market_filter:
+        _require(all(type(i) is int and 0 < i < len(days) for i in schedule)
+                 and all(a < b for a, b in pairwise(schedule)),
+                 "Expected a strictly increasing market schedule with a previous session")
     if original_span is not None:
         days = days[:schedule[0] + original_span]
     cohorts = _cohorts(days, schedule, options.split_on)
@@ -420,10 +443,18 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
     for i in range(schedule[0], last):
         # Project once for all portfolios and discard after this session.
         view = market.at(i).market(market.min_turnover, selector=market.selector)
+        observation = conditions.record(view) if conditions is not None and i in scheduled else None
         periods = {name: days[i + 1:i + length + 1] for name, length in lengths.items()}
         for name in lengths:
             if offers[name].get(i) is not None and i in scheduled:
                 _check_signals(view, offers[name][i])
+                if market_filter:
+                    rows = offers[name][i]
+                    _require(len({r["ticker"] for r in rows}) == len({r["issuer"] for r in rows}) == len(rows)
+                             and all(type(r.get(k)) is str and r[k] in _JUDGMENTS
+                                     for r in rows for k in ("original", "score")),
+                             "Expected unique market offers and original selection judgments")
+                    _check_judgments(rows, False, False, False, False, None, False)
                 if peer_momentum or recover_sales:
                     _check_judgments(offers[name][i], peer_momentum, recover_sales, rsi_momentum,
                                      positive_feedback, periods[name] if i + lengths[name] < mature else None,
@@ -433,7 +464,7 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
         for pair in runs:
             if pair.first <= i <= pair.end:
                 name = pair.settings["horizon"]
-                pair.step(i, view, offers[name], periods[name], opened, cache)
+                pair.step(i, view, offers[name], periods[name], opened, cache, observation)
     for model in terms.values():
         model.check(market, None, capital)
     scenarios = [pair.report() for pair in pairs]
@@ -452,6 +483,8 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
     if order_review:
         identity = _digest([identity, "closing-order-review-v1",
                             [{k: v["digest"] for k, v in s["order_review"].items()} for s in scenarios]])
+    if conditions is not None:
+        identity = _digest([identity, conditions.report()["policy"], conditions.report()["digest"]])
     if account_dependence:
         dependence = audit.review([p for p in runs if p.settings["allocation"] == "rank"])
         identity = _digest([identity, dependence["policy"], dependence["digest"]])
@@ -472,7 +505,7 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
         report["account_dependence"] = dependence
     if peer_momentum:
         report["peer_momentum"] = True
-    if peer_momentum or recover_sales:
+    if peer_momentum or recover_sales or market_filter:
         report["limitations"][1] = (
             "All accounts use original gross estimates and ordinary cost hurdles. Actual costs affect sizing."
         )
@@ -547,4 +580,10 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
             "Capped entries require the slipped opening to be at or below the action-adjusted signal close. "
             "Compare completed accounts with refit. A refusal can change later positions and cash. "
             "Repricing the original fills does not establish availability or profitability.")
+    if conditions is not None:
+        report["market_filter"] = conditions.report()
+        report["limitations"].append(
+            "Previous-session and same-close observations can only block new original proposals. "
+            "Unavailable observations withhold proposals and cannot establish a protective effect. "
+            "The two checks reuse prices and are dependent historical scenarios.")
     return report

@@ -19,10 +19,26 @@ from .economics import (
     _terms,
 )
 from .evidence import EvidenceMarket, _clock, _day, _label, _require
+from .sectors import identity_changes
 from .validation import _digest, _read, paired_uncertainty
 
 _VERSION = "issuer-notice-study-v1"
 _DELAYS = ("first_close", "second_close")
+
+
+def _retained_dates(days, sessions, changes):
+    """Suspend an active warning on dispute. Readmit it only at a valid close."""
+    retained, skipped = [], 0
+    active = False
+    for day in days:
+        session = sessions[day]
+        if bisect_right(changes, session.close) % 2:
+            active = False
+            skipped += 1
+        elif active or session.valid_at(session.close):
+            active = True
+            retained.append(day)
+    return retained, skipped
 
 
 def _schedule(market, path):
@@ -41,6 +57,11 @@ def _schedule(market, path):
     mappings = defaultdict(list)
     for ticker, issuer, known, start, end, *_ in view._listings:
         mappings[ticker].append((issuer, known, start, end))
+    reviews = defaultdict(list)
+    for record in view._source.sector_reviews:
+        if record.reviewed_at <= view.cutoff:
+            reviews[record.ticker].append(record)
+    timelines = {}
     active = {name: defaultdict(set) for name in _DELAYS}
     items = {}
     fields = {"id", "ticker", "issuer", "published_at", "received_at", "through"}
@@ -64,6 +85,10 @@ def _schedule(market, path):
         _, known, listed, last = matches[0]
         _require(max(days[0], listed) <= local <= end <= last,
                  "Notice interval outside supplied listing history")
+        assignment = ticker, issuer, listed, last
+        if assignment not in timelines:
+            timelines[assignment] = identity_changes(reviews[ticker], issuer, listed, last, view._source.zone)
+        changes = timelines[assignment]
         # The publication day never counts, even for an early morning announcement.
         start = bisect_right(days, local)
         available = bisect_left(closes, max(received, known))
@@ -73,11 +98,20 @@ def _schedule(market, path):
             first = max(available, start + lag)
             while first < stop and not sessions[days[first]].valid_at(closes[first]):
                 first += 1
-            item[name] = days[first].isoformat() if first < stop else None
+            item[name] = None
             if first < stop:
                 budget -= stop - first
                 _require(budget >= 0, "Too many scheduled notice dates")
-                active[name][ticker, issuer].update(days[first:stop])
+                # Recheck the issuer before carrying a warning forward. A
+                # dispute on a later close cannot alter an earlier decision.
+                applicable = days[first:stop]
+                if changes:
+                    applicable, skipped = _retained_dates(applicable, sessions, changes)
+                    if skipped:
+                        item.setdefault("identity_conflicts", {})[name] = skipped
+                if applicable:
+                    item[name] = applicable[0].isoformat()
+                    active[name][ticker, issuer].update(applicable)
         items[identity] = item
     return [items[key] for key in sorted(items)], active
 

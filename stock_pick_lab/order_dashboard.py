@@ -23,6 +23,7 @@ _LABELS = {
     "rank": "Rank order", "rsi": "RSI", "gross_fit": "Gross correction", "cost_hurdle": "Cost test",
     "standard": "Standard stop", "adverse": "Adverse stop", "stop_fit": "Stop distance",
     "quantity_veto": "Quantity veto", "size_below_lot": "Size below lot",
+    "prior_market": "Previous session", "same_market": "Same close",
 }
 
 # Only numeric indexes select pre-rendered panels. No report content enters this script.
@@ -95,6 +96,9 @@ font-size:14px}
 .facts dd{text-align:right}
 .warning{background:#fff2dc;color:#704106;padding:10px 14px;border-radius:11px;margin-top:10px}
 .hint{margin-top:12px;font-size:13px}
+.distribution{display:flex;height:14px;border-radius:6px;background:#e5ebf3;margin-top:16px;overflow:hidden}
+.key{display:inline-block;width:.75em;height:.75em;margin-right:.55em;border-radius:3px}
+.allowed{background:#007c70}.refused{background:#c75234}.unavailable{background:#77889f}
 .sr{position:absolute;width:1px;height:1px;clip-path:inset(50%);overflow:hidden}
 footer{padding:5px 2px;max-width:90ch}
 @media(max-width:900px){main{padding:20px 15px}.grid,.cards{grid-template-columns:repeat(2,minmax(0,1fr))}
@@ -215,6 +219,41 @@ def _scenario(case):
     return " · ".join(_name(case[k]) for k in ("horizon", "costs", "cohort", "allocation", "stop", "review"))
 
 
+def _market_panel(case, name, currency):
+    if name not in ("prior_market", "same_market"):
+        return ""
+    data = case["market_checks"][name]
+    limit = 3 * _count(case["planned_dates"]) if case["original"]["halt"] else case["original"]["considered"]
+    total = _count(data["proposals"], limit)
+    counts = {k: _count(data[k], total) for k in ("allowed", "refused", "unavailable")}
+    if sum(counts.values()) != total:
+        raise ValueError("Inconsistent market proposal counts")
+    bars, legend = [], []
+    for key, value in counts.items():
+        share = value * 100 / total if total else 0
+        bars.append(f'<i class="{key}" style="width:{share:.5f}%"></i>')
+        rate = f"{share:.1f}%" if total else "—"
+        legend.append(f'<div><dt><i class="key {key}"></i>{key.capitalize()}</dt>'
+                      f'<dd>{value:,} · {rate}</dd></div>')
+    role = "Primary test" if name == "prior_market" else "Sensitivity check"
+    effects = '<p class="warning">Cash comparison unavailable until both accounts settle.</p>'
+    audit = data["attribution"]
+    if audit is not None:
+        if audit["reconciled"] is not True or not (case["original"]["complete"] and case[name]["complete"]):
+            raise ValueError("Expected reconciled market accounts")
+        labels = (("refused_effect", "Refused purchases"), ("unavailable_effect", "Missing evidence"),
+                  ("indirect_effect", "Other purchases and resizing"), ("net_change", "Total cash change"))
+        effects = _facts([(label, _number(float(audit["cash"][k]), signed=True)) for k, label in labels])
+    reasons = _reasons("Reasons can overlap", data["reasons"])
+    return f"""<div class="grid"><section><h3>Market conditions</h3>
+<p>{role} · {total:,} scheduled proposals before funding, including any after an account halt</p>
+<div class="distribution" aria-hidden="true">{''.join(bars)}</div>
+<dl class="facts">{''.join(legend)}</dl>{reasons}</section>
+<section><h3>Cash change vs original</h3><p>After costs · {escape(currency)}</p>{effects}
+<p class="hint">Positive values mean more ending cash. A skipped purchase can free cash for later picks.
+The check only affects new purchases.</p></section></div>"""
+
+
 def _panel(case, name, currency, benchmark, first):
     order, book = case["order_review"][name], case[name]
     if (order["reconciled"] is not True or order["completed"] != book["sales"]["completed"]
@@ -235,6 +274,7 @@ def _panel(case, name, currency, benchmark, first):
     return f"""<article{'' if first else ' hidden'}>
 <div class="line"><h2>{heading}</h2>{badge}</div><p>{escape(span)}</p>{warning}
 <div class="grid">{_flow(order)}{_performance(case, book, benchmark)}</div>
+{_market_panel(case, name, currency)}
 <div class="cards">{_orders(order, book)}{_costs(order)}{_sales(book['sales'], currency)}</div>
 </article>"""
 

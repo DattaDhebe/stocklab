@@ -82,7 +82,7 @@ def parser():
     demo.add_argument("--format", choices=("csv", "evidence", "forecasts", "funded", "joint", "intraday",
                                           "stops", "stop-controls", "horizons", "horizon-replay", "interrupted",
                                           "quotes", "risk", "risk-sizing", "sales", "forecast-sales", "sale-chain",
-                                          "minute-panel", "renames"),
+                                          "minute-panel", "renames", "market-replay"),
                       default="csv")
     minutes = commands.add_parser("audit-intraday", help="Verify a recorded setup against local minute bars")
     minutes.add_argument("--input", type=Path, required=True)
@@ -167,6 +167,9 @@ def parser():
             source.add_argument("--data", type=Path, help="Local daily OHLCV CSV")
         source.add_argument("--evidence", type=Path, help="Versioned local evidence JSON")
         sub.add_argument("--selector", choices=("legacy", "full"), default="legacy")
+        if name in {"overview", "pick-stocks", "serve"}:
+            sub.add_argument("--market-context", action="store_true",
+                             help="Explain previous and same-session market conditions without changing ranks")
         if name == "forecast-calendar":
             sub.add_argument("--worksheet", type=Path, help="Check annual closure records and missing dates")
         if name == "review-renames":
@@ -253,6 +256,8 @@ def parser():
                              help="Test five-session RSI changes against the recovered sale comparison")
             sub.add_argument("--funded-horizons", action="store_true",
                              help="Compare separate shared-cash accounts for original and confirmed forecasts")
+            sub.add_argument("--market-filter", action="store_true",
+                             help="Compare two historical index and breadth rules on funded proposals")
             sub.add_argument("--notices", type=Path, help="Optional dated issuer notices for funded accounts")
             sub.add_argument("--allocation", choices=("rank", "skip", "optimize"))
             sub.add_argument("--stop-case", choices=("standard", "adverse"))
@@ -390,7 +395,7 @@ def parser():
 def run(args):
     if args.command == "demo":
         forecast_demo = args.format in ("forecasts", "funded", "joint", "stop-controls", "horizons",
-                                        "horizon-replay", "interrupted")
+                                        "horizon-replay", "interrupted", "market-replay")
         if args.compress and not forecast_demo:
             raise ValueError("Use --compress with a forecast book demo")
         if args.format == "renames":
@@ -419,6 +424,7 @@ def run(args):
             return write_forecast_demo(args.output, args.market, funded=args.format == "funded",
                                        joint=args.format == "joint", stops=args.format == "stop-controls",
                                        horizons=args.format == "horizons", replay=args.format == "horizon-replay",
+                                       market_filter=args.format == "market-replay",
                                        interrupted=args.format == "interrupted", compress=args.compress)
         if args.format == "minute-panel":
             from .minute_panel import demo_panel
@@ -493,6 +499,10 @@ def run(args):
     else:
         market = Market(read_bars(args.data), args.as_of, args.benchmark, args.exchange,
                         args.min_turnover, selector=args.selector)
+    market_fields = {}
+    if getattr(args, "market_context", False) and args.command != "serve":
+        from .market_filter import current_conditions
+        market_fields["market_conditions"] = current_conditions(market)
     capital = 100000.0 if getattr(args, "capital", None) is None else args.capital
     quotes = None
     if getattr(args, "quotes", None) is not None:
@@ -628,7 +638,7 @@ def run(args):
                 funding = FundingOptions(allocation=args.allocation or "rank", stop=args.stop_case or "standard",
                                          review=args.review_delay or "first_close", notices=args.notices,
                                          split_on=args.split_on, grid=args.scenario_grid)
-            elif any((args.opening_cap, args.scenario_grid, args.notices, args.allocation, args.review_delay,
+            elif any((args.opening_cap, args.market_filter, args.scenario_grid, args.notices, args.allocation, args.review_delay,
                       args.stop_case, args.split_on, args.order_review, args.account_dependence, dashboard)):
                 raise ValueError("Use --funded-horizons with shared account options")
         comparison = None
@@ -648,6 +658,7 @@ def run(args):
                                          training_spacing=args.training_spacing,
                                          gross_correction=args.gross_correction,
                                          stop_correction=args.stop_correction, recency=args.recency,
+                                         market_filter=args.market_filter,
                                          order_review=args.order_review or dashboard is not None,
                                          account_dependence=args.account_dependence,
                                          quantity_model=args.quantity_model, _quantity_index=quantity_index,
@@ -673,7 +684,7 @@ def run(args):
             return serve(market, evaluate(market, args.snapshot) if args.snapshot else None,
                          forecast_review=forecast_review, capacity_enabled=args.forecast_capacity,
                          history=history, quotes=quotes, horizon_replay=comparison, reactions=reactions, sales=sales,
-                         risk=risk, renames=renames,
+                         risk=risk, renames=renames, market_context=args.market_context,
                          minute_replay=_minutes(args), feedback_index=feedback_index, quantity_index=quantity_index)
         result = pick_stocks(market, history=history, ticker=args.ticker, limit=args.limit,
                              basis=args.basis, direction=args.direction, change=args.change, updated=args.updated,
@@ -693,12 +704,13 @@ def run(args):
                              reward_risk=args.reward_risk, capital=capital, cost_bps=args.cost_bps,
                              gross_move_pct=args.gross_move_pct)
         result = attach_quotes(result, quotes)
+        result.update(market_fields)
         if args.pick_dashboard is not None:
             from .pick_dashboard import write_pick_dashboard
             write_pick_dashboard(result, args.pick_dashboard)
         return result
     if args.command == "overview":
-        return market.overview()
+        return {**market.overview(), **market_fields}
     if args.command == "screen":
         return market.screen(args.limit)
     if args.command == "analyze":

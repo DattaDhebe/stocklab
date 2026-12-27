@@ -120,3 +120,16 @@ To follow the recorded level through a hypothetical sale, use the
 establish a fill. The [account](minute_account.md#sales-and-missing-outcomes)
 checks traded volume and limits target proceeds to the original level,
 including when a later opening permits a retry.
+
+For each purchase the replay keeps the original terms, the observed minutes
+and the sequence of refused sales until the position closes or the session
+ends. If a stop first fails for lack of volume, a later rebound still counts
+as a stop retry. Each retry uses its own opening price and remaining volume.
+Reports can arrive together or out of order. Cash stays tied up until the
+latest required report is available.
+
+A complete sequence with no eligible sale leaves an unresolved position.
+A missing step, changed observation or disputed receipt makes the replay
+fail before it can credit proceeds or report an unresolved position. These
+checks establish consistency within a simulation. They cannot authenticate
+market data or confirm an actual fill.

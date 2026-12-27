@@ -15,11 +15,12 @@ _MOVE = 20
 _PEERS = 10
 
 
-def _panel(prefix):
-    days = prefix.sessions[-_HISTORY:]
-    if len(days) < _HISTORY:
+def _panel(prefix, *, lookback=_HISTORY):
+    """Collect active, action-free listings before ranking or liquidity selection."""
+    days = prefix.sessions[-lookback:]
+    if len(days) < lookback:
         return {}, dict.fromkeys(prefix.first, "short_history")
-    if not prefix.calendar_current or prefix.calendar_history_gap(_HISTORY):
+    if not prefix.calendar_current or prefix.calendar_history_gap(lookback):
         return {}, dict.fromkeys(prefix.first, "calendar_history_gap")
     if any(day not in prefix._inventory for day in days):
         return {}, dict.fromkeys(prefix.first, "actions_unknown")
@@ -48,7 +49,7 @@ def _panel(prefix):
         elif key in actions:
             excluded[key] = "corporate_action"
         else:
-            prices[key] = [None] * _HISTORY
+            prices[key] = [None] * lookback
 
     # Evidence resolves revisions and identity conflicts before emitting its
     # date-ordered raw bars. An unresolved day leaves an explicit hole here.

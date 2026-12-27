@@ -63,14 +63,11 @@ class _Holding:
     liquidation: _Refusal | None = None
     receipts: list[tuple[int, str]] = field(default_factory=list)
 
-    def remember(self, events):
-        # Keep the exact purchase and refusal sequence for this open lot only.
-        self.receipts.append((len(events) - 1, json.dumps(events[-1], allow_nan=False)))
-
     def check(self, events, cash):
         # A missing or backdated receipt must not let a rebound authorize a
         # different exit. Check once at settlement, or when reporting a gap.
         start = self.receipts[0][0]
+        _require(all(isinstance(event, dict) for event in events[start:]), "Unreadable intraday event")
         seen = [(i, json.dumps(events[i], allow_nan=False)) for i in range(start, len(events))
                 if events[i].get("kind") in ("buy", "sell")]
         _require(seen == self.receipts, "Changed intraday purchase or rejected exit")
@@ -90,6 +87,76 @@ class _Holding:
         for name, refusal in (("liquidation", self.liquidation), ("protection", self.protection)):
             expected = (refusal.trigger, refusal.minute, refusal.known.isoformat()) if refusal else None
             _require(first.get(name) == expected, "Disputed first intraday refusal")
+
+
+class _LotEvidence:
+    """Keep the observations for one active purchase independent of its mutable event list."""
+
+    def __init__(self, account, purchase):
+        self.opening = self._terms(account)
+        self.purchase = purchase.bar, purchase.open_us, purchase.close_us
+        self.known = account.held.available
+        self.minutes = []
+        self.steps = []
+        self.pending = None
+        self.commit(account)
+
+    @staticmethod
+    def _terms(account):
+        held = account.held
+        row = held.candidate
+        return (row.ticker, row.signal, row.pattern, row.close, row.stop, row.target,
+                held.entered, held.price, held.quantity, held.cost, account.cash,
+                account.panel.cost_bps, account.panel.fixed_fee, account.stress,
+                account.start, account.liquidate, account.retry_after_receipt)
+
+    def commit(self, account):
+        # The tuple and serialized event are immutable. A later edit or
+        # deletion in both the position and its event list cannot erase it.
+        step = len(account.events) - 1, json.dumps(account.events[-1], allow_nan=False)
+        self.steps.append(step)
+        account.held.receipts.append(step)
+
+    def observe(self, account, i, used):
+        held = account.held
+        _require(self.pending is None and self.opening == self._terms(account) and held.available == self.known
+                 and i == held.entered + len(self.minutes), "Changed intraday lot or receipt sequence")
+        rows = account.session.rows.get(held.candidate.ticker)
+        _require(rows is not None and i < len(rows), "Missing intraday holding minute")
+        minute = rows[i]
+        bar = _checked_bar(minute.bar)
+        received = account.receipt(i, minute)
+        snapshot = bar, minute.open_us, minute.close_us
+        _require(self.minutes or self.purchase == snapshot, "Changed intraday entry observation")
+        _require(received == account.start + timedelta(minutes=i + 1, microseconds=minute.close_us)
+                 and (self.minutes or self.known == received), "Disputed intraday receipt clock")
+        # A late report can arrive after a newer bar. The evidence time
+        # accumulated by the account must still advance monotonically.
+        self.known = max(self.known, received)
+        self.minutes.append(snapshot)
+        self.current = i, used, bar, received
+        return bar, received
+
+    def submit(self, account, attempt, concurrent=None):
+        # Bind the selected instruction to this observation before executing
+        # it. Every request needs a response before the next minute can start.
+        _require(self.pending is None, "Unresolved intraday exit step")
+        self.pending = (*self.current, *attempt, concurrent)
+        return account._sale_attempt(*self.current, *attempt, concurrent=concurrent)
+
+    def check(self, account):
+        held = account.held
+        _require(self.pending is None and held is not None and self.opening == self._terms(account)
+                 and held.available == self.known and held.receipts == self.steps
+                 and held.next_minute == held.entered + len(self.minutes),
+                 "Changed intraday purchase or rejected exit")
+        rows = account.session.rows.get(held.candidate.ticker)
+        _require(rows is not None and len(rows) >= held.next_minute, "Missing intraday purchase evidence")
+        for i, expected in enumerate(self.minutes, held.entered):
+            minute = rows[i]
+            _require(expected == (minute.bar, minute.open_us, minute.close_us),
+                     "Changed intraday minute during an open position")
+        held.check(account.events, account.cash)
 
 
 def fee(panel, price, quantity, *, stress=1, sale=False):
@@ -171,7 +238,7 @@ class _Account:
         self.liquidate = self.length - reserve
         self.buys = 0
         self.events, self.sales = [], []
-        self.pending = self.order = self.held = None
+        self.pending = self.order = self.held = self.evidence = None
         _require(type(session.start) is datetime and session.start.utcoffset() is not None,
                  "Missing intraday opening clock")
         self.start = session.start.astimezone(UTC)
@@ -266,6 +333,7 @@ class _Account:
             self.free = self.at(i + 5)
 
     def buy(self, i):
+        _require(self.evidence is None, "Unsettled prior intraday purchase")
         order = self.order
         self.order = None
         row, qty = order.candidate, order.quantity
@@ -294,21 +362,19 @@ class _Account:
                                   sizing_price=order.sizing_price, cost_test=order.cost_test,
                                   available_at=available.isoformat()))
         if not reason:
-            self.held.remember(self.events)
+            self.evidence = _LotEvidence(self, minute)
         return qty if reason is None else 0
 
     def sell(self, i, used):
         held = self.held
-        _require(i == held.next_minute and i >= held.entered
+        _require(self.evidence is not None and i == held.next_minute and i >= held.entered
                  and used == (held.quantity if i == held.entered else 0),
                  "Missing or out-of-order intraday holding observation")
         held.next_minute += 1
         row = held.candidate
-        minute = self.session.rows[row.ticker][i]
-        received = self.receipt(i, minute)
+        bar, received = self.evidence.observe(self, i, used)
         held.available = max(held.available, received)
         self.record_time(held.available)
-        bar = _checked_bar(minute.bar)
         due = i >= self.liquidate and (i - self.liquidate) % 5 == 0
         protection = None
         if bar.volume and bar.low <= row.stop:
@@ -328,13 +394,17 @@ class _Account:
         else:
             return
         concurrent = protection if attempt[0] == "liquidation" else None
-        reason = self._sale_attempt(i, used, bar, received, *attempt, concurrent=concurrent)
+        reason = self.evidence.submit(self, attempt, concurrent)
         if concurrent and reason == "liquidation_retry_not_yet_known":
             # No eligible opening order. An independent standing stop or
             # target can still trade within the minute at its own price.
-            self._sale_attempt(i, used, bar, received, *protection)
+            self.evidence.submit(self, protection)
 
     def _sale_attempt(self, i, used, bar, received, trigger, price, source, *, concurrent=None):
+        _require(self.evidence is not None
+                 and self.evidence.pending == (i, used, bar, received, trigger, price, source, concurrent),
+                 "Intraday exit differs from its observed step")
+        self.evidence.pending = None
         held = self.held
         row, qty = held.candidate, held.quantity
         capacity = bar.volume // 1000 - used
@@ -368,14 +438,14 @@ class _Account:
             elif not first:
                 held.protection = _Refusal(trigger, i, held.available)
         else:
-            held.check(self.events, self.cash)
+            self.evidence.check(self)
             charge = fee(self.panel, price, qty, stress=self.stress, sale=True)
             proceeds = price * qty - charge
             self.cash += proceeds
             self.sales.append(Sale(row.ticker, row.pattern, proceeds - held.cost, (price - held.price) * qty,
                                    held.cost, held.available))
             self.free = max(self.free, held.available)
-            self.held = None
+            self.held = self.evidence = None
         if self.retry_after_receipt:
             detail.update(retry_after=after.isoformat() if after is not None else None,
                           retry_open=bar.open if after is not None and bar.volume else None,
@@ -385,7 +455,7 @@ class _Account:
                                   trigger=trigger, trigger_minute=attempted, available_at=held.available.isoformat(),
                                   **detail))
         if reason:
-            held.remember(self.events)
+            self.evidence.commit(self)
         return reason
 
     def run(self):
@@ -397,8 +467,11 @@ class _Account:
             used = self.buy(i) if self.order and self.order.minute == i else 0
             if self.held:
                 self.sell(i, used)
+        _require((self.held is None) == (self.evidence is None)
+                 and self.buys == len(self.sales) + int(self.held is not None), "Unreconciled intraday positions")
         if self.held:
-            self.held.check(self.events, self.cash)
+            _require(self.held.next_minute == self.length, "Incomplete final intraday observation")
+            self.evidence.check(self)
         unresolved = [self.held.candidate.ticker] if self.held else []
         return Day(self.cash, unresolved, self.events, self.sales, self.available)
 

@@ -62,6 +62,24 @@ losses invalidates an independent test.
 - Keep the notice list local. The report echoes visible event identifiers,
   timestamps and affected listings. The MCP server accepts no client file paths.
 
+### When another review names a different issuer
+
+At each review close, StockLab checks [sector records](evidence.md#update-a-sector-classification)
+for the same ticker during the listing's dates. A completed review naming
+another issuer suspends the warning, even if an earlier close accepted it.
+A later matching review can restore the warning at a valid close through
+its original end date. A tie between issuers leaves the dispute open.
+The report keeps the original event and records the number of disputed
+closes for each affected schedule in `schedule[].identity_conflicts`.
+The dates in `first_close` and `second_close` reflect the first applicable
+close for each schedule. Either can be null.
+
+The conflict also prevents the account from relying on the sector for a
+new position. Earlier decisions stay fixed. A disputed warning cannot
+trigger a sale, and the original position retains its price history and
+protective exits. These checks compare the identities in the supplied
+files. They cannot authenticate a listing or its issuer.
+
 ## Read the comparison
 
 Check `decision_coverage` before the account results. The simulation freezes up

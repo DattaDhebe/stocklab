@@ -147,6 +147,13 @@ fictional and omits any unsupported excess return. Restart with
 
 ## Compare forecasts and recent reports
 
+To explain the market around a pick, start the server with dated evidence and
+`--market-context`. Compare the two observations in `market_overview()` and
+`pick_stocks()`. Give their dates, index trends, volatility and breadth coverage.
+Neither observation changes the shortlist. To measure the hypothetical effect
+on new purchases, follow the [funded market replay](market_filter.md).
+Use the previous session as the primary test even when the same close looks better.
+
 Add `--forecast-capacity` to `serve` on dated evidence to estimate the
 [space and later dates a study needs](forecast_capacity.md). With no book,
 call `forecast_capacity(windows=40, cadence=1, reservation_bytes=30000,

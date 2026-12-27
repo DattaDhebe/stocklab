@@ -159,7 +159,7 @@ def _extend(data, batch, zone):
 
 
 def _gaps(evidence):
-    indices = {evidence.benchmark, *evidence.sector_indices.values()} - {None}
+    indices = {evidence.benchmark, evidence.market_index, *evidence.sector_indices.values()} - {None}
     gaps = {}
     for key in sorted(indices | evidence.first.keys()):
         start = evidence.first.get(key, evidence.sessions[0])

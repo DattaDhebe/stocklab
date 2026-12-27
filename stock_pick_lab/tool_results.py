@@ -25,6 +25,28 @@ class _Report(_Fields):
     context: Context
 
 
+class MarketContext(_Fields):
+    policy: Literal["two-index-market-replay-v1"]
+    signal_date: str
+    changes_picks: Literal[False]
+    prior_market: dict | None
+    same_market: dict
+
+
+class MarketReview(_Fields):
+    exploratory: Literal[True]
+    primary: Literal["prior_market"]
+    sensitivity: Literal["same_market"]
+    review: str
+    split_on: str | None
+    prior_market: dict
+    same_market: dict
+    verified_accuracy: Literal[False]
+    automatic_promotion: Literal[False]
+    trading_authority: Literal[False]
+    limitations: list[str]
+
+
 class RenameReview(_Report):
     format: Literal[1]
     kind: Literal["historical-rename-direction-v1"]

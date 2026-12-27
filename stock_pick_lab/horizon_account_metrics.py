@@ -17,6 +17,7 @@ from .sale_integrity import _INCOMPLETE, check_fixed_sale, check_price_direction
 _DATES = ("signal_date", "entry_day", "day")
 _CHANGES = ("quantity", "entry_day", "day", "reason", "entry", "exit", "sale_rise", "net_pnl", "charges")
 _SKIPPED = {*_SKIPS, "duplicate_ticker", "held_sector_unavailable", "issuer_changed", "costs_unknown",
+            "market_refused", "market_unavailable",
             "cost_hurdle", "quantity_unavailable", "quantity_veto", "omitted_issuer", "omitted_quarter"}
 
 

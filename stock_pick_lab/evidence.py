@@ -146,6 +146,7 @@ def _latest_disclosure(records):
     if not versions:
         return None
     primary = secondary = None
+    linked = False
     for known, terms in versions.values():
         # Single-source news uses its first receipt as the availability time.
         first = terms.get("received_at", known)
@@ -154,6 +155,9 @@ def _latest_disclosure(records):
             return None
         if secondary is not None and (second is None or second < secondary):
             return None
+        if linked and "document_id" not in terms:
+            return None
+        linked = "document_id" in terms
         primary, secondary = first, second
     return versions[len(versions) - 1]
 
@@ -268,15 +272,19 @@ _FIELDS = {
     "bars": "ticker issuer date open high low close volume received_at revision limit_down limit_up withdrawn",
     "actions": ("ticker issuer kind ex_date known_at numerator denominator amount pay_date settled_at "
                 "settlement_reviewed_at"),
+    "filing_documents": "document_id sha256 received_at",
+    "filing_notices": "publication_id document_id ticker issuer published_at received_at",
     "filings": ("ticker issuer period_end published_at received_at verification_received_at reviewed_at "
+                "publication_id document_id sha256 "
                 "revision period scope "
                 "basis currency " + " ".join(_AMOUNTS)),
-    "sentiment": "ticker issuer published_at received_at verification_received_at id score revision",
+    "sentiment": ("ticker issuer published_at received_at verification_received_at id score revision "
+                  "publication_id document_id sha256"),
 }
 
 
 def _validate_structure(data):
-    profile = {"version", "synthetic", "price_basis", "exchange", "benchmark", "timezone",
+    profile = {"version", "synthetic", "price_basis", "exchange", "benchmark", "market_index", "timezone",
                "calendar_id", "source_id", "currency", "unit_scale", "lot_size", "cost_bps",
                "buy_tax_bps", "sell_tax_bps", "charges"}
     _require(isinstance(data, dict) and data.keys() <= profile.union(_FIELDS),
@@ -337,6 +345,13 @@ class _Manifest:
             "unit_scale": _number(data["unit_scale"], 1e-9, 1e9),
             "cost_bps": _number(data["cost_bps"], 0, 1000) if "cost_bps" in data else None,
         }
+        self.market_index = data.get("market_index")
+        if "market_index" in data:
+            key = self.market_index
+            _require(type(key) is str and key.count(":") == 1 and _index(key) == key and key != self.benchmark,
+                     "Use a distinct canonical INDEX:SYMBOL for market_index")
+            self.profile["market_index"] = key
+            self.indices.add(key)
         for field in ("buy_tax_bps", "sell_tax_bps"):
             if field in data:
                 self.profile[field] = _number(data[field], 0, 1000)
@@ -376,9 +391,14 @@ class _Manifest:
             self.observations.append((received, _revision(row), (bar, issuer, limits, withdrawn)))
         for row in data.get("actions", []):
             self.actions.append((*self._key(row), _action(row, self.calendar, self.zone)))
+        from .disclosure_sources import DisclosureSources
+        self.disclosure_sources = DisclosureSources(data, self._key)
         for kind in ("filings", "sentiment"):
             for row in data.get(kind, []):
-                self.disclosures.append((*self._key(row), kind, *_disclosure(row, kind, self.zone)))
+                identity = self._key(row)
+                event = _disclosure(row, kind, self.zone)
+                self.disclosure_sources.bind(row, identity, event[-1])
+                self.disclosures.append((*identity, kind, *event))
 
     def _key(self, row, allow_index=False):
         venue, symbol = _identity(*row["ticker"].split(":"))
@@ -388,7 +408,7 @@ class _Manifest:
         return ticker, _label(row["issuer"])
 
 
-def _reports(events, issuers):
+def _reports(events, issuers, sources):
     """Resolve visible versions of each listed issuer's stories and fiscal periods."""
     groups = defaultdict(list)
     foreign = {}
@@ -401,10 +421,14 @@ def _reports(events, issuers):
             # its statements or news as observations for the listed issuer.
             published = terms["published_at"]
             foreign[identity] = max(published, foreign.get(identity, published))
-    filings, news = defaultdict(dict), defaultdict(list)
+    filings, news, issues = defaultdict(dict), defaultdict(list), {}
     for identity, records in groups.items():
         ticker, kind, key = identity
         latest = None if identity in foreign else _latest_disclosure(records)
+        if latest and (issue := sources.issue(latest[1])):
+            when, reason = issue
+            issues[ticker, issuers[ticker], kind, key] = max(when, latest[0]), reason
+            latest = None
         if kind == "filings":
             filings[ticker][key] = latest
         else:
@@ -413,7 +437,7 @@ def _reports(events, issuers):
             published = (latest[1]["published_at"] if latest
                          else max(terms["published_at"] for _, _, terms in records))
             news[ticker].append((max(published, foreign.get(identity, published)), latest))
-    return dict(filings), dict(news), {ticker for ticker, _, _ in foreign}
+    return dict(filings), dict(news), {ticker for ticker, _, _ in foreign}, issues
 
 
 def _recent_news(events, cutoff, days):
@@ -465,6 +489,8 @@ def _ratios(reports, day):
                   net_debt_to_equity=net_debt)
     if "verification_received_at" in row:
         result.update({key: row[key].isoformat() for key in ("received_at", "verification_received_at")})
+    if past and prior[0] > reviewed and (revenue_change is not None or profit_change is not None):
+        result["comparison_known_at"] = prior[0].isoformat()
     return result
 
 
@@ -507,6 +533,7 @@ class Evidence:
                                    if (received := source.calendar[d].calendar_received)
                                    and available_by(received, self.cutoff)]
         self.exchange, self.benchmark = source.exchange, source.benchmark
+        self.market_index = source.market_index
         self.currency = source.profile["currency"]
         self.unit_scale = self.quote_scale = source.profile["unit_scale"]
         self.cost_bps, self.lot_size = source.profile["cost_bps"], source.profile["lot_size"]
@@ -529,9 +556,9 @@ class Evidence:
             self.first[ticker], self._end[ticker] = start, end
             if not eligible or end < as_of:
                 self.blocked[ticker].append("listing_ineligible")
-        indices = {self.benchmark, *self.sector_indices.values()}
+        indices = {self.benchmark, self.market_index, *self.sector_indices.values()}
         from .sectors import visible_reviews
-        states, self._sector_claims = visible_reviews(source.sector_reviews, self.cutoff, self.issuers)
+        states, self._sector_claims = visible_reviews(source.sector_reviews, self.cutoff, self.issuers, source=source)
         self.sector_reviews = {}
         for ticker, (status, sector, sector_index) in states.items():
             self.sector_reviews[ticker] = status
@@ -549,9 +576,12 @@ class Evidence:
         self.actions = self._visible_actions()
         self.bars = self._adjust()
         self._events = [e for e in source.disclosures if e[3] <= self.cutoff]
+        from .disclosure_sources import VisibleSources
+        self._disclosure_receipts = VisibleSources(source.disclosure_sources, self.cutoff)
         owners = {k: issuer for k, issuer in self.issuers.items()
                   if not {"ambiguous_listing", "issuer_conflict"}.intersection(self.blocked.get(k, ()))}
-        self._filings, self._news, self._issuer_mismatches = _reports(self._events, owners)
+        self._filings, self._news, self._issuer_mismatches, self._disclosure_issues = _reports(
+            self._events, owners, self._disclosure_receipts)
         self.facts = {k: _facts(self._filings.get(k), self._news.get(k, ()), as_of, self.cutoff)
                       for k in self.first}
         if not all(day in self._inventory for day in self.sessions[-LOOKBACK:]):
@@ -737,6 +767,9 @@ class Evidence:
             fields.append({"rejected_actions": sorted(self._rejected_actions)})
         if self._sector_claims:
             fields.append({"sector_reviews": self._sector_claims})
+        sources = self._disclosure_receipts
+        if sources.documents or sources.notices:
+            fields.append({"filing_documents": sources.documents, "filing_notices": sources.notices})
         encoded = json.dumps(fields, sort_keys=True, default=str, separators=(",", ":"))
         return hashlib.sha256(encoded.encode()).hexdigest()
 
@@ -789,6 +822,7 @@ class EvidenceMarket(Market):
         self.evidence, self._previous = evidence, None
         self._last_outcome_view = None
         self.exchange, self.benchmark = evidence.exchange, evidence.benchmark
+        self.market_index = evidence.market_index
         self.as_of, self.sessions = evidence.as_of, evidence.sessions
         self.first, self.series = evidence.first, _series(evidence.raw_bars)
         self._observed = {bar.date for bar in evidence.raw_bars if bar.exchange == self.exchange}

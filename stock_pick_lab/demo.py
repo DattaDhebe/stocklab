@@ -109,7 +109,7 @@ def _summary(output, market):
     }
 
 
-def write_evidence_demo(output: Path, market: str, *, interrupted=False) -> dict:
+def write_evidence_demo(output: Path, market: str, *, interrupted=False, market_filter=False) -> dict:
     """Wrap the same raw demo panel in a fictional receipt and disclosure history."""
     if market not in DEMO_MARKETS:
         raise ValueError(f"unknown demo market, choose from {', '.join(DEMO_MARKETS)}")
@@ -175,6 +175,16 @@ def write_evidence_demo(output: Path, market: str, *, interrupted=False) -> dict
         "sessions": sessions, "listings": listings, "bars": bars, "actions": [],
         "filings": filings, "sentiment": sentiment,
     }
+    if market_filter:
+        # A temporary decline and one late publication on separate dates
+        # exercise both vetoes without changing the original price panel.
+        evidence["market_index"] = "INDEX:DEMO_BROAD"
+        for i, session in enumerate(sessions):
+            price = 900 + .6 * i - (21 if i in (len(sessions) - 95, len(sessions) - 94) else 0)
+            stamp = sessions[i + 1]["open"] if i == len(sessions) - 93 else receipts[_DAYS[i]]
+            bars.append({"ticker": evidence["market_index"], "issuer": "demo-broad",
+                         "date": session["date"], "received_at": stamp, "open": price,
+                         "high": price + 1, "low": price - 1, "close": price, "volume": 0})
     with Path(output).open("x", encoding="utf-8", newline="\n") as file:
         json.dump(evidence, file, indent=2, allow_nan=False)
         file.write("\n")

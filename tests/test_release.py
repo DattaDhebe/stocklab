@@ -66,6 +66,16 @@ class ReleaseTests(unittest.TestCase):
                     wheel.writestr("stock_pick_lab/charges.py", b"duplicate")
             wheel.writestr(record, "".join(rows[int(stale):]) + f"{record},,\n")
 
+    def test_complete_package_with_commands_skill_and_license_fits_the_directory(self):
+        for path in Path(provenance.__file__).parent.glob("*.py"):
+            self.entries[f"stock_pick_lab/{path.name}"] = path.read_bytes()
+        for name in ("licenses/LICENSE", "entry_points.txt", "top_level.txt"):
+            self.entries[self.dist + name] = b"fixture"
+        data = f"stock_pick_lab-{__version__}.data/data/share/stock-pick-lab/skills/stock-pick-lab"
+        self.entries[f"{data}/SKILL.md"] = b"fixture"
+        self.build()
+        self.assertTrue(verify_release(self.record, self.wheel)["record_matches_wheel"])
+
     def test_normalized_sources_three_supported_records_no_writes_or_execution(self):
         book = self.root / "forecasts"
         prepare_forecasts(self.base, book, 1, "aa" * 32, self.base.as_of, .5)

@@ -30,6 +30,33 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
             subprocess.check_output([*CLI, "screen", *self.snapshot, "--limit", "3"], timeout=30)
         )
 
+    async def test_read_only_market_conditions_and_historical_review(self):
+        async def cli(*args):
+            return json.loads(await asyncio.to_thread(subprocess.check_output, [*CLI, *args], timeout=90))
+
+        root = Path(self.snapshot[1]).parent / "market"
+        data = await cli("demo", "--format", "market-replay", "--output", str(root), "--market", "japan")
+        inputs = ["--evidence", data["evidence"], "--as-of", data["as_of"], "--selector", "full"]
+        history = ["--book", data["book"], "--study-id", data["study_id"]]
+        flags = ["--funded-horizons", "--market-filter", "--detail-limit", "0"]
+        reports = {
+            "replay_horizons": await cli("replay-horizons", *inputs, *history, *flags),
+            "market_overview": await cli("overview", *inputs, "--market-context"),
+            "pick_stocks": await cli("pick-stocks", *inputs, *history, "--market-context"),
+        }
+        args = [*CLI[1:], "serve", *inputs, *history, "--market-context", "--horizon-replay", *flags]
+        async with stdio_client(StdioServerParameters(command=CLI[0], args=args)) as streams, ClientSession(
+                *streams) as client:
+            await client.initialize()
+            tools = {t.name: t for t in (await client.list_tools()).tools}
+            for name, expected in reports.items():
+                self.assertTrue(tools[name].annotations.readOnlyHint)
+                key = "market_review" if name == "replay_horizons" else "market_conditions"
+                self.assertIn(key, tools[name].outputSchema["required"])
+                result = await client.call_tool(name, {})
+                self.assertFalse(result.isError)
+                self.assertEqual(result.structuredContent, expected)
+
     async def test_tools_over_stdio(self):
         params = StdioServerParameters(command=CLI[0], args=[*CLI[1:], "serve", *self.snapshot])
         valid = {

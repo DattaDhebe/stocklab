@@ -57,11 +57,28 @@ def _state(rows, cutoff):
     return "current", sector, index
 
 
-def visible_reviews(records, cutoff, issuers):
+def identity_changes(records, issuer, start, end, zone):
+    """Return alternating dispute and resolution times for a single ticker assignment."""
+    events = {}
+    for row in records:
+        when = row.reviewed_at
+        if start <= when.astimezone(zone).date() <= end:
+            # A tie between owners is disputed regardless of the input order.
+            events[when] = events.get(when, False) or row.issuer != issuer
+    changes = []
+    disputed = False
+    for when, conflict in sorted(events.items()):
+        if conflict != disputed:
+            changes.append(when)
+            disputed = conflict
+    return changes
+
+
+def visible_reviews(records, cutoff, issuers, *, source=None):
     """Return applicable states and the full visible receipt history for the input digest."""
     _require(isinstance(cutoff, datetime) and cutoff.utcoffset() is not None,
              "Expected an offset-aware sector review cutoff")
-    matched = defaultdict(list)
+    matched, others = defaultdict(list), defaultdict(list)
     visible = set()
     for row in records:
         if row.received_at > cutoff:
@@ -74,5 +91,18 @@ def visible_reviews(records, cutoff, issuers):
         visible.add(claim)
         if issuers.get(row.ticker) == row.issuer:
             matched[row.ticker].append(row)
+        elif source is not None and row.reviewed_at <= cutoff:
+            others[row.ticker].append(row)
     states = {key: _state(rows, cutoff) for key, rows in sorted(matched.items())}
+    # A reused ticker alone cannot establish a conflict. Compare reviews
+    # within the known listing interval, keeping prior owners separate.
+    if others:
+        day = cutoff.astimezone(source.zone).date()
+        for key, issuer, known, start, end, *_ in source.listings:
+            if (key not in others or known > cutoff or issuer != issuers.get(key)
+                    or not start <= day <= end):
+                continue
+            rows = others[key] + [row for row in matched[key] if row.reviewed_at <= cutoff]
+            if len(identity_changes(rows, issuer, start, end, source.zone)) % 2:
+                states[key] = "conflict", None, None
     return states, tuple(sorted(visible))

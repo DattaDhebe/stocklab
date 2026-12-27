@@ -110,8 +110,10 @@ does not verify authorship, dependencies, timestamps, market data or accuracy.
 Check provenance independently before installing any wheel.
 
 The verifier reads the canonical pure-Python wheel produced by this project.
-It accepts records up to 16 MB and wheels up to 12 MB, with up to 128 entries,
-2 MB per file and 16 MB total expanded size. Keep input files on local
+It accepts records up to 16 MB and wheels up to 12 MB. Each approved module,
+metadata file and bundled skill may appear once. The verifier limits the
+directory to that list before reading entries. It allows up to 2 MB per file
+and 16 MB total expanded size. Keep input files on local
 storage. A historical CSV target snapshot uses its existing format 1 checks.
 If a corrected boundary changes a decision, reproduce that snapshot with
 its original build.

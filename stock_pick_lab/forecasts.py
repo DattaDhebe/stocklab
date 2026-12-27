@@ -671,12 +671,12 @@ def review_forecasts(market: EvidenceMarket, book: Path, study_id: str, *,
 
 
 def write_forecast_demo(output: Path, venue: str, *, funded=False, joint=False, stops=False, horizons=False,
-                        replay=False, interrupted=False, compress=False) -> dict:
+                        replay=False, interrupted=False, compress=False, market_filter=False) -> dict:
     """Create a complete fictional book. Accept only the built-in market generator."""
     from .demo import write_evidence_demo
     from .evidence import load_evidence
 
-    replay = replay or interrupted
+    replay = replay or interrupted or market_filter
     _require(not (replay and stops), "Choose one fictional study")
     horizons = horizons or replay
     joint = joint or stops
@@ -689,7 +689,7 @@ def write_forecast_demo(output: Path, venue: str, *, funded=False, joint=False, 
         demo = write_stop_demo(evidence, venue)
         cadence, last_date = HORIZON, demo["as_of"]
     else:
-        demo = write_evidence_demo(evidence, venue, interrupted=interrupted)
+        demo = write_evidence_demo(evidence, venue, interrupted=interrupted, market_filter=market_filter)
         cadence, last_date = 1, demo["last_date"]
     market = load_evidence(evidence, _day(last_date)).market(selector="full")
     _require(market.evidence._source.profile["synthetic"] is True, "Expected built-in fictional evidence")

@@ -20,8 +20,9 @@ def _claims(evidence):
         rows[kind, ticker, issuer, key].append((known, revision, terms))
     records, ambiguous = [], []
     conflicts = 0
-    for (kind, ticker, issuer, _), versions in rows.items():
-        disputed = not _latest_disclosure(versions)
+    for (kind, ticker, issuer, key), versions in rows.items():
+        issue = evidence._disclosure_issues.get((ticker, issuer, kind, key))
+        disputed = issue is not None or not _latest_disclosure(versions)
         conflicts += disputed
         # Revisions can correct a value but cannot backdate the first observation.
         known, _, terms = min(versions, key=lambda r: r[0])
@@ -30,7 +31,8 @@ def _claims(evidence):
             # has no other disclosures. Index all possible publication times.
             ambiguous.extend((kind, ticker, issuer, stamp, known)
                              for stamp in {v["published_at"] for _, _, v in versions})
-        if disputed and not _latest_disclosure([v for v in versions if v[0] == known]):
+        if disputed and ((issue and issue[0] <= known)
+                         or not _latest_disclosure([v for v in versions if v[0] == known])):
             # The initial receipt itself was ambiguous. It never established a start.
             continue
         records.append((kind, ticker, issuer, terms["published_at"], known, disputed))

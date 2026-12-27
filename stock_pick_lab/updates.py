@@ -17,19 +17,29 @@ def _sign(value):
     return (value > 0) - (value < 0)
 
 
-def _filing(result, reports, facts, day, zone, report_days):
+def _filing(result, view, ticker, report_days):
     reasons = result["reasons"]
+    reports = view._filings.get(ticker)
+
+    def conflict(period, prefix):
+        reasons.append(prefix + "conflict")
+        if problem := view._disclosure_issues.get((ticker, view.issuers[ticker], "filings", period)):
+            known, reason = problem
+            reasons.append(prefix + reason)
+            result["filing_issue_known_at"] = known.isoformat()
+
     if not reports:
         reasons.append("filing_absent")
         return
     end = max(reports)
     current = reports[end]
     if current is None:
-        reasons.append("filing_conflict")
+        conflict(end, "filing_")
         return
     reviewed = current[0]
-    age = (day - reviewed.astimezone(zone).date()).days
+    age = (view.as_of - reviewed.astimezone(view._source.zone).date()).days
     result["filing_age_days"] = age
+    facts = view.facts[ticker]["filing"]
     # Evidence also enforces a hard age limit measured from the period end.
     if age > report_days or facts is None:
         reasons.append("filing_old")
@@ -39,15 +49,9 @@ def _filing(result, reports, facts, day, zone, report_days):
         prior_end = end.replace(year=end.year - 1)
     except ValueError:
         prior_end = None
-    if prior_end in reports:
-        prior = reports[prior_end]
-        if prior is None:
-            reasons.append("filing_prior_conflict")
-            return
-        # A late restatement can change growth without renewing the current report.
-        if prior[0] > reviewed and any(report[k] is not None for k in
-                                       ("revenue_growth_yoy", "net_profit_change_yoy")):
-            report["comparison_known_at"] = prior[0].isoformat()
+    if prior_end in reports and reports[prior_end] is None:
+        conflict(prior_end, "filing_prior_")
+        return
     revenue, profit = report["revenue_growth_yoy"], report["net_profit_change_yoy"]
     if revenue is None or profit is None:
         reasons.append("filing_not_comparable")
@@ -96,7 +100,6 @@ def disclosure_updates(market: Market, index: int, *, report_days: int, news_day
         row = updates[ticker] = _empty()
         if ticker in view._issuer_mismatches:
             row["reasons"].append("issuer_conflict")
-        _filing(row, view._filings.get(ticker), view.facts[ticker]["filing"], view.as_of,
-                view._source.zone, report_days)
+        _filing(row, view, ticker, report_days)
         _news(row, view._news.get(ticker, ()), view.cutoff, news_days)
     return updates

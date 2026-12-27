@@ -1038,7 +1038,7 @@ def _sector_snapshot(evidence, day):
             else:
                 assignments[ticker] = (issuer, sector, None)
     issuers = {key: terms[0] for key, terms in assignments.items() if terms is not None}
-    states, claims = visible_reviews(source.sector_reviews, decision, issuers)
+    states, claims = visible_reviews(source.sector_reviews, decision, issuers, source=source)
     for ticker, (status, sector, _) in states.items():
         assignments[ticker] = (issuers[ticker], sector, status)
     return decision, assignments, claims

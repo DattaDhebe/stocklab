@@ -24,12 +24,15 @@ _VERSION = rf"{_PART}\.{_PART}\.{_PART}(?:(?:a|b|rc){_PART})?(?:\.post{_PART})?(
 _AUXILIARY = {
     "__main__", "collection", "dashboard", "dashboard_chart", "exposure", "forecast_capacity", "levels",
     "model_check", "order_dashboard", "pick_affordability", "pick_dashboard", "picks",
-    "release", "server", "setup", "stop_demo", "tool_results", "updates",
+    "release", "server", "setup", "stop_demo", "tool_results",
 }
+_REQUIRED_METADATA = ("METADATA", "WHEEL", "RECORD")
+_OPTIONAL_METADATA = ("licenses/LICENSE", "LICENSE", "entry_points.txt", "top_level.txt")
 _MAX_ARCHIVE = 12_000_000
 _MAX_ENTRY = 2_000_000
 _MAX_TOTAL = 16_000_000
-_MAX_ENTRIES = 128
+# Bound the directory by the installed allowlist, including one bundled skill.
+_MAX_ENTRIES = len(set(provenance._MODULES) | _AUXILIARY) + len(_REQUIRED_METADATA) + len(_OPTIONAL_METADATA) + 1
 
 
 class _InvalidRelease(ValueError):
@@ -171,10 +174,9 @@ def _sources(raw, version):
     stem = "stock_pick_lab-" + version
     folder = stem + ".dist-info/"
     required = {f"stock_pick_lab/{name}.py" for name in provenance._MODULES}
-    required.update(folder + name for name in ("METADATA", "WHEEL", "RECORD"))
+    required.update(folder + name for name in _REQUIRED_METADATA)
     allowed = required | {f"stock_pick_lab/{name}.py" for name in _AUXILIARY}
-    extras = ("licenses/LICENSE", "LICENSE", "entry_points.txt", "top_level.txt")
-    allowed.update(folder + name for name in extras)
+    allowed.update(folder + name for name in _OPTIONAL_METADATA)
     allowed.add(stem + ".data/data/share/stock-pick-lab/skills/stock-pick-lab/SKILL.md")
 
     # Bound the central directory before allowing ZipFile to materialize its index.
