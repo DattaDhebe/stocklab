@@ -10,6 +10,7 @@ from .economics import (
     _GAP,
     FUNDED_POLICY,
     HORIZON,
+    _compare_costs,
     _decimal,
     _sensitivity_case,
     _size,
@@ -52,7 +53,7 @@ def _branch(terms, plan, opening, sales):
     cases = {name: _sensitivity_case(terms, plan, opening, price) for name, price in sales.items()}
     first = cases["bull"]
     quantity = first["quantity"] if terms.bps is not None else None
-    blocked = {"net_pnl": None, "net_pct": None}
+    blocked = {"net_pnl": None, "net_pct": None, "positive_after_costs": None, "covers_costs": None}
     return {
         "reserved_quantity": plan["quantity"] if terms.bps is not None else None,
         "quantity": quantity, "entry": first.get("entry"), "outlay": first.get("outlay"),
@@ -60,7 +61,8 @@ def _branch(terms, plan, opening, sales):
         "slippage_bps_each_side": first["slippage_bps_each_side"], "charge_multiplier": terms.multiple,
         **{name: {"status": item["status"], "reason": item["reason"], "exit": item.get("exit"),
                   "sell_charges": item.get("sell_charges", {}).get("total"),
-                  "proceeds": item.get("proceeds"), "net_pnl": item["net_pnl"], "net_pct": item["net_pct"]}
+                  "proceeds": item.get("proceeds"), "net_pnl": item["net_pnl"], "net_pct": item["net_pct"],
+                  "covers_costs": item["covers_costs"], "positive_after_costs": item["positive_after_costs"]}
            for name, item in cases.items()},
         "above_band": dict(blocked, status="refused", reason="open_gap", quantity=0),
         "illiquid_exit": dict(blocked, status="unresolved" if quantity else first["status"],
@@ -86,11 +88,7 @@ def _scenarios(market, day, terms, plan, cash, close, stop, target, move):
             sale = close * (1 + _decimal(move) / 100)
             scenarios["custom"] = {
                 "gross_move_pct": move, "raw_sale": float(sale),
-                "normal": _sensitivity_case(terms, plan, close, sale),
-                "doubled_same_quantity": _sensitivity_case(stressed, plan, close, sale),
-                "doubled_resized": _sensitivity_case(stressed, reduced, close, sale),
-                "scope": "Hold the original quantity to isolate cost effects. It may exceed the stressed "
-                         "budget or risk cap. Only the resized case reapplies both limits.",
+                **_compare_costs(terms, plan, stressed, reduced, close, sale),
             }
         return scenarios
 

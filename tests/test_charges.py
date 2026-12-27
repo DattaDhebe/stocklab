@@ -66,6 +66,8 @@ class SensitivityTests(unittest.TestCase):
                 self.assertEqual(case["buy_charges"]["total"], .8950025)
                 self.assertEqual(study["doubled"]["buy_charges"]["total"], 1.790005)
                 self.assertEqual(case["covers_costs"], sign >= 0)
+                self.assertEqual(case["positive_after_costs"], sign > 0)
+                self.assertFalse(study["positive_under_both_at_original_size"])
                 for field in ("net_pnl", "net_pct"):
                     self.assertEqual((case[field] > 0) - (case[field] < 0), sign)
                 self.assertFalse(study["doubled"]["covers_costs"])
@@ -79,6 +81,9 @@ class SensitivityTests(unittest.TestCase):
         self.assertEqual(study["doubled"]["reason"], "size_below_lot")
         self.assertEqual(study["doubled"]["quantity"], 0)
         self.assertIsNone(study["doubled"]["covers_costs"])
+        self.assertIsNone(study["doubled"]["positive_after_costs"])
+        self.assertEqual(study["doubled_same_quantity"]["quantity"], 80)
+        self.assertTrue(study["positive_under_both_at_original_size"])
         tape.rows[0]["stop"] = 99.5
         plan = paper_plan(tape, "XNAS:A", gross_move_pct=5)
         self.assertEqual(plan["status"], "WATCH")
@@ -120,11 +125,27 @@ class SensitivityTests(unittest.TestCase):
                 tape.charges = dict(profile(), sell=[{"name": "sale", "fixed": 20, "increment": 1}])
             with self.subTest(reason=reason):
                 report = paper_plan(tape, "XNAS:A", gross_move_pct=-99.99)["cost_sensitivity"]
-                for name in ("normal", "doubled"):
+                self.assertIsNone(report["positive_under_both_at_original_size"])
+                for name in ("normal", "doubled", "doubled_same_quantity"):
                     case = report[name]
                     self.assertEqual(case["reason"], reason)
-                    for field in ("net_pnl", "net_pct", "covers_costs"):
+                    for field in ("net_pnl", "net_pct", "covers_costs", "positive_after_costs"):
                         self.assertIsNone(case[field])
+
+    def test_cost_comparison_reprices_the_original_lot_before_resizing(self):
+        tape = Tape()
+        tape.cost_bps = 0
+        tape.lot_size = 5
+        tape.charges = profile({"name": "fixed", "fixed": 100, "increment": 1})
+        result = paper_plan(tape, "XNAS:A", gross_move_pct=2.5)["cost_sensitivity"]
+        self.assertTrue(result["normal"]["positive_after_costs"])
+        self.assertFalse(result["positive_under_both_at_original_size"])
+        held = result["doubled_same_quantity"]
+        self.assertFalse(held["positive_after_costs"])
+        self.assertEqual(held["quantity"], result["normal"]["quantity"])
+        self.assertLess(result["doubled"]["quantity"], held["quantity"])
+        self.assertEqual(held["buy_charges"]["total"], 200)
+        self.assertAlmostEqual(held["net_pnl"], held["quantity"] * (99.5 * 1.025 * .999 - 99.5 * 1.001) - 200)
 
     def test_input_bounds_and_stable_cost_assumptions(self):
         for move in (True, -100, -101, 1001, float("inf"), float("nan"), "1"):

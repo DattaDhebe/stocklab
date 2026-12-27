@@ -96,6 +96,15 @@ calculating charges. `outlay` includes purchase charges. `proceeds` deducts
 sale charges. `net_pnl` is their difference in the manifest currency, and
 `net_pct` divides that difference by outlay and multiplies by 100.
 `covers_costs` includes an exact break-even result, which earns zero profit.
+`positive_after_costs` requires a strictly positive net amount before display rounding.
+Both flags stay unknown for refused or unresolved cases.
+
+Compare `normal` with `doubled_same_quantity` to isolate cost effects on the
+original quantity. `positive_under_both_at_original_size` tests both amounts
+and stays unknown if either cannot be calculated. A positive result can coexist
+with a refused `doubled` position because only that case reapplies the budget
+and stop-risk limits. The [stock comparison](picks.md) calls this last case
+`custom.doubled_resized` and assumes an opening at the decision close.
 In the demo above, both cases reserve 11 shares. The assumed 0.5% move
 leaves about 0.199% after normal costs and −0.101% under doubled costs.
 

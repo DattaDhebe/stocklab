@@ -203,7 +203,7 @@ def _sensitivity_case(terms, plan, opening, sale):
         "status": "unresolved" if plan["reason"] == "costs_unknown" else "refused",
         "reason": plan["reason"], "reserved_quantity": qty, "quantity": 0,
         "slippage_bps_each_side": 5 * terms.multiple, "charge_multiplier": terms.multiple,
-        "net_pnl": None, "net_pct": None, "covers_costs": None,
+        "net_pnl": None, "net_pct": None, "covers_costs": None, "positive_after_costs": None,
     }
     if not qty:
         return result
@@ -222,7 +222,22 @@ def _sensitivity_case(terms, plan, opening, sale):
         return dict(result, status="unresolved", reason="charges_exceed_proceeds")
     net = proceeds - outlay
     return dict(result, status="illustration", reason="assumed_prices", proceeds=float(proceeds),
-                net_pnl=float(net), net_pct=float(100 * net / outlay), covers_costs=net >= 0)
+                net_pnl=float(net), net_pct=float(100 * net / outlay), covers_costs=net >= 0,
+                positive_after_costs=net > 0)
+
+
+def _compare_costs(terms, plan, stress, resized, opening, sale):
+    """Measure cost sensitivity before and after reapplying the risk and cash limits."""
+    original = _sensitivity_case(terms, plan, opening, sale)
+    held = _sensitivity_case(stress, plan, opening, sale)
+    flags = original["positive_after_costs"], held["positive_after_costs"]
+    return {
+        "normal": original, "doubled_same_quantity": held,
+        "doubled_resized": _sensitivity_case(stress, resized, opening, sale),
+        "positive_under_both_at_original_size": all(flags) if None not in flags else None,
+        "scope": "Hold the original quantity to isolate cost effects. It may exceed the stressed "
+                 "budget or risk cap. Only the resized case reapplies both limits.",
+    }
 
 
 def _cost_sensitivity(market, plan, terms, cash, move):
@@ -238,13 +253,15 @@ def _cost_sensitivity(market, plan, terms, cash, move):
         if plan.get("quantity") or stressed_plan.get("quantity"):
             opening = _decimal(plan["close"]) * (1 - _GAP)
             sale = opening * (1 + _decimal(move) / 100)
+        comparison = _compare_costs(terms, plan, stress, stressed_plan, opening, sale)
+        # Retain the original paper-plan name for the independently resized case.
+        comparison["doubled"] = comparison.pop("doubled_resized")
         return {
             "kind": "hypothetical_cost_sensitivity", "gross_move_pct": move,
             "raw_open": float(opening) if opening is not None else None,
             "raw_sale": float(sale) if sale is not None else None,
             "unit_scale": float(terms.scale), "lot_size": plan.get("lot_size"),
-            "normal": _sensitivity_case(terms, plan, opening, sale),
-            "doubled": _sensitivity_case(stress, stressed_plan, opening, sale),
+            **comparison,
             "limitations": "Assumed prices only. No forecast, execution check, stop path or trade permission.",
         }
 

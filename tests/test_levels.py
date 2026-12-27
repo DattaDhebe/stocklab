@@ -160,6 +160,9 @@ class LevelTests(unittest.TestCase):
         self.assertGreater(data["normal"]["net_pnl"], 0)
         self.assertEqual(data["doubled_same_quantity"]["quantity"], 80)
         self.assertLess(data["doubled_same_quantity"]["net_pnl"], 0)
+        self.assertFalse(data["positive_under_both_at_original_size"])
+        self.assertTrue(data["normal"]["positive_after_costs"])
+        self.assertIsNone(data["doubled_resized"]["positive_after_costs"])
         self.assertEqual(data["doubled_resized"]["reason"], "size_below_lot")
         self.assertIsNone(data["doubled_resized"]["net_pnl"])
         for invalid in (True, -100, float("nan"), 1001):
