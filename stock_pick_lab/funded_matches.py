@@ -20,11 +20,18 @@ _CHANGES = ("entry_day", "entry", "quantity", "day", "exit", "exit_quantity", "r
 def check_offer(row, period):
     """Reject misplaced outcomes or mismatched votes even on a withheld offer."""
     _require("feedback_models" in row and "isolated" in row, "Missing forecast or isolated evidence")
-    models, isolated = row["feedback_models"], row["isolated"]
+    models = row["feedback_models"]
     _paired(models)
     for name in ("original", *_BOOKS):
         _require(row[name] == ("abstained" if models is None else models[name]["judgment"]),
                  "Forecast and account judgments differ")
+    check_isolated(row, period)
+
+
+def check_isolated(row, period):
+    """Reject premature sale receipts, mismatched protection or unsupported proceeds."""
+    _require("isolated" in row, "Missing isolated outcome field")
+    isolated = row["isolated"]
     if period is None:
         _require(isolated is None, "Premature isolated outcome")
         return

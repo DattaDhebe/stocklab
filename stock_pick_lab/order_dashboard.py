@@ -7,7 +7,7 @@ from decimal import Decimal
 from fractions import Fraction
 from hashlib import sha256
 from html import escape
-from math import isfinite
+from math import ceil, isfinite
 from pathlib import Path
 
 _CAUSES = {
@@ -511,25 +511,28 @@ def _brier(value, total):
     return f"{value:.3g}" if 0 < value < .0001 else f"{value:.4f}"
 
 
-def _recency_card(name, study):
+def _probability_card(name, study, candidate):
     sample = study["comparison"]["overall"]["normal"]["all"]
     total = _count(sample["completed"])
     adjusted = _count(sample["adjusted"], total)
     training = study["training"]
     sales = _count(training["released_sales"])
     dates = _count(training["released_dates"], sales)
-    effective, first = training["effective_dates"], training["first_adjusted"]
+    effective = training["effective_dates"] if candidate == "recent" else None
+    first = training["first_adjusted"]
     if (bool(sales) != bool(dates)
             or effective is not None and (type(effective) not in (float, int) or not 1 <= effective <= dates)
+            or first is not None and (sales < 300 or dates < 120)
             or adjusted and not first or first is not None and str(date.fromisoformat(first)) != first):
-        raise ValueError("Inconsistent recency training summary")
+        raise ValueError("Inconsistent probability training summary")
     title = _name(name)
     size = f"{total:,} paired sale{'' if total == 1 else 's'}" if total else "No paired sales"
-    support = (f"{sales:,} sales across {dates:,} dates · {_number(effective)} effective dates"
-               if dates else "No released training sales")
+    support = f"{sales:,} sales across {dates:,} dates" if dates else "No released training sales"
+    if dates and candidate == "recent":
+        support += f" · {_number(effective)} effective dates"
     rows = []
     for key, label in (("profit", "Net profit"), ("sale_rise", "Sale rise")):
-        errors = [sample["models"][model][key]["brier"] for model in ("spaced", "recent")]
+        errors = [sample["models"][model][key]["brier"] for model in ("spaced", candidate)]
         if not adjusted and errors[0] != errors[1]:
             raise ValueError("Unadjusted forecasts must have matching errors")
         cells = "".join(f"<td>{_brier(value, total)}</td>" for value in errors)
@@ -537,14 +540,14 @@ def _recency_card(name, study):
     note = "" if adjusted else "<p>No adjusted sales. The unchanged forecasts give no evidence of an effect.</p>"
     return f"""<div class="stop-card"><h3>{title}</h3><p>{size} · <b>{adjusted:,} adjusted</b></p>
 <table><caption class="sr">{title} · Brier scores for paired sales</caption>
-<thead><tr><th scope="col">Outcome</th><th scope="col">Spaced</th><th scope="col">Recent</th></tr></thead>
+<thead><tr><th scope="col">Outcome</th><th scope="col">Spaced</th><th scope="col">{_name(candidate)}</th></tr></thead>
 <tbody>{''.join(rows)}</tbody></table>{note}
 <p>Latest training · {support}</p><p>First adjustment · {first or 'None yet'}</p></div>"""
 
 
 def _recency_comparison(report):
     label, summary = _swing_checks(report["recency_review"], 12)
-    cards = "".join(_recency_card(name, report[name]["recency"]) for name in ("swing", "positional"))
+    cards = "".join(_probability_card(name, report[name]["recency"], "recent") for name in ("swing", "positional"))
     return f"""<section class="stops"><div class="line"><h2>Recency weighting</h2>
 <span class="pill">{label}</span></div>
 <p>{summary} These historical checks do not measure accuracy.</p>
@@ -554,6 +557,84 @@ Lower Brier scores mean smaller probability errors. A dash means no paired sales
 <div class="stop-grid">{cards}</div>
 <p class="hint">Effective dates describe the concentration of training weights. They cannot establish
 how many independent observations the study contains.</p></section>"""
+
+
+_BREADTH_STYLE = """
+.gaps{margin:17px 0 20px;border-top:1px solid #d8e2ee;padding-top:16px}
+.gaps ol{margin:10px 0 0;list-style:none;padding:0;color:#354c69;font-size:14px}
+.gaps li{display:grid;grid-template-columns:102px 140px minmax(0,1fr) 96px 184px;
+align-items:center;gap:12px;padding:8px;border-top:1px solid #e5ebf3}
+.gaps li:first-child{background:#eef4fe;border-radius:8px;border:0}
+.gaps b,.gaps li span:last-child{text-align:right}
+.gaps b{color:#14253e}
+.gap-bar{position:relative;background:#dce6f4;display:block;height:11px;border-radius:4px}
+.gap-bar:after{content:"";position:absolute;left:50%;height:19px;top:-4px;border-left:1px solid #354c69}
+.gap-bar i{position:absolute;height:100%;min-width:1px}
+.gap-left{right:50%;background:#964b93;border-radius:4px 0 0 4px}
+.gap-right{left:50%;background:#007c70;border-radius:0 4px 4px 0}
+@media(max-width:800px){.gaps li{grid-template-columns:minmax(100px,1fr) minmax(0,1.3fr);gap:5px 10px;padding:10px 6px}
+.gaps li span:last-child{grid-area:2/2}.gaps li span:nth-child(2){grid-area:2/1}
+.gaps li span:nth-child(2),.gaps li span:last-child{font-size:12px}.gap-bar{grid-area:3/1/4/3;margin:6px 0}}
+@media print{.gap-bar{print-color-adjust:exact;-webkit-print-color-adjust:exact}}
+"""
+
+
+def _breadth_chart(history):
+    total = _count(history["signal_dates"])
+    rows = history["details"]
+    if type(rows) is not list or len(rows) + _count(history["omitted"], total) != total:
+        raise ValueError("Inconsistent breadth history length")
+    if not rows:
+        message = (f"{total:,} signal date{'' if total == 1 else 's'} omitted from this report"
+                   if total else "No signal dates")
+        return f'<p class="warning">{message}. No breadth observations to plot.</p>'
+    previous = None
+    for row in rows:
+        signal, prior = row["signal_date"], row["as_of"]
+        if (any(str(date.fromisoformat(day)) != day for day in (signal, prior))
+                or prior >= signal or previous is not None and prior < previous):
+            raise ValueError("Invalid breadth observation sequence")
+        previous = signal
+        measured = _count(row["measured"], _count(row["population"]))
+        delta = _count(row["above_sma50"], measured) - _count(row["above_sma200"], measured)
+        if (not measured or type(row["gap_pp"]) is not float or type(row["feature"]) is not float
+                or row["gap_pp"] != 100 * delta / measured or row["feature"] != min(4, max(-4, 10 * delta / measured))):
+            raise ValueError("Inconsistent breadth gap or sample")
+
+    recent = rows[-6:]
+    bound = 5 * max(1, ceil(max(abs(r["gap_pp"]) for r in recent) / 5))
+    bars = []
+    for row in reversed(recent):
+        gap = row["gap_pp"]
+        side = "right" if gap > 0 else "left"
+        bar = f'<i class="gap-{side}" style="width:{50 * abs(gap) / bound:.5f}%"></i>' if gap else ""
+        bars.append(f"""<li><strong><span class="sr">Signal </span>{row['signal_date']}</strong>
+<span>Close {row['as_of']}</span><span class="gap-bar" aria-hidden="true">{bar}</span>
+<b>{_number(gap, suffix=' pp', signed=True)}</b><span>{row['measured']:,} of {row['population']:,} measured</span></li>""")
+    return f"""<div class="gaps"><div class="line"><h3>Latest {len(recent)} of {total:,} signal date{'' if total == 1 else 's'}</h3>
+<p>Raw gap · −{bound} to +{bound} percentage points</p></div>
+<ol aria-label="Breadth at the previous close">{''.join(bars)}</ol>
+<p class="hint">Zero is at the center. A bar to the right means more stocks cleared the shorter average.
+The model divides the gap by ten and limits the result to ±4.</p></div>"""
+
+
+def _breadth_comparison(report):
+    label, summary = _swing_checks(report["breadth_review"], 12)
+    studies = {name: report[name]["breadth_gap"] for name in ("swing", "positional")}
+    cards = "".join(_probability_card(name, study, "breadth") for name, study in studies.items())
+    note = ""
+    if any(study["training"]["first_adjusted"] is None for study in studies.values()):
+        note = """<p class="warning">At least one horizon has no adjustment yet. Adjustments can start after
+the warmup year once training covers at least 300 sales across 120 dates.</p>"""
+    return f"""<section class="stops"><div class="line"><h2>Prior-session breadth gap</h2>
+<span class="pill">{label}</span></div>
+<p>{summary} These historical checks do not measure accuracy.</p>
+<p>At the previous close, subtract the share of stocks above their 200-session average from the share
+above their 50-session average. Both shares use the same stocks.</p>
+{_breadth_chart(report['breadth_history'])}
+<p><b>Normal costs · All dates.</b> Breadth adds this gap to the Spaced model. Each comparison uses the same
+paired sales regardless of the account selected above. Lower Brier scores mean smaller probability errors.
+A dash means no paired sales.</p><div class="stop-grid">{cards}</div>{note}</section>"""
 
 
 def _page(report):
@@ -579,7 +660,10 @@ def _page(report):
         panels += _stop_comparison(report)
     if report.get("recency_review") is not None:
         panels += _recency_comparison(report)
-    if report.get("stop_review") is not None or report.get("recency_review") is not None:
+    if report.get("breadth_review") is not None:
+        panels += _breadth_comparison(report)
+        style += _BREADTH_STYLE
+    if any(report.get(key) is not None for key in ("stop_review", "recency_review", "breadth_review")):
         style += _STOP_STYLE
     token = b64encode(sha256(_SCRIPT.encode()).digest()).decode()
     return f"""<!doctype html>

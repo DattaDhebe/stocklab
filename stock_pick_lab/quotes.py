@@ -25,6 +25,7 @@ from .evidence import (
     _source_id,
     _unique,
 )
+from .exit_history import audit_exit_history
 
 _HEADER = {"format", "synthetic", "session", "compared_at", "listings", "primary", "secondary"}
 _REPORT = {"source_id", "exchange", "currency", "unit_scale", "calendar_id", "reported_at", "quotes"}
@@ -197,7 +198,7 @@ class _Protection:
         return (stop, target), None
 
     def audit(self, row, terms):
-        _require(isinstance(terms, dict) and terms.keys() == _PROTECTION
+        _require(isinstance(terms, dict) and _PROTECTION <= terms.keys() <= _PROTECTION | {"exit_history"}
                  and re.fullmatch("[0-9a-f]{64}", terms["input_id"])
                  and terms["pending"] in (None, "stop", "target")
                  and all(type(terms[k]) in (int, Decimal) for k in ("stop", "target"))
@@ -222,8 +223,15 @@ class _Protection:
                 quote_reason = "trigger_disagreement"
             else:
                 trigger = triggers.pop()
-        trend, reason = self._trend(ticker, terms["input_id"], problem or quote_reason)
-        if terms["pending"]:
+        history = None
+        if "exit_history" in terms:
+            history = audit_exit_history(terms["exit_history"], row, terms["pending"], self.session, self.compared)
+            if history["replayed_quote"]:
+                trigger, quote_reason = None, "exit_quote_consumed"
+        # An earlier rule cannot explain a detached refusal after a rebound.
+        hold = "exit_history_unresolved" if history and not history["pending_supported"] else None
+        trend, reason = self._trend(ticker, terms["input_id"], problem or quote_reason or hold)
+        if terms["pending"] and not hold:
             status, trigger = "pending", terms["pending"]
         elif trigger or trend:
             status, trigger = "observed", trigger or "trend"
@@ -236,6 +244,7 @@ class _Protection:
             "effective_stop": str(levels[0]) if levels else None,
             "effective_target": str(levels[1]) if levels else None,
             "trend_exit": trend, "trend_reason": reason,
+            **({"exit_history": history} if history else {}),
         }
 
 

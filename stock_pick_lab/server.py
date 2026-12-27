@@ -11,7 +11,8 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
           quotes: dict | None = None, horizon_replay: dict | None = None, reactions: dict | None = None,
           sales: dict | None = None, minute_replay: dict | None = None, feedback_index=None,
           quantity_index=None, forecast_review: dict | None = None, capacity_enabled: bool = False,
-          risk: dict | None = None, renames: dict | None = None, market_context: bool = False) -> None:
+          risk: dict | None = None, renames: dict | None = None, market_context: bool = False,
+          breadth_context: bool = False, outcomes: dict | None = None) -> None:
     try:
         from mcp.server.fastmcp import FastMCP
         from mcp.types import ToolAnnotations
@@ -22,15 +23,21 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
         raise ValueError('Install the server extra with python -m pip install ".[mcp]"') from error
 
     extra = {}
+    fields = {}
     pick_schema, overview_schema = schema.Picks, schema.Overview
     if market_context:
         from .market_filter import current_conditions
 
         extra["market_conditions"] = current_conditions(market)
-        pick_schema = create_model("MarketPicks", __base__=schema.Picks,
-                                   market_conditions=(schema.MarketContext, ...))
-        overview_schema = create_model("MarketOverview", __base__=schema.Overview,
-                                       market_conditions=(schema.MarketContext, ...))
+        fields["market_conditions"] = (schema.MarketContext, ...)
+    if breadth_context:
+        from .breadth_input import breadth_input
+
+        extra["prior_breadth"] = breadth_input(market)
+        fields["prior_breadth"] = (schema.BreadthInput, ...)
+    if fields:
+        pick_schema = create_model("MarketPicks", __base__=schema.Picks, **fields)
+        overview_schema = create_model("MarketOverview", __base__=schema.Overview, **fields)
 
     server = FastMCP("Stock Pick Lab", log_level="WARNING", instructions=(
         "Use data_health and market_overview first. Quote the data date, scope and limitations. "
@@ -45,6 +52,18 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
     def data_health() -> schema.Health:
         """Report provenance, missing sessions and optional quote checks at the recorded comparison time."""
         return schema.Health.model_validate(attach_quotes(market.health(), quotes))
+
+    if outcomes is not None:
+        saved_outcomes = schema.OutcomeReview.model_validate(outcomes)
+
+        @server.tool(annotations=readonly)
+        def review_outcomes() -> schema.OutcomeReview:
+            """Inspect a separate historical bundle by its own cutoff, scope and currency.
+
+            Report completed and unknown outcomes separately. A non-overlapping count cannot
+            establish independence. Never use this bundle to score the configured shortlist.
+            """
+            return saved_outcomes
 
     if renames is not None:
         if renames.get("context") != market.context():
@@ -247,6 +266,10 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
         if "market_review" in horizon_replay:
             replay_schema = create_model("Market" + replay_schema.__name__, __base__=replay_schema,
                                          market_review=(schema.MarketReview, ...))
+        if "breadth_review" in horizon_replay:
+            replay_schema = create_model("Breadth" + replay_schema.__name__, __base__=replay_schema,
+                                         breadth_review=(schema.HistoricalReview, ...),
+                                         breadth_history=(schema.BreadthHistory, ...))
         saved_replay = replay_schema.model_validate(horizon_replay)
 
         @server.tool(annotations=readonly)
@@ -266,6 +289,8 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
             probability errors and recency_matches on each account's own purchases. Check recent_vs_spaced.
             In market_review, use prior_market as the primary test and same_market as a sensitivity check.
             Keep refused proposals separate from missing market evidence in market_checks.
+            For breadth_review, inspect breadth_history for missing listings, then compare breadth with spaced
+            on the same sales in breadth_matches. This estimate never changes the live shortlist.
             For gross_correction, check gross_review and compare gross_fit against spaced. Inspect
             order_review for proposed shares, costs and refusals before explaining an idle account.
             For stop_review compare stop_fit with both spaced and gross_fit. Report adjusted sales,

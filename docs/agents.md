@@ -154,6 +154,13 @@ Neither observation changes the shortlist. To measure the hypothetical effect
 on new purchases, follow the [funded market replay](market_filter.md).
 Use the previous session as the primary test even when the same close looks better.
 
+For a view based on stocks alone, add `--breadth-context`. Report the previous
+session, how many listings had complete histories and the difference between
+the two percentages. Test that input with the [breadth comparison](breadth_gap.md).
+Use `--outcomes FILE` to make a separate [historical audit](outcome_links.md)
+available to the read-only `review_outcomes()` tool. Report its own cutoff,
+issuer scope and currency separately from the configured market.
+
 Add `--forecast-capacity` to `serve` on dated evidence to estimate the
 [space and later dates a study needs](forecast_capacity.md). With no book,
 call `forecast_capacity(windows=40, cadence=1, reservation_bytes=30000,

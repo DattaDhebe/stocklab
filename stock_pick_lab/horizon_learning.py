@@ -136,12 +136,13 @@ def revise(forecast: dict, adjustments: tuple[Decimal, Decimal, Decimal]) -> dic
         gross = Decimal(str(gross)) + gross_error
         sale = min(Decimal(1), max(Decimal(0), _exact(forecast, "sale_rise_probability") + rise_error))
         profit = min(Decimal(1), max(Decimal(0), _exact(forecast, "profit_probability") + profit_error))
+    return {"gross": gross, "sale_rise": sale, "profit": profit, "judgment": judgment(sale, profit, prior)}
+
+
+def judgment(sale: Decimal, profit: Decimal, prior: Decimal) -> str:
+    """Apply the original confirmation rule before display rounding."""
     if profit > sale:
-        judgment = "profit_above_sale_rise"
-    elif profit <= prior:
-        judgment = "at_prior" if profit == prior else "below_prior"
-    elif sale < Decimal("0.5"):
-        judgment = "below_half"
-    else:
-        judgment = "kept"
-    return {"gross": gross, "sale_rise": sale, "profit": profit, "judgment": judgment}
+        return "profit_above_sale_rise"
+    if profit <= prior:
+        return "at_prior" if profit == prior else "below_prior"
+    return "below_half" if sale < Decimal("0.5") else "kept"

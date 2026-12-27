@@ -30,6 +30,42 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
             subprocess.check_output([*CLI, "screen", *self.snapshot, "--limit", "3"], timeout=30)
         )
 
+    async def test_breadth_and_separate_historical_outcomes_match_cli(self):
+        from tests.test_outcome_links import book, sale
+
+        async def cli(*args):
+            return json.loads(await asyncio.to_thread(subprocess.check_output, [*CLI, *args], timeout=90))
+
+        root = Path(self.snapshot[1]).parent
+        demo = await cli("demo", "--format", "horizon-replay", "--market", "india", "--output", str(root / "study"))
+        file = root / "separate.json"
+        file.write_text(json.dumps(book(sale(issuer="A"))), encoding="utf8")
+        inputs = ["--evidence", demo["evidence"], "--selector", "full", "--as-of", demo["as_of"]]
+        history = ["--book", demo["book"], "--study-id", demo["study_id"]]
+        report = await cli("replay-horizons", *inputs, *history, "--breadth-gap")
+        self.assertNotIn("funded", report)
+        expected = {
+            "review_outcomes": await cli("review-outcomes", "--input", str(file)),
+            "replay_horizons": report,
+            "market_overview": await cli("overview", *inputs, "--breadth-context"),
+            "pick_stocks": await cli("pick-stocks", *inputs, *history, "--breadth-context"),
+        }
+        args = [*CLI[1:], "serve", *inputs, *history, "--outcomes", str(file), "--horizon-replay",
+                "--breadth-gap", "--breadth-context"]
+        async with stdio_client(StdioServerParameters(command=CLI[0], args=args)) as streams, ClientSession(
+                *streams) as client:
+            await client.initialize()
+            tools = {t.name: t for t in (await client.list_tools()).tools}
+            self.assertFalse(tools["review_outcomes"].inputSchema["properties"])
+            self.assertIn("breadth_history", tools["replay_horizons"].outputSchema["required"])
+            self.assertIn("prior_breadth", tools["pick_stocks"].outputSchema["required"])
+            file.write_text("{}", encoding="utf8")
+            for key, report in expected.items():
+                self.assertTrue(tools[key].annotations.readOnlyHint)
+                result = await client.call_tool(key, {})
+                self.assertFalse(result.isError)
+                self.assertEqual(result.structuredContent, report)
+
     async def test_read_only_market_conditions_and_historical_review(self):
         async def cli(*args):
             return json.loads(await asyncio.to_thread(subprocess.check_output, [*CLI, *args], timeout=90))

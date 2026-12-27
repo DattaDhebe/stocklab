@@ -33,6 +33,47 @@ class MarketContext(_Fields):
     same_market: dict
 
 
+class BreadthInput(_Fields):
+    kind: Literal["prior-breadth-gap-v1"]
+    signal_date: str
+    as_of: str
+    cutoff: str
+    measured: int
+    population: int
+    above_sma50: int
+    above_sma200: int
+    gap_pp: float
+    feature: float
+    excluded: dict[str, int]
+    digest: str
+
+
+class BreadthHistory(_Fields):
+    signal_dates: int
+    digest: str
+    omitted: int
+    details: list[BreadthInput]
+
+
+class OutcomeReview(_Fields):
+    kind: Literal["outcome_review"]
+    historical_only: Literal[True]
+    input_id: str
+    currency: str
+    issuer_scope: str
+    as_of: str
+    synthetic: bool
+    training_uses: int
+    receipts: int
+    overall: dict
+    by_strategy: dict[str, dict]
+    source_verified: Literal[False]
+    verified_accuracy: Literal[False]
+    automatic_promotion: Literal[False]
+    trading_authority: Literal[False]
+    limitations: list[str]
+
+
 class MarketReview(_Fields):
     exploratory: Literal[True]
     primary: Literal["prior_market"]

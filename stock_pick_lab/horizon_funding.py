@@ -11,7 +11,7 @@ from .arithmetic import research_arithmetic
 from .deviation_metrics import check_vote, funded_sales
 from .economics import _bar_at, _cash_arithmetic, _decimal, _mature_sessions
 from .evidence import _require
-from .funded_matches import check_offer, match_accounts
+from .funded_matches import check_isolated, check_offer, match_accounts
 from .gross_correction import check_estimate, match_returns
 from .horizon_account import Account
 from .horizon_account_metrics import compare_sales
@@ -95,7 +95,7 @@ def _check_signals(view, rows):
 
 def _check_judgments(rows, peer_momentum, recover_sales, rsi_momentum, positive_feedback, period, quantity_model,
                      opening_cap=False, forecast_deviation=False, training_spacing=False, gross_day=None,
-                     stop_correction=False, recency=False):
+                     stop_correction=False, recency=False, breadth_digest=None):
     """Validate the shared shortlist before any account can filter a rank away."""
     previous = 0
     seen = set()
@@ -127,6 +127,11 @@ def _check_judgments(rows, peer_momentum, recover_sales, rsi_momentum, positive_
                 check_recent(row)
             else:
                 spacing_metrics.check_vote(row)
+            if breadth_digest is not None:
+                from .breadth_study import check_vote as check_breadth
+                check_breadth(row, breadth_digest)
+                if not positive_feedback:
+                    check_isolated(row, period)
             if gross_day is not None:
                 check_estimate(row, gross_day, stop=stop_correction)
         if positive_feedback:
@@ -175,7 +180,7 @@ class _Pair:
         self.benchmark = replace(terms, benchmark_gross=capital) if terms.charges else terms
         self.index_open = self.index_close = self.common = self.through = None
         pairs = (_REFIT, _RSI, _FEEDBACK, _DEVIATION, _QUANTITY, _CAP, *_SPACING_PAIRS, _GROSS, *_STOP_PAIRS,
-                 _RECENCY, *(("original", k) for k in TIMINGS))
+                 _RECENCY, ("spaced", "breadth"), *(("original", k) for k in TIMINGS))
         self.common_by_pair = {p: None for p in pairs if p[1] in methods}
         self.forecasts = {} if "deviation" in methods or "spaced" in methods else None
         self.index_gap = False
@@ -193,6 +198,7 @@ class _Pair:
                           omission=self.filters[name].veto if name in self.filters else None,
                           order_review=order_review or (dependence and name == "spaced"),
                           track=(match and name in _FEEDBACK) or (dependence and name == "spaced")
+                          or (order_review and "breadth" in methods and name in ("spaced", "breadth"))
                           or name in self.filters or (name == "original" and bool(self.filters)),
                           quantity_audit=self.quantity.get(name),
                           openings=OpeningLedger(name == "capped") if "capped" in methods and name in _CAP else None)
@@ -248,7 +254,7 @@ class _Pair:
             # different control must never receive a later isolated outcome.
             excluded = {"feedback_models", "isolated", "deviation_models", "deviation_adjusted",
                         "spacing_models", "spacing_active", "refit_active", "gross_estimate", "gross_fit",
-                        "stop_estimate", "stop_fit", "recency_models"}
+                        "stop_estimate", "stop_fit", "recency_models", "breadth_models", "breadth_digest"}
             for name, key in (("gross_fit", "gross_estimate"), ("stop_fit", "stop_estimate")):
                 if name in self.books:
                     revised[name] = [row[key].corrected for row in rows]
@@ -297,7 +303,7 @@ class _Pair:
                 change.update(return_change_pp=float(100 * (after.cash - before.cash) / before.initial),
                               max_drawdown_change_pp=float(100 * (after.drawdown - before.drawdown)))
                 if new in ("rsi", "feedback", "deviation", "quantity", "delayed", "spaced", "gross_fit", "recent",
-                           *TIMINGS):
+                           "breadth", *TIMINGS):
                     change["checks"] = _account_checks(before, after, require_sales=new != "rsi")
                 if new == "quantity":
                     change["checks"]["at_least_control_net"] = after.cash >= before.cash if after.sales else None
@@ -324,12 +330,20 @@ class _Pair:
         if "recent" in self.books:
             from .recency import funded_sales as match_recent
             extra["recency_matches"] = match_recent(self.forecasts, self.books)
+        if "breadth" in self.books:
+            from .breadth_study import funded_sales as match_breadth
+            extra["breadth_matches"] = match_breadth(self.forecasts, self.books)
         if "gross_fit" in self.books:
             extra["gross_matches"] = match_returns(self.forecasts, self.books)
         if "stop_fit" in self.books:
             extra["stop_matches"] = match_returns(self.forecasts, self.books, stop=True)
         if self.order_review:
             extra["order_review"] = {name: book.order_report() for name, book in self.books.items()}
+            if "breadth" in self.books:
+                from .breadth_study import order_path
+                extra["breadth_orders"] = {
+                    k: order_path(self.forecasts, self.books[k], extra["order_review"][k], self.settings["costs"])
+                    for k in ("spaced", "breadth")}
         if self.quantity:
             extra["quantity_audit"] = {name: audit.report(self.books[name]) for name, audit in self.quantity.items()}
         return {**self.settings, "due": str(self.due) if self.due else None,
@@ -352,7 +366,8 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
                      *, original_span=None, replay_id=None, peer_momentum=False, recover_sales=False,
                      rsi_momentum=False, positive_feedback=False, quantity_pools=None, opening_cap=False,
                      forecast_deviation=False, training_spacing=False, gross_correction=False, order_review=False,
-                     account_dependence=False, stop_correction=False, recency=False, market_filter=False):
+                     account_dependence=False, stop_correction=False, recency=False, market_filter=False,
+                     breadth_gap=False):
     """Replay original and confirmed batches with optional alternative accounts."""
     _require(isinstance(options, FundingOptions) and schedule, "Expected a planned funded comparison")
     _require(type(peer_momentum) is bool, "Expected an explicit peer momentum flag")
@@ -368,7 +383,8 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
     gross_correction = gross_correction or stop_correction
     _require(type(recency) is bool, "Expected an explicit recency flag")
     _require(type(market_filter) is bool, "Expected an explicit market filter flag")
-    training_spacing = training_spacing or gross_correction or account_dependence or recency
+    _require(type(breadth_gap) is bool, "Expected an explicit breadth gap flag")
+    training_spacing = training_spacing or gross_correction or account_dependence or recency or breadth_gap
     _require(type(opening_cap) is bool, "Expected an explicit opening price flag")
     quantity_model = quantity_pools is not None
     if quantity_model or opening_cap or forecast_deviation or training_spacing or market_filter:
@@ -390,6 +406,10 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
         methods += ("delayed", "spaced")
     if recency:
         methods += ("recent",)
+    if breadth_gap:
+        from .breadth_study import BreadthHistory
+        participation = BreadthHistory(0)
+        methods += ("breadth",)
     if gross_correction:
         methods += ("gross_fit",)
     if stop_correction:
@@ -402,7 +422,7 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
     if market_filter:
         methods += TIMINGS
     days = tuple(market.evidence._source.calendar)
-    if market_filter:
+    if market_filter or breadth_gap:
         _require(all(type(i) is int and 0 < i < len(days) for i in schedule)
                  and all(a < b for a, b in pairwise(schedule)),
                  "Expected a strictly increasing market schedule with a previous session")
@@ -444,6 +464,7 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
         # Project once for all portfolios and discard after this session.
         view = market.at(i).market(market.min_turnover, selector=market.selector)
         observation = conditions.record(view) if conditions is not None and i in scheduled else None
+        breadth_digest = participation.record(view)["digest"] if breadth_gap and i in scheduled else None
         periods = {name: days[i + 1:i + length + 1] for name, length in lengths.items()}
         for name in lengths:
             if offers[name].get(i) is not None and i in scheduled:
@@ -459,7 +480,7 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
                     _check_judgments(offers[name][i], peer_momentum, recover_sales, rsi_momentum,
                                      positive_feedback, periods[name] if i + lengths[name] < mature else None,
                                      quantity_model, opening_cap, forecast_deviation, training_spacing,
-                                     days[i] if gross_correction else None, stop_correction, recency)
+                                     days[i] if gross_correction else None, stop_correction, recency, breadth_digest)
         cache = {}
         for pair in runs:
             if pair.first <= i <= pair.end:
@@ -485,6 +506,8 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
                             [{k: v["digest"] for k, v in s["order_review"].items()} for s in scenarios]])
     if conditions is not None:
         identity = _digest([identity, conditions.report()["policy"], conditions.report()["digest"]])
+    if breadth_gap:
+        identity = _digest([identity, participation.report()["method"], participation.report()["digest"]])
     if account_dependence:
         dependence = audit.review([p for p in runs if p.settings["allocation"] == "rank"])
         identity = _digest([identity, dependence["policy"], dependence["digest"]])
@@ -513,6 +536,12 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
             "Complete and last_common_close describe original versus confirmed. Each additional comparison "
             "requires both named accounts to finish. Sales before any halt remain descriptive."
         )
+    if breadth_gap:
+        report["breadth_gap"] = True
+        report["breadth_digest"] = participation.report()["digest"]
+        report["limitations"].append(
+            "Breadth compares each account's purchases with both probability forecasts. The spaced control "
+            "uses the same release dates and sizing estimates.")
     if recover_sales:
         report["recover_sales"] = True
         report["limitations"].append(

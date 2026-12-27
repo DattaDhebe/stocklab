@@ -15,11 +15,15 @@ from .spacing_metrics import SpacingSample, check_vote
 class TrainingSpacing(_MatchedStudy):
     """A separate reservation calendar for each horizon, independent of outcomes."""
 
-    def __init__(self, limit, first_year, *, gross_correction=False, stop_correction=False, recency=False):
+    def __init__(self, limit, first_year, *, gross_correction=False, stop_correction=False, recency=False,
+                 breadth_gap=False):
         super().__init__(limit, first_year, PriorSales(scaled_return=stop_correction),
                          SpacingSample, "issuer-training-spacing-v1")
         self.gross = self.stop = None
-        self.recent = None
+        self.recent = self.breadth = None
+        if breadth_gap:
+            from .breadth_study import BreadthStudy
+            self.breadth = BreadthStudy(limit, first_year)
         if recency:
             from .recency import RecencyStudy
             self.recent = RecencyStudy(limit, first_year)
@@ -32,7 +36,9 @@ class TrainingSpacing(_MatchedStudy):
         self._count = 0
         self._first_refit = self._first_spaced = self._deadline = None
 
-    def begin(self, day):
+    def begin(self, day, *, breadth=None):
+        if self.breadth:
+            self.breadth.begin(day, breadth)
         super().begin(day)
         if self.recent:
             self.recent.begin(day)
@@ -98,6 +104,8 @@ class TrainingSpacing(_MatchedStudy):
         }
         if self.recent:
             self.recent.project(item, models, refit.feature, forecast)
+        if self.breadth:
+            self.breadth.project(item, models, refit.feature, forecast)
         if self.gross:
             self.gross.project(item, models, fit["score"][0] if active else Decimal(0))
         if self.stop:
@@ -118,6 +126,8 @@ class TrainingSpacing(_MatchedStudy):
         results = super().observe(rank, end, outcomes, interrupted)
         if self.recent:
             self.recent.observe(rank, end, outcomes, interrupted)
+        if self.breadth:
+            self.breadth.observe(rank, end, outcomes, interrupted)
         if self.gross:
             self.gross.observe(rank, results)
         if self.stop:
@@ -135,6 +145,8 @@ class TrainingSpacing(_MatchedStudy):
             vote.update(stop_fit=vote["spaced"], stop_estimate=self.stop.estimate(rank))
         if self.recent:
             vote.update(self.recent.funding(rank))
+        if self.breadth:
+            vote.update(self.breadth.funding(rank))
         return vote
 
     def report(self):

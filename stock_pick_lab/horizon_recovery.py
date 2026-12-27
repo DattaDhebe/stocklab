@@ -18,13 +18,13 @@ class Recovery:
 
     def __init__(self, limit, *, rsi_momentum=False, positive_feedback=False, first_signal_year=None,
                  forecast_deviation=False, training_spacing=False, gross_correction=False, stop_correction=False,
-                 recency=False):
+                 recency=False, breadth_gap=False):
         self.rsi = Momentum(limit) if rsi_momentum else None
         self.feedback = Feedback(limit, first_signal_year) if positive_feedback else None
         self.deviation = ForecastDeviation(limit, first_signal_year) if forecast_deviation else None
         self.spacing = (TrainingSpacing(limit, first_signal_year, gross_correction=gross_correction,
-                                        stop_correction=stop_correction, recency=recency)
-                        if training_spacing or gross_correction or stop_correction or recency else None)
+                                        stop_correction=stop_correction, recency=recency, breadth_gap=breadth_gap)
+                        if training_spacing or gross_correction or stop_correction or recency or breadth_gap else None)
         self.walk = WalkForward(fit=self.rsi.fit if self.rsi else None)
         self.metrics = RecoveryMetrics()
         self.preview = []
@@ -34,7 +34,9 @@ class Recovery:
         self.extra = {"normal": [], "doubled": []}
         self.expanded = {"normal": [], "doubled": []}
 
-    def begin(self, day):
+    def begin(self, day, *, breadth=None):
+        if self.spacing:
+            self.spacing.begin(day, breadth=breadth)
         self.walk.begin(day)
         if self.rsi:
             self.rsi.begin(day)
@@ -42,8 +44,6 @@ class Recovery:
             self.feedback.begin(day)
         if self.deviation:
             self.deviation.begin(day)
-        if self.spacing:
-            self.spacing.begin(day)
         self.preview.clear()
 
     def project(self, rank, row, direction, prior, forecast, earlier, *, indicator=None, scheduled_end=None,

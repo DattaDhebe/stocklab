@@ -86,6 +86,8 @@ def parser():
                       default="csv")
     minutes = commands.add_parser("audit-intraday", help="Verify a recorded setup against local minute bars")
     minutes.add_argument("--input", type=Path, required=True)
+    outcomes = commands.add_parser("review-outcomes", help="Check issuer overlap and prior use of historical outcomes")
+    outcomes.add_argument("--input", type=Path, required=True)
     panel = commands.add_parser("replay-intraday", help="Compare candidates, rejections and sales on minute evidence")
     panel.add_argument("--input", dest="minute_panel", type=Path, required=True)
     panel.add_argument("--output", type=Path, help="Save a new replay report without replacing any file")
@@ -170,6 +172,8 @@ def parser():
         if name in {"overview", "pick-stocks", "serve"}:
             sub.add_argument("--market-context", action="store_true",
                              help="Explain previous and same-session market conditions without changing ranks")
+            sub.add_argument("--breadth-context", action="store_true",
+                             help="Show prior 50- and 200-session equity participation without changing ranks")
         if name == "forecast-calendar":
             sub.add_argument("--worksheet", type=Path, help="Check annual closure records and missing dates")
         if name == "review-renames":
@@ -216,6 +220,7 @@ def parser():
                              help="Enable read-only historical filing and news response summaries")
             sub.add_argument("--horizon-replay", action="store_true",
                              help="Enable a read-only historical comparison on a configured horizon book")
+            sub.add_argument("--outcomes", type=Path, help="Separate historical outcome and training receipts to audit")
         if name in {"review-reactions", "serve"}:
             sub.add_argument("--reaction-limit", type=int, help="Latest 0 to 100 groups per sample (default 20)")
         if name in {"review-sales", "serve"}:
@@ -239,6 +244,8 @@ def parser():
                              help="Compare a stop-scaled return forecast with original and percentage estimates")
             sub.add_argument("--recency", action="store_true",
                              help="Compare equal date weights with a 365-day half-life on earlier released sales")
+            sub.add_argument("--breadth-gap", action="store_true",
+                             help="Test the previous session's difference in short and long equity participation")
             sub.add_argument("--order-review", action="store_true",
                              help="With --funded-horizons, trace proposed quantities, fees and refusals")
             sub.add_argument("--account-dependence", action="store_true",
@@ -455,6 +462,9 @@ def run(args):
             with args.output.open("xb") as stream:
                 stream.write(payload)
         return report
+    if args.command == "review-outcomes":
+        from .outcome_links import review_outcomes
+        return review_outcomes(args.input)
     if args.command == "collect":
         return collect(args.inputs, args.output, args.ticker, reuse=args.reuse)
     if args.command == "extend-evidence":
@@ -503,6 +513,9 @@ def run(args):
     if getattr(args, "market_context", False) and args.command != "serve":
         from .market_filter import current_conditions
         market_fields["market_conditions"] = current_conditions(market)
+    if getattr(args, "breadth_context", False) and args.command != "serve":
+        from .breadth_input import breadth_input
+        market_fields["prior_breadth"] = breadth_input(market)
     capital = 100000.0 if getattr(args, "capital", None) is None else args.capital
     quotes = None
     if getattr(args, "quotes", None) is not None:
@@ -658,7 +671,7 @@ def run(args):
                                          training_spacing=args.training_spacing,
                                          gross_correction=args.gross_correction,
                                          stop_correction=args.stop_correction, recency=args.recency,
-                                         market_filter=args.market_filter,
+                                         market_filter=args.market_filter, breadth_gap=args.breadth_gap,
                                          order_review=args.order_review or dashboard is not None,
                                          account_dependence=args.account_dependence,
                                          quantity_model=args.quantity_model, _quantity_index=quantity_index,
@@ -679,12 +692,17 @@ def run(args):
                                        or args.peer_momentum or args.recover_sales or args.rsi_momentum
                                        or args.positive_feedback or args.forecast_deviation or args.training_spacing
                                        or args.quantity_model or args.gross_correction or args.stop_correction
-                                       or args.recency):
+                                       or args.recency or args.breadth_gap):
                 raise ValueError("Specify --horizon-replay with historical replay settings")
+            outcomes = None
+            if args.outcomes:
+                from .outcome_links import review_outcomes
+                outcomes = review_outcomes(args.outcomes)
             return serve(market, evaluate(market, args.snapshot) if args.snapshot else None,
                          forecast_review=forecast_review, capacity_enabled=args.forecast_capacity,
                          history=history, quotes=quotes, horizon_replay=comparison, reactions=reactions, sales=sales,
                          risk=risk, renames=renames, market_context=args.market_context,
+                         breadth_context=args.breadth_context, outcomes=outcomes,
                          minute_replay=_minutes(args), feedback_index=feedback_index, quantity_index=quantity_index)
         result = pick_stocks(market, history=history, ticker=args.ticker, limit=args.limit,
                              basis=args.basis, direction=args.direction, change=args.change, updated=args.updated,

@@ -244,6 +244,16 @@ records, the first peak, or the source of the balances.
    prevents a clean entry check. Exit observations remain visible during
    suspension.
 
+For either book format, include any [retained exit refusal](quotes.md#review-a-restored-paper-exit)
+on the holding in every snapshot. Keep its history unchanged throughout the
+review. The saved `risk_id` includes these records. A retained refusal on
+any open lot blocks new exposure even on another ticker. When balances
+are clear, `entry_check` becomes `protection_unresolved`. Check
+`proposal_reasons` for the affected ticker. A fresh quote pair can still
+show a loss limit or protective breach. A pair that reuses either consumed
+event cannot value the account. This leaves a gap in the peak history and
+withholds a clear result on later snapshots.
+
 The version 1 proposal uses explicit cost assumptions. It does not price the
 entire account through its stops. Gaps, slippage, fees and losses on
 other holdings can increase the loss. Use the [funded replay](economics.md)

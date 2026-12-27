@@ -87,7 +87,7 @@ class _Vintage:
 class _Period:
     def __init__(self, length, detail_limit, peer_momentum=False, recover_sales=False, rsi_momentum=False,
                  retry_after_receipt=False, feedback_year=None, deviation_year=None, spacing_year=None,
-                 gross_correction=False, stop_correction=False, recency=False):
+                 gross_correction=False, stop_correction=False, recency=False, breadth_gap=False):
         self.length = length
         self.retry_after_receipt = retry_after_receipt
         self.retry_timing = {}
@@ -105,7 +105,7 @@ class _Period:
         self.recovery = (Recovery(detail_limit, rsi_momentum=rsi_momentum, positive_feedback=feedback_year is not None,
                                   first_signal_year=feedback_year or deviation_year or spacing_year,
                                   training_spacing=spacing_year is not None, gross_correction=gross_correction,
-                                  stop_correction=stop_correction, recency=recency,
+                                  stop_correction=stop_correction, recency=recency, breadth_gap=breadth_gap,
                                   forecast_deviation=deviation_year is not None) if recover_sales else None)
         self.preview = []
         self.peer_walk = PeerWalk() if peer_momentum else None
@@ -113,10 +113,10 @@ class _Period:
         self.peer_preview = []
         self.projection_ids = []
 
-    def begin(self, day):
-        self.walk.begin(day)
+    def begin(self, day, *, breadth=None):
         if self.recovery:
-            self.recovery.begin(day)
+            self.recovery.begin(day, breadth=breadth)
+        self.walk.begin(day)
         self.preview.clear()
         if self.peer_walk:
             self.peer_walk.begin(day)
@@ -173,6 +173,8 @@ class _Period:
                 result["training_spacing"] = self.recovery.spacing.report()
                 if self.recovery.spacing.recent:
                     result["recency"] = self.recovery.spacing.recent.report()
+                if self.recovery.spacing.breadth:
+                    result["breadth_gap"] = self.recovery.spacing.breadth.report()
                 if self.recovery.spacing.gross:
                     result["gross_correction"] = self.recovery.spacing.gross.report()
                 if self.recovery.spacing.stop:
@@ -342,12 +344,13 @@ def _observe(market, i, name, audit, ranked, terms, history, batches, context, i
                                                retry_after_receipt=audit.retry_after_receipt, window=window)
             if audit.retry_after_receipt:
                 _record_retries(audit.retry_timing["recovery"], expanded)
-            if audit.recovery.feedback and batches is not None:
+            if batches is not None and (audit.recovery.feedback or
+                                        (audit.recovery.spacing and audit.recovery.spacing.breadth)):
                 # Only the later matching audit reads isolated outcomes.
                 # Keep the vote frozen even when no purchase was possible.
                 offer = batches[i][rank - 1]
                 _require((offer["rank"], offer["ticker"], offer["issuer"]) == (rank, row["ticker"], row["issuer"]),
-                         "Changed funded offer during positive feedback review")
+                         "Changed funded offer during isolated outcome review")
                 offer["isolated"] = {cost: expanded[cost] for cost in _COSTS}
         if audit.peer_walk:
             decision, entry["peer_momentum"] = peer_decisions[rank]
@@ -364,7 +367,8 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
                     quantity_model: bool = False, _quantity_index=None, opening_cap: bool = False,
                     forecast_deviation: bool = False, training_spacing: bool = False,
                     gross_correction: bool = False, order_review: bool = False, account_dependence: bool = False,
-                    stop_correction: bool = False, recency: bool = False, market_filter: bool = False) -> dict:
+                    stop_correction: bool = False, recency: bool = False, market_filter: bool = False,
+                    breadth_gap: bool = False) -> dict:
     """Check original ranked names on two historical evidence vintages. No change to forward grades."""
     _require(isinstance(market, EvidenceMarket) and isinstance(history, ForecastHistory)
              and history.horizon_models_id, "Supply a dated book with frozen horizon forecasts")
@@ -379,6 +383,7 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
     _require(type(gross_correction) is bool, "Expected an explicit gross return correction flag")
     _require(type(stop_correction) is bool, "Expected an explicit stop correction flag")
     _require(type(recency) is bool, "Expected an explicit recency flag")
+    _require(type(breadth_gap) is bool, "Expected an explicit breadth gap flag")
     _require(type(market_filter) is bool and (not market_filter or isinstance(funding, FundingOptions)),
              "Market filter requires funded accounts and an explicit boolean")
     gross_correction = gross_correction or stop_correction
@@ -386,7 +391,7 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
              "Order review requires funded accounts and an explicit boolean")
     _require(type(account_dependence) is bool and (not account_dependence or isinstance(funding, FundingOptions)),
              "Account dependence requires funded accounts and an explicit boolean")
-    training_spacing = training_spacing or gross_correction or account_dependence or recency
+    training_spacing = training_spacing or gross_correction or account_dependence or recency or breadth_gap
     _require(type(quantity_model) is bool and (quantity_model or _quantity_index is None),
              "Expected an explicit quantity model flag")
     _require(type(opening_cap) is bool and (not opening_cap or isinstance(funding, FundingOptions)),
@@ -416,7 +421,8 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
     deviation_year = plan[0].year if forecast_deviation else None
     spacing_year = plan[0].year if training_spacing else None
     periods = {name: _Period(length, detail_limit, peer_momentum, recover_sales, rsi_momentum, retry_after_receipt,
-                             feedback_year, deviation_year, spacing_year, gross_correction, stop_correction, recency)
+                             feedback_year, deviation_year, spacing_year, gross_correction, stop_correction, recency,
+                             breadth_gap)
                for name, length in _PERIODS.items()}
     batches = {name: {} for name in periods} if funding is not None else {}
     gaps, missing, empty = [], [], []
@@ -424,16 +430,19 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
     # horizon encounters each signal first. Retain only its ranked offers and
     # original indicators for the other walk, at most 75 intervening sessions.
     pending = {}
+    if breadth_gap:
+        from .breadth_study import BreadthHistory
+        participation = BreadthHistory(detail_limit)
     independent = _feedback_index is not None or _quantity_index is not None
     for group in _cohorts(history._schedule, independent=independent):
         read = _reader(market)
         for i, name in group:
             day = dates[i].isoformat()
             audit = periods[name]
-            audit.begin(dates[i])
             if i in pending:
-                ranked, panel, indicators = pending.pop(i)
+                ranked, panel, indicators, breadth = pending.pop(i)
             else:
+                breadth = participation.record(market.at(i).market()) if breadth_gap else None
                 candidates = market.candidates(i)
                 indicators = {} if rsi_momentum else None
                 ranked = list(_ranked(market, history, i, candidates, indicators)) if i in history._records else None
@@ -447,7 +456,8 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
                 panel = None
                 if peer_momentum and ranked:
                     panel = peer_context(market, i, {row["ticker"]: row["issuer"] for _, row, _, _ in ranked})
-                pending[i] = ranked, panel, indicators
+                pending[i] = ranked, panel, indicators, breadth
+            audit.begin(dates[i], breadth=breadth)
             if ranked is None:
                 continue
             _observe(market, i, name, audit, ranked, terms, history, batches.get(name), panel, indicators,
@@ -487,6 +497,10 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
     if recency:
         identifier = _digest([identifier, "release-weighted-probabilities-v1",
                               {name: r["recency"]["projection_digest"] for name, r in reports.items()}])
+    if breadth_gap:
+        observations = participation.report()
+        identifier = _digest([identifier, observations["method"], observations["digest"],
+                              {name: r["breadth_gap"]["projection_digest"] for name, r in reports.items()}])
     if gross_correction:
         identifier = _digest([identifier, "spaced-gross-return-v1",
                               {name: r["gross_correction"]["projection_digest"] for name, r in reports.items()}])
@@ -553,7 +567,17 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
                                              training_spacing=training_spacing, gross_correction=gross_correction,
                                              stop_correction=stop_correction, recency=recency,
                                              order_review=order_review, account_dependence=account_dependence,
-                                             market_filter=market_filter)
+                                             market_filter=market_filter, breadth_gap=breadth_gap)
+    if breadth_gap:
+        from .feedback_review import breadth_review
+        if funding is not None:
+            _require(report["funded"]["breadth_digest"] == observations["digest"],
+                     "Funded and isolated walks must use the same prior breadth dates")
+        report["breadth_history"] = observations
+        report["breadth_review"] = breadth_review(report, schedule=plan)
+        report["limitations"].append(
+            "Prior breadth changes only the two historical probability estimates. Compare breadth with spaced "
+            "on identical sales. Counts use fully observed equities and cannot establish index coverage.")
     if market_filter:
         from .market_review import market_review
         report["market_review"] = market_review(report["funded"])

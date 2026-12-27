@@ -95,6 +95,35 @@ other assumptions. Missing splits, missing observations and idle or incomplete
 accounts can leave checks unknown. These checks describe the supplied dates
 and notice history. Even a pass is exploratory. The demo cannot establish accuracy.
 
+## Explain an unavailable check
+
+In the demo, Monday's missing index affects **one date** for each timing.
+Look under `funded.market_filter.coverage.prior_market` for the date count.
+In the earlier swing scenario, `market_checks.prior_market.coverage` shows
+**two Tuesday proposals** tied to that Monday close. Four of eight stocks
+beat their 50-session average and five beat their 200-session average.
+Both breadth tests pass. The missing index leaves the outcome uncertain.
+The original account completed **zero sales** from those two proposals.
+
+For each timing, `by_outcome` counts each unavailable item once. Read
+`details` on the scenario for the observation date, breadth counts, reasons
+and original sale result. Several reasons can apply to one proposal.
+
+| Outcome | What the observation established |
+| --- | --- |
+| `breadth_failed` | Fewer than half the measured stocks passed at least one breadth test. This alone rules out approval, even if a visible index also failed. |
+| `observed_index_failed` | Breadth passed, but a complete index failed a trend or volatility test while the other index was missing. |
+| `index_unknown` | The measured tests passed. Missing index evidence could change the result. |
+| `insufficient_evidence` | An incomplete history, calendar or action review, or an empty sample prevented a reliable breadth check. |
+
+All four groups remain **unavailable**. The diagnostic never fills a missing
+price or authorizes a purchase. Once both accounts settle, `original_sales`
+reports completed sales, wins and exact net amounts after costs for each
+group. Their net amounts sum to the opposite of
+`attribution.cash.unavailable_effect`. An omitted losing sale has a negative
+original result and a positive effect on filtered cash. Before settlement,
+`original_sales` is null. A detail limit of zero retains the totals and digest.
+
 ## Ask an agent
 
 Start [MCP](agents.md) with `--market-context` for `market_overview` and

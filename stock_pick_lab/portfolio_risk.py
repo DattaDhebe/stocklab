@@ -190,6 +190,11 @@ def _observations(pair, requested, clocks, holdings, problems, proposal_problems
         if "protection" in row:
             _require(ticker in holdings, "Use carried protection only on existing holdings")
             protection[ticker] = row["protection"]
+            history = row["protection"].get("exit_history")
+            if history:
+                proposal_problems.append(f"{ticker}/exit_history_unresolved")
+                if history["replayed_quote"]:
+                    reasons.append(f"{ticker}/exit_quote_consumed")
         if row["status"] != "within_tolerance":
             reasons.extend(f"{ticker}/{issue}" for issue in row["reasons"] or [row["status"]])
         for side in _SIDES:
@@ -206,11 +211,13 @@ def _observations(pair, requested, clocks, holdings, problems, proposal_problems
     return prices, protection
 
 
-def _entry(data, status, balances, protected):
+def _entry(data, status, balances, protected, protection):
     if "proposal" not in data:
         return "not_requested"
     if status != "clear":
         return status
+    if any("exit_history" in p for p in protection.values()):
+        return "protection_unresolved"
     if "proposal" not in balances["primary"]:
         return "proposal_unavailable"
     if data["proposal"]["ticker"] in protected:
@@ -299,7 +306,7 @@ def _review(market, data, prior_risk_id):
             check, quantity = joint_check(data, status, balances, protected, fees.bps is not None)
             sizing = {"joint_quantity": quantity, "unresolved_holdings": sorted(protected)}
         else:
-            check = _entry(data, status, balances, protected)
+            check = _entry(data, status, balances, protected, protection)
         reviews.append({"risk_id": chain, "compared_at": pair["compared_at"], "status": status,
                         "entry_check": check, **sizing,
                         "first_incomplete_at": incomplete_at, "reasons": reasons,

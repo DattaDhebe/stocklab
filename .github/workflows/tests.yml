@@ -133,6 +133,10 @@ jobs:
           stocklab replay-horizons --evidence historical/demo.evidence.json --selector full --as-of 2025-12-31 --book historical/demo.forecast-book --study-id "$historical_id" --detail-limit 0 --funded-horizons --recency --order-dashboard recent.html > recent.json
           stocklab demo --format market-replay --market us --output market > market.json
           market_id=$(python -c 'import json; print(json.load(open("market.json"))["study_id"])')
+          stocklab pick-stocks --evidence market/demo.evidence.json --selector full --as-of 2025-08-26 --breadth-context > breadth-picks.json
+          python -c 'import json; b = json.load(open("breadth-picks.json"))["prior_breadth"]; assert b["as_of"] == "2025-08-25" and b["gap_pp"] == -12.5 and b["measured"] == 8'
+          stocklab replay-horizons --evidence market/demo.evidence.json --selector full --as-of 2025-12-31 --book market/demo.forecast-book --study-id "$market_id" --funded-horizons --breadth-gap --order-dashboard breadth.html > breadth.json
+          python -c 'import json, pathlib; r = json.load(open("breadth.json")); s = r["funded"]["scenarios"][0]; p = s["breadth_orders"]["breadth"]; assert r["breadth_review"]["unknown"] == 12 and r["breadth_history"]["signal_dates"] == 6 and p["confirmed"] == 12 and p["isolated"]["completed"] == 8 and p["funded_sales"] == 3 and "Prior-session breadth gap" in pathlib.Path("breadth.html").read_text(encoding="utf-8")'
           stocklab pick-stocks --evidence market/demo.evidence.json --selector full --as-of 2025-08-26 --market-context > conditions.json
           python -c 'import json; c = json.load(open("conditions.json"))["market_conditions"]; assert c["prior_market"]["status"] == "unavailable" and c["same_market"]["status"] == "allowed" and not c["changes_picks"]'
           stocklab replay-horizons --evidence market/demo.evidence.json --selector full --as-of 2025-12-31 --book market/demo.forecast-book --study-id "$market_id" --funded-horizons --market-filter --split-on 2025-08-27 --order-dashboard market.html > filtered.json

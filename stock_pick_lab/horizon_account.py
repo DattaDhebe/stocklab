@@ -71,7 +71,7 @@ class Account:
         self.adverse, self.notices = adverse, notices
         self.confirmation = {"confirmed": "score", "refit": "refit", "rsi": "rsi", "feedback": "feedback",
                              "delayed": "delayed", "spaced": "spaced", "gross_fit": "spaced", "stop_fit": "spaced",
-                             "deviation": "deviation", "recent": "recent", "quantity": "refit",
+                             "deviation": "deviation", "recent": "recent", "quantity": "refit", "breadth": "breadth",
                              "capped": "refit"}.get(method)
         self.openings = openings
         self.capped = method == "capped"

@@ -66,7 +66,7 @@ the ranking, a paper ledger or a backtest.
 
 Add a `protection` object to the corresponding item in `listings` only.
 Keep the two source reports unchanged. Each protection object requires
-all six fields.
+the first six fields. Add the seventh when you have retained refusal records.
 
 | Field | What to record |
 | --- | --- |
@@ -75,13 +75,15 @@ all six fields.
 | `observed_at` | When the levels and any pending trigger were recorded, at or after the prior decision and strictly before the quote session opened. |
 | `stop`, `target` | Positive JSON numbers in the prior session's raw quote units. The stop must be lower than the target. |
 | `pending` | `null`, `"stop"` or `"target"`. A carried trigger is a supplied claim. |
+| `exit_history` | Optional [retained refusal evidence](#review-a-restored-paper-exit) for the same open lot. |
 
 Read `rows[].protection` separately from the ordinary source comparison.
 For example, two prices of 104 and 105 with a target of 105 can satisfy
 the gap tolerance while disagreeing about a target crossing.
 
 1. A supplied pending trigger retains priority and status `pending`,
-   even when the quotes become unusable. It records no new observation.
+   even when the quotes become unusable. If you supply refusal evidence,
+   it must support that pending trigger. This records no new observation.
 2. New observations require a unique eligible issuer, two fresh event
    times, matching trigger classifications within tolerance and an
    action inventory reviewed by comparison time. A receipt alone cannot
@@ -109,6 +111,56 @@ the issuer and be known before the open. The resulting `effective_stop`
 and `effective_target` are exact fractions as strings, such as `95/3`
 after a three-for-one split. Unsupported adjustments withhold new
 triggers. This price check computes no fees, cash income or returns.
+
+## Review a restored paper exit
+
+If a paper sale was refused, the quote or a later retry can survive a lost
+decision record. Include the surviving records under `protection.exit_history`.
+This synthetic example has one retained step and no matching decision.
+
+```json
+{
+  "lot_id": "lot1", "proposal_id": "pick1", "opened_at": "2025-01-06T18:46:40Z",
+  "steps": [
+    {
+      "id": "s1", "lot_id": "lot1", "proposal_id": "pick1",
+      "ticker": "XNAS:007.A", "issuer": "CITY", "opened_at": "2025-01-06T18:46:40Z",
+      "event_at": "2025-01-06T20:58:00Z", "received_at": "2025-01-06T20:58:01Z",
+      "decided_at": null, "trigger": "stop", "reason": "volume"
+    }
+  ],
+  "decisions": []
+}
+```
+
+Use one to 2,000 combined records. Keep each array in time order, with
+distinct attempt IDs within each array. Every record must identify the
+declared lot and proposal, opening instant and requested listing. Use
+`stop` or `target` for the trigger. Each completed refusal in `decisions`
+has the step fields plus `"status": "refused"`. Supply the original
+records. Copying a surviving step into a missing decision would fabricate
+evidence.
+
+Each event must follow the opening and the preceding attempt's last known
+clock. Record its receipt at or after the event and its decision at or
+after receipt, through the comparison time. Only a `volume` step may
+have a null decision time. A `price_limit` retry always needs its decision
+time. Equivalent offsets compare as the same instant. Fractional seconds
+retain their precision up to a total timestamp length of 64 characters.
+
+Inspect `rows[].protection.exit_history` in the result.
+
+- A pending marker is supported only if every step and refusal agrees,
+  including the clocks and trigger. Missing records or a missing marker
+  keep the exit unresolved. A rebound cannot explain the original refusal.
+- Both exchange events must follow `last_consumed_at`, the latest retained
+  clock. If either repeats or predates it, `replayed_quote` is true. A
+  fresh pair can still show a new stop or target breach after a missing
+  decision. No retained step supplies a price, return or inferred fill.
+- `same_session_volume_required` preserves a volume refusal for the
+  current session. Quote reports do not establish executable volume or
+  an available price limit. Recover the original records before relying
+  on the lot. A fully missing history cannot be detected from later prices.
 
 ## Connect the check to an agent
 
