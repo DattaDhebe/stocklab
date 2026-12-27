@@ -54,6 +54,8 @@ stock-pick-lab pick-stocks --evidence practice/demo.evidence.json --selector ful
 | Which stocks weakened after fresh news? | `change="weakened", updated="news", news_days=3` |
 | Which stocks have both an upward trend and a recorded rise probability of at least 0.6? | `basis="technical", direction="rise", min_rise_probability=0.6` |
 | Which forecast disappeared? | `basis="forecast", change="lost"` |
+| Which earlier forecasts got the direction right but lost money? | `prior_accuracy="correct", prior_result="loss"` |
+| Which stocks show fresh upward signals after an incorrect prediction? | `direction="rise", prior_accuracy="incorrect", updated="either"` |
 | Which stocks show downside evidence, including screen exclusions? | `direction="fall"` |
 | Would a 0.4% move still cover costs? | `ticker="XNAS:SPL_THIN", gross_move_pct=0.4, capital=100000, reward_risk=2` |
 
@@ -81,6 +83,8 @@ Check `direction_counts` for the full population and `matched` before the result
 | `ticker`, `limit` | Optional exchange-qualified symbol. Show 5 matches by default, from 1 to 50. |
 | `basis` | `combined` uses all available inputs. Choose `technical`, `reports` for filing and news, or `forecast` for the recorded model alone. |
 | `direction`, `previous_direction` | `any`, `rise`, `fall`, `non_rise`, `mixed` or `unavailable`. A previous-direction filter requires a comparable previous row. |
+| `prior_accuracy` | `any`, `correct`, `incorrect` or `unknown` for the last fully elapsed forecast window at normal costs. Requires a book when filtering. |
+| `prior_result` | `any`, `win`, `loss`, `breakeven`, `unfilled`, `unresolved`, `skipped`, `non_call` or `unavailable` for the same window. Requires a book when filtering. |
 | `change` | `any`, `new`, `improved`, `weakened`, `unchanged`, `lost` or `unavailable`. Compares balances, then the probability change if the forecast is part of the basis. |
 | `compare_sessions` | Optional lookback of 1–10,000 supplied sessions. Defaults to the preceding scheduled forecast date with a book, otherwise one session. |
 | `updated` | `any`, `filing`, `news` or `either`. A currently visible review, relevant restatement or story must have become known after the earlier cutoff for an update to count. |
@@ -109,6 +113,19 @@ Read the six cases under both `normal` and `doubled`. Assume an opening at the r
 For a custom move, compare `custom.normal` with `custom.doubled_same_quantity` to isolate costs. That quantity may violate the stressed budget. Check `custom.doubled_resized` for the new size or a refusal. Breaking even covers costs but earns no profit. The five-session simulation uses its stop or fifth close and ignores the chart target. Daily bars cannot establish a sequence of intraday trades.
 
 ## Learn from previous calls
+
+When the next forecast arrives before the last outcome is known, distinguish **three dates**. The current signal uses the selected cutoff. The previous signal uses the comparison date. The latest result in `last_mature` belongs to the most recent scheduled signal with five full sessions elapsed. It never skips a missed, excluded or abstained prediction to find an older result. A forecast below 0.5 can receive a direction grade, but has no positive call to fund.
+
+In the Python example, change the as-of date in `inputs` to `2025-12-29` and run this query.
+
+```python
+review = lab("pick-stocks", *inputs, "--prior-accuracy", "correct", "--prior-result", "loss")
+for stock in review["matches"]:
+    last = stock["last_mature"]
+    print(stock["ticker"], last["signal_date"], last["end_date"], last["normal"]["net_pnl"])
+```
+
+The fictional `XNAS:SPL_FLAT` forecast on December 22 got the fifth-close direction right but produced a negative simulated net result. December 24 is the previous scheduled forecast on this snapshot and is still pending. The latest elapsed result can overlap other windows. Do not add it to the disjoint totals or use a filtered list as a validation sample.
 
 Read `track_record` when a book is attached. It uses the study's original budget and charges even if you change the chart assumptions. It keeps disjoint five-session windows for the current issuer, including missed, pending, excluded and abstained observations. A missed window occupies its full slot.
 

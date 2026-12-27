@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
@@ -38,6 +38,39 @@ def _stamp(market):
             market.selector, market.min_turnover)
 
 
+def _issuer(market, ticker):
+    _require(type(ticker) is str and ticker.count(":") == 1, "Expected EXCHANGE:SYMBOL")
+    venue, symbol = _identity(*ticker.split(":"))
+    _require(venue == market.exchange and ticker == f"{venue}:{symbol}", "Wrong venue or ticker")
+    if "ambiguous_listing" in market.evidence.blocked.get(ticker, ()):
+        return None
+    return market.evidence.issuers.get(ticker)
+
+
+def _grade(market, index, ticker, item, terms, budget):
+    close, stop, volume, lot = item.sizing
+    row = {"ticker": ticker, "issuer": item.issuer, "close": close, "stop": stop,
+           "volume": volume, "lot_size": lot}
+    day = market.sessions[index]
+    period = market.sessions[index + 1:index + HORIZON + 1]
+    outcome = _direction(market._outcome_market(period[-1]), row, day, period, terms)
+    plan = _size(market, row, day, terms, budget)
+    return outcome, _fill(market, plan, day, period, terms)
+
+
+def _call_result(probability, direction, fill):
+    positive = probability >= .5
+    known = direction in ("rise", "flat", "fall")
+    result = {"direction": direction, "correct": (direction == "rise") == positive if known else None,
+              "result": "non_call", "net_pnl": None, "execution": None}
+    if positive:
+        result.update(result=fill.status, execution=fill.report())
+        if fill.status == "completed":
+            outcome = "win" if fill.profit > 0 else "loss" if fill.profit < 0 else "breakeven"
+            result.update(result=outcome, net_pnl=float(fill.profit))
+    return result
+
+
 @dataclass(frozen=True, slots=True, repr=False)
 class ForecastHistory:
     """Compact immutable records. No paths, market objects or open file handles."""
@@ -70,15 +103,45 @@ class ForecastHistory:
                          "model_id": self.model_id, "reservation_id": reservation_id}
                 for ticker, row in rows.items()}
 
+    def last_mature(self, market: EvidenceMarket, ticker: str) -> dict:
+        """Latest elapsed scheduled window, including overlaps. Never skip an inconvenient outcome."""
+        latest = len(market.sessions) - 1
+        self._check(market, latest)
+        issuer = _issuer(market, ticker)
+        position = bisect_right(self._schedule, latest - HORIZON)
+        result = {"status": "no_mature_window", "signal_date": None, "end_date": None,
+                  "probability": None, "normal": None, "doubled": None, "reservation_id": None,
+                  "scope": "Last elapsed scheduled window. May overlap other outcomes.",
+                  "reference_per_offer": self.study_capital / 10, "currency": market.evidence.currency}
+        if not position:
+            return result
+        index = self._schedule[position - 1]
+        result.update(signal_date=market.sessions[index].isoformat(),
+                      end_date=market.sessions[index + HORIZON].isoformat())
+        if index not in self._records:
+            return dict(result, status="missing")
+        receipt, rows = self._records[index]
+        result["reservation_id"] = receipt
+        item = rows.get(ticker)
+        if item is None:
+            return dict(result, status="absent")
+        if issuer is None or item.issuer != issuer:
+            return dict(result, status="identity_unknown")
+        result.update(status=item.status, probability=item.probability)
+        if item.probability is None:
+            return result
+        normal = _terms(market, None, self.study_capital)
+        budget = _decimal(self.study_capital) / 10
+        for name, terms in (("normal", normal), ("doubled", replace(normal, multiple=2))):
+            outcome, fill = _grade(market, index, ticker, item, terms, budget)
+            result[name] = _call_result(item.probability, outcome, fill)
+        normal.check(market, None, self.study_capital)
+        return result
+
     def track_record(self, market: EvidenceMarket, ticker: str, *, capital=None, cost_bps=None) -> dict:
         """Monitor one issuer's past scores and positive calls without changing its forecasts."""
         self._check(market, len(market.sessions) - 1)
-        _require(type(ticker) is str and ticker.count(":") == 1, "Expected EXCHANGE:SYMBOL")
-        venue, symbol = _identity(*ticker.split(":"))
-        _require(venue == market.exchange and ticker == f"{venue}:{symbol}", "Wrong venue or ticker")
-        issuer = market.evidence.issuers.get(ticker)
-        if "ambiguous_listing" in market.evidence.blocked.get(ticker, ()):
-            issuer = None
+        issuer = _issuer(market, ticker)
         capital = self.study_capital if capital is None else capital
         normal = _terms(market, cost_bps, capital)
         cases = {"normal": normal, "doubled": replace(normal, multiple=2)}
@@ -114,16 +177,8 @@ class ForecastHistory:
             counts["positive_calls" if p >= .5 else "negative_predictions"] += 1
             if not mature:
                 continue
-            close, stop, volume, lot = item.sizing
-            row = {"ticker": ticker, "issuer": issuer, "close": close, "stop": stop,
-                   "volume": volume, "lot_size": lot}
-            day = market.sessions[index]
-            period = market.sessions[index + 1:previous_end + 1]
-            view = market._outcome_market(period[-1])
             for case, terms in cases.items():
-                outcome = _direction(view, row, day, period, terms)
-                plan = _size(market, row, day, terms, budget)
-                fill = _fill(market, plan, day, period, terms)
+                outcome, fill = _grade(market, index, ticker, item, terms, budget)
                 for group in groups if p >= .5 else ("scored",):
                     prices[case][group].add(p, outcome)
                     books[case][group].add(fill)

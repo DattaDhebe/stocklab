@@ -274,3 +274,137 @@ class HistoryTests(unittest.TestCase):
         self.assertTrue(known["uses_study_terms"])
         self.assertEqual(known["reference_per_offer"], 500)
         self.assertNotEqual(default["current"]["levels"], changed["current"]["levels"])
+
+    def test_last_mature_waits_for_the_fifth_close_and_never_skips_a_miss(self):
+        self.reserve(253, .85)
+        self.reserve(263, .7)
+        for i, status, signal in ((257, "no_mature_window", None), (258, "scored", 253),
+                                  (262, "scored", 253), (263, "missing", 258), (268, "scored", 263)):
+            market = self.view(i)
+            history = load_forecast_history(market, self.book, self.study)
+            with self.subTest(index=i):
+                last = history.last_mature(market, self.ticker)
+                self.assertEqual(last["status"], status)
+                self.assertEqual(last["signal_date"], self.days[signal].isoformat() if signal else None)
+                self.assertEqual(last["end_date"], self.days[signal + 5].isoformat() if signal else None)
+                if status != "scored":
+                    for key in ("probability", "normal", "doubled"):
+                        self.assertIsNone(last[key])
+        with self.assertRaises(ValueError):
+            history.last_mature(self.view(257), self.ticker)
+
+    def test_last_mature_uses_overlapping_daily_record_and_no_files_after_startup(self):
+        self.book = self.root / "daily-maturity"
+        self.study = prepare_forecasts(self.view(252), self.book, 11, self.model,
+                                       self.days[240], .48, cadence=1)["study_id"]
+        for i, p in ((253, .1), (254, .5), (255, .8)):
+            self.reserve(i, p)
+        market = self.view(259)
+        history = load_forecast_history(market, self.book, self.study)
+        with (patch.object(Path, "open", side_effect=AssertionError("file read")),
+              patch.object(market, "candidates", side_effect=AssertionError("screen replay"))):
+            result = history.last_mature(market, self.ticker)
+        self.assertEqual((result["signal_date"], result["end_date"]),
+                         (self.days[254].isoformat(), self.days[259].isoformat()))
+        self.assertEqual(result["probability"], .5)
+        for case, state in (("normal", "win"), ("doubled", "loss")):
+            self.assertEqual(result[case]["direction"], "rise")
+            self.assertIs(result[case]["correct"], True)
+            self.assertEqual(result[case]["result"], state)
+        self.assertGreater(result["normal"]["net_pnl"], 0)
+        self.assertLess(result["doubled"]["net_pnl"], 0)
+        # The disjoint track starts on 253. Its only mature score was negative.
+        track = history.track_record(market, self.ticker)
+        self.assertEqual(track["economics"]["normal"]["calls"]["offered"], 0)
+
+    def test_last_mature_distinguishes_exclusions_abstentions_and_issuer_changes(self):
+        self.reserve(263, .6)
+        late = {**self.data["listings"][0], "issuer": "OTHER", "from": self.days[266].isoformat(),
+                "known_at": self.data["sessions"][266]["decision"]}
+        self.data["listings"].extend([late, dict(late, ticker="XNAS:LATER", issuer="NEW")])
+        market = self.read(self.data)
+        history = load_forecast_history(market, self.book, self.study)
+        for key, status in ((self.ticker, "identity_unknown"), ("XNAS:LATER", "absent"),
+                            ("XNAS:B", "abstained"), ("XNAS:C", "excluded")):
+            with self.subTest(ticker=key):
+                last = history.last_mature(market, key)
+                self.assertEqual(last["status"], status)
+                self.assertEqual(last["signal_date"], self.days[263].isoformat())
+                for field in ("probability", "normal", "doubled"):
+                    self.assertIsNone(last[field])
+
+    def test_last_mature_non_call_can_be_correct_on_a_flat_or_lower_close(self):
+        self.reserve(263, 0)
+        first = load_forecast_history(self.market, self.book, self.study)
+        missed_rise = first.last_mature(self.market, self.ticker)["normal"]
+        self.assertIs(missed_rise["correct"], False)
+        self.assertEqual(missed_rise["result"], "non_call")
+        self.assertIsNone(missed_rise["net_pnl"])
+        self.data["bars"][2 * 268].update(close=126.4632, low=126.4)
+        market = self.read(self.data)
+        last = load_forecast_history(market, self.book, self.study).last_mature(market, self.ticker)
+        self.assertEqual((last["status"], last["probability"]), ("scored", 0))
+        for case, direction in (("normal", "flat"), ("doubled", "fall")):
+            self.assertEqual(last[case]["direction"], direction)
+            self.assertIs(last[case]["correct"], True)
+            self.assertEqual(last[case]["result"], "non_call")
+            self.assertIsNone(last[case]["net_pnl"])
+
+    def test_last_mature_exact_break_even_is_distinct_from_a_correct_rise(self):
+        self.data["cost_bps"] = 0
+        # At five basis points per side these prices give exactly equal cash amounts.
+        self.data["bars"][2 * 264].update(open=125.937, low=125.9)
+        self.data["bars"][2 * 268].update(close=126.063, low=125.95)
+        self.market = self.read(self.data)
+        self.book = self.root / "breakeven"
+        self.study = prepare_forecasts(self.view(252), self.book, 3, self.model,
+                                       self.days[240], .48)["study_id"]
+        self.reserve(263, .65)
+        history = load_forecast_history(self.market, self.book, self.study)
+        last = history.last_mature(self.market, self.ticker)
+        self.assertIs(last["normal"]["correct"], True)
+        self.assertEqual(last["normal"]["result"], "breakeven")
+        self.assertEqual(last["normal"]["net_pnl"], 0)
+        self.assertEqual(last["doubled"]["result"], "loss")
+
+    def test_last_mature_unknown_path_and_stopped_trade_are_separate(self):
+        self.reserve(263, .85)
+        del self.data["bars"][2 * 268]
+        for stopped in (False, True):
+            if stopped:
+                self.data["bars"][2 * 264]["low"] = 110
+            market = self.read(self.data)
+            history = load_forecast_history(market, self.book, self.study)
+            last = history.last_mature(market, self.ticker)
+            for case in ("normal", "doubled"):
+                self.assertEqual(last[case]["direction"], "unknown")
+                self.assertIsNone(last[case]["correct"])
+                self.assertEqual(last[case]["result"], "loss" if stopped else "unresolved")
+                if stopped:
+                    self.assertLess(last[case]["net_pnl"], 0)
+                else:
+                    self.assertIsNone(last[case]["net_pnl"])
+
+    def test_last_mature_verifiable_opening_miss_is_not_a_loss(self):
+        self.reserve(263, .6)
+        self.data["bars"][2 * 264].update(open=130, high=131)
+        market = self.read(self.data)
+        last = load_forecast_history(market, self.book, self.study).last_mature(market, self.ticker)
+        for case in ("normal", "doubled"):
+            self.assertEqual((last[case]["direction"], last[case]["result"]), ("unfilled", "unfilled"))
+            self.assertIsNone(last[case]["correct"])
+            self.assertIsNone(last[case]["net_pnl"])
+
+    def test_last_mature_reconciles_to_agent_history_at_registered_capital(self):
+        self.book = self.root / "registered"
+        self.study = prepare_forecasts(self.view(252), self.book, 1, self.model,
+                                       self.days[240], .48, capital=5000.)["study_id"]
+        self.reserve(253, .8, capital=5000.)
+        history = load_forecast_history(self.market, self.book, self.study)
+        last = history.last_mature(self.market, self.ticker)
+        record, = pick_stocks(self.market, ticker=self.ticker, history=history,
+                              capital=250000, cost_bps=100)["matches"]
+        for case in ("normal", "doubled"):
+            ledger = record["track_record"]["economics"][case]["calls"]
+            self.assertEqual(last[case]["net_pnl"], ledger["completed_net"])
+        self.assertEqual(last["end_date"], self.days[258].isoformat())

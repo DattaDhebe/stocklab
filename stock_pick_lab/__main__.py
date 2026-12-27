@@ -11,7 +11,7 @@ from .data import collect, read_bars
 from .demo import DEMO_MARKETS, write_demo
 from .economics import compare_strategies, paper_plan
 from .evidence import load_evidence
-from .picks import BASES, CHANGES, DIRECTIONS, UPDATES, pick_stocks
+from .picks import ACCURACIES, BASES, CHANGES, DIRECTIONS, RESULTS, UPDATES, pick_stocks
 from .replay import backtest
 from .research import Market
 from .server import serve
@@ -109,6 +109,10 @@ def parser():
             sub.add_argument("--basis", choices=BASES, default="combined")
             sub.add_argument("--direction", choices=DIRECTIONS, default="any")
             sub.add_argument("--previous-direction", choices=DIRECTIONS, default="any")
+            sub.add_argument("--prior-accuracy", choices=ACCURACIES, default="any",
+                             help="Direction prediction on the last fully elapsed study window")
+            sub.add_argument("--prior-result", choices=RESULTS, default="any",
+                             help="After-cost positive call outcome on the last fully elapsed study window")
             sub.add_argument("--change", choices=CHANGES, default="any")
             sub.add_argument("--updated", choices=UPDATES, default="any")
             sub.add_argument("--compare-sessions", type=int, help="Look back this many trading sessions")
@@ -246,6 +250,7 @@ def run(args):
         return pick_stocks(market, history=history, ticker=args.ticker, limit=args.limit,
                            basis=args.basis, direction=args.direction, change=args.change, updated=args.updated,
                            previous_direction=args.previous_direction, compare_sessions=args.compare_sessions,
+                           prior_accuracy=args.prior_accuracy, prior_result=args.prior_result,
                            report_days=args.report_days,
                            news_days=args.news_days, min_rise_probability=args.min_rise_probability,
                            reward_risk=args.reward_risk, capital=capital, cost_bps=args.cost_bps,

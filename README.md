@@ -8,6 +8,8 @@ Try this with the [fictional forecast example](docs/picks.md).
 
 > Which stocks changed direction since the previous forecast? Show me what changed in the latest filings and news. For each eligible rise signal, explain the entry range, stop and target. What if the stock opens too high, gaps through the stop or cannot be sold? How did earlier calls perform after costs?
 
+One worked example shows a stock that **rose as predicted and still lost money**. Ask the agent for `pick_stocks(prior_accuracy="correct", prior_result="loss")` on the [December 29 practice snapshot](docs/picks.md#learn-from-previous-calls) to inspect the simulated exit and costs.
+
 Stock Pick Lab reads local files. Use one exchange at a time to keep dates, quote units and costs consistent. The Python CLI works offline after installation. The optional [Model Context Protocol server](docs/agents.md) gives agents the same calculations through ten read-only tools.
 
 | Research question | Start here |

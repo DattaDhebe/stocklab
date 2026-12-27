@@ -17,6 +17,10 @@ BASES = ("combined", "technical", "reports", "forecast")
 DIRECTIONS = ("any", "rise", "fall", "non_rise", "mixed", "unavailable")
 CHANGES = ("any", "new", "improved", "weakened", "unchanged", "lost", "unavailable")
 UPDATES = ("any", "filing", "news", "either")
+RESULTS = ("any", "win", "loss", "breakeven", "unfilled", "unresolved", "skipped", "non_call", "unavailable")
+ACCURACIES = ("any", "correct", "incorrect", "unknown")
+PriorResult = Literal["any", "win", "loss", "breakeven", "unfilled", "unresolved", "skipped", "non_call", "unavailable"]
+PriorAccuracy = Literal["any", "correct", "incorrect", "unknown"]
 Updated = Literal["any", "filing", "news", "either"]
 Basis = Literal["combined", "technical", "reports", "forecast"]
 Direction = Literal["any", "rise", "fall", "non_rise", "mixed", "unavailable"]
@@ -121,9 +125,17 @@ def _order(item, direction):
             -score if score is not None else 1, item["ticker"])
 
 
+def _matches_prior(outcome, accuracy, result):
+    normal = outcome["normal"] or {}
+    correctness = {True: "correct", False: "incorrect", None: "unknown"}[normal.get("correct")]
+    return (accuracy in ("any", correctness)
+            and result in ("any", normal.get("result", "unavailable")))
+
+
 def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticker: str | None = None,
                 limit: int = 5, basis: Basis = "combined", direction: Direction = "any",
                 change: Change = "any", updated: Updated = "any", previous_direction: Direction = "any",
+                prior_accuracy: PriorAccuracy = "any", prior_result: PriorResult = "any",
                 compare_sessions: int | None = None, report_days: int = 120,
                 news_days: int = 7, min_rise_probability: float | None = None, reward_risk: float = 2.0,
                 capital: float = 100000.0, cost_bps: float | None = None,
@@ -133,6 +145,9 @@ def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticke
     _require(basis in BASES and direction in DIRECTIONS and change in CHANGES, "Unknown comparison filter")
     _require(updated in UPDATES, "Unknown report filter")
     _require(previous_direction in DIRECTIONS, "Unknown previous direction filter")
+    _require(prior_accuracy in ACCURACIES and prior_result in RESULTS, "Unknown forecast outcome filter")
+    historical_filter = prior_accuracy != "any" or prior_result != "any"
+    _require(not historical_filter or history is not None, "Prior outcomes require a forecast book and study ID")
     _require(compare_sessions is None or type(compare_sessions) is int and 1 <= compare_sessions <= 10000,
              "Compare 1 to 10000 sessions back")
     _require(min_rise_probability is None or type(min_rise_probability) in (float, int)
@@ -182,13 +197,17 @@ def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticke
             continue
         # The default list is a watchlist. Explicit downside, lost and single-ticker
         # queries can also surface non-tradable or excluded names for research.
-        if (key is None and direction == previous_direction == change == updated == "any"
+        if (key is None and not historical_filter and direction == previous_direction == change == updated == "any"
                 and (row["status"] != "WATCH" or now["direction"] == "unavailable")):
+            continue
+        last = history.last_mature(market, symbol) if historical_filter else None
+        if historical_filter and not _matches_prior(last, prior_accuracy, prior_result):
             continue
         changed = [k for k, v in now["signals"].items() if before and
                    (v != before["signals"][k] or k == "forecast" and delta)]
         matches.append({
             "ticker": symbol, "issuer": row.get("issuer"), "current": now, "previous": before,
+            "last_mature": last,
             "change": movement, "changed_signals": changed, "forecast_change_pp": delta,
             "added_signals": [k for k in changed if before["signals"][k] is None],
             "lost_signals": [k for k in changed if now["signals"][k] is None],
@@ -204,11 +223,14 @@ def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticke
                                           capital=capital, cost_bps=cost_bps, gross_move_pct=gross_move_pct)
                                   if view["direction"] == "rise" and view["screen_status"] == "WATCH" else None)
         # Scenario overrides must never rewrite the original historical comparison.
+        if history and not historical_filter:
+            item["last_mature"] = history.last_mature(market, symbol)
         item["track_record"] = history.track_record(market, symbol) if history else None
     terms.check(market, cost_bps, capital)
     return {
         "context": market.context(), "method": "direction-comparison-v1", "basis": basis,
         "filters": {"ticker": key, "limit": limit, "direction": direction, "change": change, "updated": updated,
+                    "prior_accuracy": prior_accuracy, "prior_result": prior_result,
                     "previous_direction": previous_direction, "min_rise_probability": min_rise_probability,
                     "compare_sessions": compare_sessions,
                     "report_days": report_days, "news_days": news_days},

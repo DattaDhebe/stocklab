@@ -79,6 +79,33 @@ class PickTests(unittest.TestCase):
         self.assertEqual(pick_stocks(market, basis="combined")["matches"][0]["current"]["direction"], "mixed")
         self.assertEqual(before, market.screen(3))
 
+    def test_previous_direction_and_latest_completed_result_use_independent_dates(self):
+        info = write_forecast_demo(self.root / "demo", "us")
+        options = ["pick-stocks", "--evidence", info["evidence"], "--selector", "full",
+                   "--book", info["book"], "--study-id", info["study_id"]]
+
+        def query(day, *flags):
+            return run(parser().parse_args([*options, "--as-of", day, *flags]))
+
+        found = query("2025-12-29", "--prior-accuracy", "correct", "--prior-result", "loss", "--limit", "1")
+        row, = found["matches"]
+        self.assertEqual(row["ticker"], "XNAS:SPL_FLAT")
+        self.assertEqual(found["previous_date"], "2025-12-24")
+        self.assertEqual(row["last_mature"]["signal_date"], "2025-12-22")
+        self.assertEqual(row["last_mature"]["end_date"], found["signal_date"])
+        self.assertLess(row["last_mature"]["normal"]["net_pnl"], 0)
+        self.assertEqual(row["last_mature"]["normal"]["direction"], "rise")
+        overrides = query("2025-12-29", "--ticker", row["ticker"], "--capital", "100", "--cost-bps", "999")
+        self.assertEqual(row["last_mature"], overrides["matches"][0]["last_mature"])
+        withheld = query("2025-12-23", "--prior-accuracy", "unknown", "--prior-result", "unavailable")
+        self.assertEqual(withheld["matched"], withheld["universe"])
+        self.assertEqual(withheld["matches"][0]["last_mature"]["status"], "no_mature_window")
+        self.assertEqual(query("2025-12-23", "--prior-result", "win")["matched"], 0)
+        missed = query("2025-12-29", "--prior-accuracy", "incorrect", "--prior-result", "non_call")
+        self.assertEqual(missed["matched"], 2)
+        for item in missed["matches"]:
+            self.assertIsNone(item["last_mature"]["normal"]["net_pnl"])
+
     def test_net_negative_forecast_is_not_a_decline_when_other_votes_cancel(self):
         votes = {"technical": 1, "news": -1, "forecast": -1, "filing": None}
         self.assertEqual(_opinion(votes), "non_rise")
@@ -173,6 +200,7 @@ class PickTests(unittest.TestCase):
     def test_reject_filters_and_no_unrelated_ticker(self):
         market = self.load(fixture())
         for kwargs in ({"compare_sessions": 0}, {"compare_sessions": True}, {"news_days": 0},
+                       {"prior_accuracy": "correct"}, {"prior_result": "loss"}, {"prior_result": "unknown"},
                        {"basis": "unknown"}, {"limit": 51}, {"min_rise_probability": float("nan")},
                        {"ticker": "NSE:007.A"}, {"reward_risk": -1}, {"report_days": 0},
                        {"cost_bps": -1}, {"capital": 0}, {"direction": "buy"}):

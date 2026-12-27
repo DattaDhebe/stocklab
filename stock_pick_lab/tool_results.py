@@ -82,6 +82,7 @@ class Pick(_Fields):
     forecast_change_pp: float | None
     news_updated: bool
     filing_updated: bool
+    last_mature: dict | None
     track_record: dict | None
 
 

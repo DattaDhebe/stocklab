@@ -21,7 +21,8 @@ Use `pick_stocks` for a change in direction, a new report or a comparison with a
 - For model reversals, try `basis="forecast", previous_direction="rise", direction="non_rise"`. Report the probability change in percentage points. A non-rise includes flat prices. Never infer a model score from technical indicators or reuse a missing forecast.
 - For recent reports, try `updated="either", compare_sessions=5`. Explain review times, revisions and contrary evidence. Compare the separate votes under `basis="combined"`. An improved signal can reflect missing evidence.
 - For declines, use `direction="fall"`. Report rejection reasons. Show long levels only when supplied. Distinguish conditional size from a fill. Compare the target, flat sale, stop, gap below stop, refused opening and blocked exit at both cost levels. Keep unknown losses unknown.
-- Read `track_record` as a historical diagnostic. Include mature, missing and pending windows, baseline performance, positive calls, net results and review reasons. Report insufficient evidence explicitly. Never change or approve a model based on this view.
+- Separate `previous` from `last_mature`. Give both dates when the previous signal is pending. Use `prior_accuracy="correct", prior_result="loss"` for correct direction calls that lost money. Check the simulated exit and costs. A non-call earns no trading result.
+- Read `track_record` as a historical diagnostic. Include mature, missing and pending windows, baseline performance, positive calls, net results and review reasons. The last elapsed window may overlap this sample. Never add it again or change a model based on this view.
 
 ## Practice
 

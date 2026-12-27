@@ -43,6 +43,7 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
             "screen_stocks": {"limit": 3},
             "pick_stocks": {"ticker": "NSE:ALPHA", "limit": 3, "direction": "any",
                             "basis": "combined", "change": "any", "updated": "any", "previous_direction": "any",
+                            "prior_accuracy": "any", "prior_result": "any",
                             "news_days": 7, "report_days": 90, "compare_sessions": 5, "gross_move_pct": .4,
                             "min_rise_probability": 0.5, "reward_risk": 2, "cost_bps": 20, "capital": 100000},
             "analyze_stock": {"ticker": "NSE:ALPHA"},
@@ -128,6 +129,12 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(pick["current"]["direction"], "non_rise")
             self.assertIsNone(pick["current"]["levels"])
             self.assertFalse(pick["track_record"]["verified_accuracy"])
+            past = await client.call_tool("pick_stocks", {"prior_accuracy": "correct", "prior_result": "win"})
+            self.assertFalse(past.isError)
+            winner, = past.structuredContent["matches"]
+            self.assertEqual(winner["ticker"], "XNAS:SPL_TURN")
+            self.assertEqual(winner["last_mature"]["signal_date"], "2025-12-17")
+            self.assertGreater(winner["last_mature"]["normal"]["net_pnl"], 0)
             self.assertIsNotNone(pick["previous"]["levels"]["scenarios"])
             (Path(info["book"]) / "plan.study.json").write_text("{}")
             # SDK versions may reject or ignore undeclared options. They cannot redirect a query.
