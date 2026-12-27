@@ -96,3 +96,74 @@ positions count toward `overlap`. No return is discarded in this calculation.
 Disjoint holdings can still move together. This audit cannot establish
 statistical independence, authenticate the source, verify accuracy, approve
 a model or authorize trading.
+
+## Check which results were available for an earlier ranking
+
+Format 2 adds the times when the normal and doubled cost results arrived.
+Use it when a historical ranking or model used earlier outcomes as inputs.
+The original sale still determines the net amount and holding period.
+A refusal under doubled costs can delay when the result becomes usable.
+
+In this fictional London example, the second cost result arrives just
+before midnight on 3 June. Save it as `paired.json`.
+
+```json
+{
+  "format": 2, "synthetic": true, "currency": "GBP", "issuer_scope": "DEMO",
+  "as_of": "2025-06-04T10:00:00Z",
+  "outcomes": [
+    {
+      "trade_id": "P1", "strategy": "slow", "ticker": "XLON:AA", "issuer": "CO17",
+      "signal_at": "2025-05-30T15:30:00Z", "opened_at": "2025-06-02T07:00:00Z",
+      "ended_at": "2025-06-03T15:00:00Z", "known_at": "2025-06-03T15:01:00Z",
+      "net_minor": 115,
+      "cost_evidence": {
+        "normal": {
+          "state": "completed", "ended_at": "2025-06-03T15:00:00Z",
+          "received_at": "2025-06-03T15:10:00Z"
+        },
+        "doubled": {
+          "state": "unfilled", "ended_at": "2025-06-02T07:00:00Z",
+          "received_at": "2025-06-03T22:59:59.999999Z"
+        }
+      }
+    }
+  ],
+  "receipts": [
+    {
+      "trade_id": "P1", "strategy": "ranking", "ticker": "XLON:AA", "issuer": "CO17",
+      "signal_at": "2025-05-30T15:30:00Z", "opened_at": null,
+      "trained_at": "2025-06-04T09:00:00+01:00", "ranking_zone": "Europe/London"
+    }
+  ]
+}
+```
+
+```sh
+stocklab review-outcomes --input paired.json
+```
+
+The report keeps the original 115 pence. Its `timing` section counts one
+completed position with both receipts (`paired_outcomes`), one refusal
+(`doubled_unfilled`), one result received later than the execution receipt
+(`delayed_by_costs`) and one checked ranking use (`ranking_uses`). Moving the
+last receipt to `2025-06-03T23:00:00Z` makes it midnight on 4 June in London.
+That ranking review then fails, even though it ran hours later.
+
+- For each completed position, keep `known_at` as the execution receipt.
+  Supply the two cost decisions exactly as shown. The normal decision must
+  be completed and end at or after the sale. The doubled decision can be
+  completed or unfilled and must end at or after opening. Each receipt must
+  fall between its decision end and `as_of`, inclusive. For unresolved
+  positions use `cost_evidence: null` and the original null outcome fields.
+- Every receipt needs a `ranking_zone` field. For ordinary training or an
+  identity link, set it to `null`. Training must occur strictly after the
+  latest of the execution receipt and both cost receipts. For a ranking,
+  supply the review instant in `trained_at` and the receiving strategy's
+  IANA time zone in `ranking_zone`. All three receipts must fall on an
+  earlier calendar day there.
+- Use the same zone for every ranking by a given strategy. At any one
+  review instant, all of that strategy's uses must agree, including
+  partial links. Declare independent ranking schedules under distinct
+  strategy IDs. StockLab checks the supplied times and labels. It cannot
+  verify the chosen zone, recalculate charges or detect omitted uses.

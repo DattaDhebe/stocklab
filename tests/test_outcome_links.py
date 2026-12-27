@@ -29,6 +29,18 @@ def book(*rows, receipts=()):
             "as_of": at(21), "outcomes": list(rows), "receipts": list(receipts)}
 
 
+def paired_sale(**changes):
+    evidence = {
+        "normal": {"state": "completed", "ended_at": at(15), "received_at": at(16)},
+        "doubled": {"state": "unfilled", "ended_at": at(9), "received_at": at(17)},
+    }
+    return sale(**{"cost_evidence": evidence, **changes})
+
+
+def paired_book(*rows, receipts=()):
+    return {**book(*rows, receipts=receipts), "format": 2, "as_of": "2025-01-09T05:00:00Z"}
+
+
 class OutcomeReviewTests(unittest.TestCase):
     def setUp(self):
         workspace = TemporaryDirectory()
@@ -145,3 +157,157 @@ class OutcomeReviewTests(unittest.TestCase):
         self.assertIn("stocklab review-outcomes --input", doc)
         result = self.review(data)["overall"]
         self.assertEqual((result["completed"], result["non_overlapping"], result["overlap"]), (2, 1, 1))
+
+    def test_prior_ranking_example_preserves_the_normal_trade(self):
+        doc = (Path(__file__).parents[1] / "docs" / "outcome_links.md").read_text(encoding="utf8")
+        example = json.loads(doc.split("```json\n")[2].split("```", 1)[0])
+        report = self.review(example)
+        self.assertEqual(report["overall"]["net_minor"], 115)
+        self.assertEqual(report["timing"], {"paired_outcomes": 1, "doubled_unfilled": 1,
+                                             "delayed_by_costs": 1, "ranking_uses": 1})
+        example["outcomes"][0]["cost_evidence"]["doubled"]["received_at"] = "2025-06-03T23:00:00Z"
+        with self.assertRaises(ValueError):
+            self.review(example)
+
+    def test_pair_delays_reuse_without_moving_the_sale_or_changing_net(self):
+        original = self.review(book(sale(issuer="A")))
+        self.assertNotIn("timing", original)
+        row = paired_sale(issuer="A")
+        for stamp in (at(16), at(17), "2025-01-07T17:00:00.0000000000Z"):
+            with self.subTest(stamp=stamp), self.assertRaises(ValueError):
+                self.review(paired_book(row, receipts=[link(trained_at=stamp, ranking_zone=None)]))
+        reuse = "2025-01-07T17:00:00.0000000001Z"
+        after = self.review(paired_book(row, receipts=[link(trained_at=reuse, ranking_zone=None)]))
+        self.assertEqual(after["overall"], original["overall"])
+        self.assertEqual(after["by_strategy"], original["by_strategy"])
+        self.assertEqual(after["timing"], {"paired_outcomes": 1, "doubled_unfilled": 1,
+                                           "delayed_by_costs": 1, "ranking_uses": 0})
+        self.assertEqual(after["training_uses"], 1)
+        row["cost_evidence"]["doubled"]["received_at"] = reuse
+        with self.assertRaises(ValueError):
+            self.review(paired_book(row, receipts=[link(trained_at=reuse, ranking_zone=None)]))
+
+    def test_ranking_checks_every_receipt_during_a_midnight_clock_rollback(self):
+        # St John's moved from October 29 back to October 28 at 02:31 UTC.
+        for field in ("execution", "normal", "doubled"):
+            row = paired_sale(signal_at="2006-10-28T12:00:00Z", opened_at="2006-10-28T13:00:00Z",
+                              ended_at="2006-10-28T19:00:00Z", known_at="2006-10-29T02:32:00Z")
+            for record in row["cost_evidence"].values():
+                record.update(ended_at=row["ended_at"], received_at=row["known_at"])
+            receipt = link(signal_at=row["signal_at"], trained_at="2006-10-29T13:00:00Z",
+                           ranking_zone="America/St_Johns")
+            self.assertEqual(self.review(paired_book(row, receipts=[receipt]))["timing"]["ranking_uses"], 1)
+            before = "2006-10-29T02:30:30Z"
+            if field == "execution":
+                row["known_at"] = before
+            else:
+                row["cost_evidence"][field]["received_at"] = before
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "local review date"):
+                self.review(paired_book(row, receipts=[receipt]))
+
+    def test_rankings_require_execution_and_both_costs_before_the_local_day(self):
+        # Boundaries are in UTC. Each corresponding review occurs during the local eighth.
+        for venue, zone, last, midnight in (
+            ("XNAS", "America/New_York", "2025-01-08T04:59:59.999999Z", "2025-01-08T05:00:00Z"),
+            ("XLON", "Europe/London", "2025-01-07T23:59:59.999999Z", "2025-01-08T00:00:00Z"),
+            ("NSE", "Asia/Kolkata", "2025-01-07T18:29:59.999999Z", "2025-01-07T18:30:00Z"),
+            ("XTKS", "Asia/Tokyo", "2025-01-07T14:59:59.999999Z", "2025-01-07T15:00:00Z"),
+        ):
+            for field in ("execution", "normal", "doubled"):
+                with self.subTest(venue=venue, field=field):
+                    row = paired_sale(ticker=venue + ":00Z", ended_at=at(12), known_at=at(13))
+                    row["cost_evidence"]["normal"].update(ended_at=at(12), received_at=at(13))
+                    row["cost_evidence"]["doubled"]["received_at"] = at(13)
+                    source, name = ((row, "known_at") if field == "execution"
+                                    else (row["cost_evidence"][field], "received_at"))
+                    source[name] = last
+                    receipt = link(ticker=row["ticker"], trained_at="2025-01-08T13:00:00Z", ranking_zone=zone)
+                    data = paired_book(row, receipts=[receipt])
+                    result = self.review(data)
+                    self.assertEqual(result["timing"]["ranking_uses"], 1)
+                    self.assertEqual(result["timing"]["delayed_by_costs"], int(field != "execution"))
+                    self.assertFalse(result["verified_accuracy"] or result["trading_authority"])
+                    source[name] = midnight
+                    with self.assertRaises(ValueError):
+                        self.review(data)
+
+    def test_summer_clock_and_partial_ranking_links(self):
+        first = link(ranking_zone="Europe/London", trained_at="2025-06-04T11:00:00+01:00")
+        second = link("alias", ranking_zone="Europe/London", trained_at="2025-06-04T10:00:00Z")
+        identity = link("alias", ranking_zone=None, signal_at=None, opened_at=at(9))
+        row = paired_sale()
+        row["cost_evidence"]["doubled"].update(state="completed", ended_at=at(14),
+                                               received_at="2025-06-03T22:59:59.999999999Z")
+        data = paired_book(row, receipts=[first, second, identity])
+        data["as_of"] = "2025-06-04T10:00:00Z"
+        report = self.review(data)
+        self.assertEqual((report["training_uses"], report["timing"]["ranking_uses"]), (1, 1))
+        self.assertEqual(report["timing"]["doubled_unfilled"], 0)
+        for zone in (None, "UTC", "Invalid/Timezone", "", True, ["Europe/London"]):
+            second["ranking_zone"] = zone
+            with self.subTest(zone=zone), self.assertRaises(ValueError):
+                self.review(data)
+        del second["ranking_zone"]
+        with self.assertRaises(ValueError):
+            self.review(data)
+        second["ranking_zone"] = "Europe/London"
+        row["cost_evidence"]["doubled"]["received_at"] = "2025-06-04T00:00:00+01:00"
+        with self.assertRaises(ValueError):
+            self.review(data)
+
+    def test_late_receipt_cannot_change_original_non_overlapping_intervals(self):
+        a = paired_sale(issuer="A")
+        b = paired_sale(trade_id="next", issuer="A", ticker="XTSE:Z", opened_at=at(15), ended_at=at(16),
+                        known_at=at(18), net_minor=-35)
+        b["cost_evidence"]["normal"].update(ended_at=at(16), received_at=at(18))
+        b["cost_evidence"]["doubled"]["ended_at"] = at(15)
+        unresolved = paired_sale(trade_id="open", ticker="XTSE:U", issuer="B", ended_at=None,
+                                 known_at=None, net_minor=None, cost_evidence=None)
+        report = self.review(paired_book(a, b, unresolved))
+        self.assertEqual(report["timing"]["paired_outcomes"], 2)
+        self.assertEqual(report["overall"]["unknown"], 1)
+        self.assertEqual(report["overall"]["non_overlapping"], 2)
+        self.assertEqual(report["overall"]["net_minor"], 75)
+        with self.assertRaises(ValueError):
+            self.review(paired_book(unresolved, receipts=[link("open", trained_at=at(19), ranking_zone=None)]))
+        unresolved["cost_evidence"] = a["cost_evidence"]
+        with self.assertRaises(ValueError):
+            self.review(paired_book(unresolved))
+
+    def test_ranking_cannot_use_weaker_clocks_for_other_positions_in_the_same_review(self):
+        first, second = paired_sale(), paired_sale(trade_id="T2", ticker="XTSE:Q")
+        use = link(trained_at="2025-01-08T15:00:00Z", ranking_zone="America/New_York")
+        for stamp, zone in (("2025-01-08T10:00:00-05:00", None),
+                            ("2025-01-08T16:00:00Z", "Europe/London")):
+            other = link("T2", ticker="XTSE:Q", trained_at=stamp, ranking_zone=zone)
+            for receipts in ([use, other], [other, use]):
+                with self.subTest(stamp=stamp, zone=zone), self.assertRaises(ValueError):
+                    self.review(paired_book(first, second, receipts=receipts))
+        distinct = link("T2", ticker="XTSE:Q", strategy="another", trained_at=use["trained_at"],
+                        ranking_zone="Europe/London")
+        report = self.review(paired_book(first, second, receipts=[use, distinct]))
+        self.assertEqual(report["timing"]["ranking_uses"], 2)
+
+    def test_require_complete_and_ordered_cost_observations(self):
+        for name, changes in (
+            ("normal", {"state": "unfilled"}), ("normal", {"ended_at": at(14)}),
+            ("normal", {"received_at": at(14)}), ("doubled", {"ended_at": at(8)}),
+            ("doubled", {"state": "unknown"}), ("doubled", {"received_at": at(8)}),
+            ("doubled", {"net_minor": 0}), ("normal", {"received_at": None}),
+            ("normal", {"received_at": "2025-01-07T18:00:00"}), ("normal", {"received_at": at(18)[:-1]+"-00:00"}),
+            ("doubled", {"received_at": "2025-01-09T05:00:00.0000001Z"}),
+        ):
+            row = paired_sale()
+            row["cost_evidence"][name].update(changes)
+            with self.subTest(side=name, changes=changes), self.assertRaises(ValueError):
+                self.review(paired_book(row))
+        one = paired_sale()["cost_evidence"]["normal"]
+        for invalid in (sale(), paired_sale(cost_evidence=None), paired_sale(cost_evidence={"normal": one}),
+                        paired_sale(cost_evidence={"doubled": one}), paired_sale(cost_evidence=[])):
+            with self.assertRaises(ValueError):
+                self.review(paired_book(invalid))
+        for receipt in (link(), link(ranking_zone="UTC"), link(trained_at=at(19), ranking_zone="No/SuchZone")):
+            with self.assertRaises(ValueError):
+                self.review(paired_book(paired_sale(), receipts=[receipt]))
+        with self.assertRaises(ValueError):
+            self.review(book(paired_sale()))

@@ -13,16 +13,21 @@ def _holding(mark, terms):
     """Use the worse of entry and mark for open risk, only the mark for further loss."""
     price = Decimal(mark["raw_price"])
     units = terms.scale * mark["quantity"]
-    paid = mark["entry"] * units + mark["entry_cost"]
+    paid = (None if mark["entry"] is None or mark["entry_cost"] is None
+            else mark["entry"] * units + mark["entry_cost"])
+    mark["entry_debit"] = None if paid is None else money(paid)
+    if mark["stop"] is None:
+        mark.update(stop_proceeds=None, mark_to_stop=None, open_risk=None)
+        return None, None
     value = price * units
     gross = min(price, mark["stop"]) * (1 - terms.slip) * units
     fee = (terms.charges.assess("sell", gross, terms.multiple).total
            if terms.charges else gross * terms.sell_cost)
     proceeds = gross - fee
     downside = max(0, value - proceeds)
-    reserve = max(downside, paid - proceeds)
-    mark.update(entry_debit=money(paid), stop_proceeds=money(proceeds),
-                mark_to_stop=money(downside), open_risk=money(reserve))
+    reserve = None if paid is None else max(downside, paid - proceeds)
+    mark.update(stop_proceeds=money(proceeds), mark_to_stop=money(downside),
+                open_risk=None if reserve is None else money(reserve))
     return reserve, downside
 
 
@@ -68,15 +73,17 @@ def stop_scenario(data, prices, balance, terms, lot, available):
     holdings = balance["positions"]
     reserve = downside = Decimal(0)
     for mark in holdings:
-        mark["stop_reached"] = prices[mark["ticker"]] <= mark["stop"]
+        mark["stop_reached"] = None if mark["stop"] is None else prices[mark["ticker"]] <= mark["stop"]
         if terms.bps is not None:
             committed, further = _holding(mark, terms)
-            reserve += committed
-            downside += further
+            reserve = None if reserve is None or committed is None else reserve + committed
+            downside = None if downside is None or further is None else downside + further
         for key in ("stop", "entry", "entry_cost"):
-            mark[key] = money(mark[key])
-    if terms.bps is None:
-        balance.update(open_risk=None, mark_to_stop=None, limits=None)
+            if mark[key] is not None:
+                mark[key] = money(mark[key])
+    if terms.bps is None or reserve is None:
+        loss = None if terms.bps is None or downside is None else money(downside)
+        balance.update(open_risk=None, mark_to_stop=loss, limits=None)
         return
     equity = Decimal(balance["equity"])
     limits = {

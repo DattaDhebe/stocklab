@@ -74,6 +74,18 @@ class OutcomeReview(_Fields):
     limitations: list[str]
 
 
+class OutcomeTiming(_Fields):
+    paired_outcomes: int
+    doubled_unfilled: int
+    delayed_by_costs: int
+    ranking_uses: int
+
+
+class PairedOutcomeReview(OutcomeReview):
+    format: Literal[2]
+    timing: OutcomeTiming
+
+
 class SlotChecks(_Fields):
     checks: dict[str, bool | None]
     accounts: dict
@@ -158,6 +170,10 @@ class SizedRiskObservation(RiskObservation):
     unresolved_holdings: list[str]
 
 
+class IncompleteHoldingObservation(SizedRiskObservation):
+    missing_holding_fields: dict[str, list[Literal["entry", "entry_cost", "stop"]]]
+
+
 class PortfolioRisk(_Report):
     kind: Literal["portfolio_risk"]
     format: Literal[1, 2]
@@ -168,7 +184,7 @@ class PortfolioRisk(_Report):
     status: Literal["clear", "suspended", "withheld"]
     first_breaches: dict[str, str]
     first_incomplete_at: str | None
-    reviews: list[SizedRiskObservation | RiskObservation]
+    reviews: list[IncompleteHoldingObservation | SizedRiskObservation | RiskObservation]
     limitations: list[str]
 
 

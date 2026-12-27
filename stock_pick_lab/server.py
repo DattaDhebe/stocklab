@@ -54,14 +54,16 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
         return schema.Health.model_validate(attach_quotes(market.health(), quotes))
 
     if outcomes is not None:
-        saved_outcomes = schema.OutcomeReview.model_validate(outcomes)
+        outcome_schema = schema.PairedOutcomeReview if outcomes["format"] == 2 else schema.OutcomeReview
+        saved_outcomes = outcome_schema.model_validate(outcomes)
 
         @server.tool(annotations=readonly)
-        def review_outcomes() -> schema.OutcomeReview:
+        def review_outcomes() -> outcome_schema:
             """Inspect a separate historical bundle by its own cutoff, scope and currency.
 
             Report completed and unknown outcomes separately. A non-overlapping count cannot
             establish independence. Never use this bundle to score the configured shortlist.
+            For version 2, report delays and unfilled stress cases from timing separately.
             """
             return saved_outcomes
 
@@ -89,8 +91,9 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
         def review_risk() -> schema.PortfolioRisk:
             """Review paired marks, sticky loss limits and paper entry checks from the startup book.
 
-            Report the first breach or incomplete observation, both valuations and any protection triggers.
-            For version 2, give joint_quantity and each source's next_lot_limits. Null means unavailable.
+            Use only for an explicitly requested paper account review. Report the first breach,
+            missing evidence and carried triggers. For version 2, report missing_holding_fields
+            when present, joint_quantity and each available next_lot_limits. Null means unknown.
             Never treat a clear check as an order or fill.
             """
             return saved_risk

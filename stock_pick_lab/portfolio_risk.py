@@ -22,6 +22,7 @@ from .stop_budget import money as _money
 _FIELDS = {"format", "synthetic", "session", "currency", "cash", "unpaid_income", "opening_equity",
            "prior_peak", "daily_loss_bps", "drawdown_bps", "max_gap_pct", "positions", "snapshots"}
 _POSITION = {"ticker", "issuer", "quantity"}
+_BASIS = ("entry", "entry_cost", "stop")
 _CLOSE = {"sequence", "session", "observed_at", "received_at", "equity", "peak"}
 _CAPS = {"max_exposure_bps", "max_open_risk_bps", "max_trade_risk_bps"}
 _SIDES = ("primary", "secondary")
@@ -59,16 +60,19 @@ def _validate(data, market):
         proposal = i == len(rows)
         fields = _POSITION | {"stop", "entry_cost", "exit_cost"} if proposal else _POSITION
         if sizing:
-            fields = _POSITION | ({"stop"} if proposal else {"entry", "entry_cost", "stop"})
+            fields = _POSITION | ({"stop"} if proposal else set(_BASIS))
         optional = {"entry_history"} if proposal else set()
         _require(isinstance(row, dict) and fields <= row.keys() <= fields | optional,
                  "Invalid position or proposal fields")
         ticker, issuer = _listing(row, evidence.exchange)
         if sizing:
             _require(issuer not in requested.values(), "Use distinct issuers for holdings and the new proposal")
-            _require(all(type(row[k]) in (int, Decimal) and Decimal("1e-8") <= row[k] <= 10**12
-                         for k in (("stop",) if proposal else ("stop", "entry"))), "Invalid entry or stop")
-            if not proposal:
+            for key in (("stop",) if proposal else ("stop", "entry")):
+                if not proposal and row[key] is None:
+                    continue
+                _require(type(row[key]) in (int, Decimal) and Decimal("1e-8") <= row[key] <= 10**12,
+                         "Invalid entry or stop")
+            if not proposal and row["entry_cost"] is not None:
                 _require(type(row["entry_cost"]) in (int, Decimal) and 0 <= row["entry_cost"] <= 10**30,
                          "Invalid holding cost")
         _require(ticker not in requested or proposal and requested[ticker] == issuer,
@@ -263,7 +267,13 @@ def _review(market, data, prior_risk_id):
         # Pin the complete input but do not publish raw retained decisions or IDs.
         terms["proposal"] = {k: v for k, v in data["proposal"].items() if k != "entry_history"}
     previous = sources = original_levels = original_selection = None
-    incomplete_at = session.opening.isoformat() if issue else None
+    missing = {}
+    if fees:
+        for holding in data["positions"]:
+            absent = [k for k in _BASIS if holding[k] is None]
+            if absent:
+                missing[holding["ticker"]] = absent
+    incomplete_at = session.opening.isoformat() if issue or missing else None
 
     for snapshot in data["snapshots"]:
         pair = _compare(snapshot, market, threshold)
@@ -306,6 +316,8 @@ def _review(market, data, prior_risk_id):
         if fees:
             for holding in data["positions"]:
                 ticker = holding["ticker"]
+                if holding["stop"] is None:
+                    continue
                 carried = protection.get(ticker, {}).get("effective_stop")
                 if carried and Fraction(carried) != Fraction(holding["stop"]):
                     protected.add(ticker)
@@ -327,6 +339,10 @@ def _review(market, data, prior_risk_id):
                 first.setdefault(name, pair["compared_at"])
             if a != b:
                 reasons.append("loss_disagreement")
+        # An unknown entry or stop prevents sizing, but never hides a measured loss.
+        if missing:
+            reasons.insert(0, "holding_basis_missing")
+            diagnostics["missing_holding_fields"] = missing
         if reasons and incomplete_at is None:
             incomplete_at = pair["compared_at"]
         status = "suspended" if first else "withheld" if incomplete_at else "clear"

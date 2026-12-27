@@ -86,6 +86,95 @@ class StopBudgetTests(unittest.TestCase):
             self.assertEqual(side["proposal"]["cash_required"], "400.345")
             self.assertEqual(side["proposal"]["loss_at_stop"], "55.02")
 
+    def test_incomplete_holding_preserves_measured_suspension_after_recovery(self):
+        for field in ("entry", "entry_cost", "stop"):
+            with self.subTest(field=field):
+                data = _book(_pair(-120, held=90), _pair(-60, held=80), _pair())
+                data["positions"][0][field] = None
+                review = self.review(data)
+                first, second, last = review["reviews"]
+                self.assertEqual(review["first_breaches"], {
+                    "daily_loss": first["compared_at"], "drawdown": second["compared_at"]})
+                self.assertEqual([r["primary"]["equity"] for r in review["reviews"]], ["1900", "1800", "2000"])
+                for row in review["reviews"]:
+                    self.assertEqual(row["status"], "suspended")
+                    self.assertEqual(row["entry_check"], "suspended")
+                    self.assertIsNone(row["joint_quantity"])
+                    self.assertEqual(row["missing_holding_fields"], {"XNAS:007.A": [field]})
+                    self.assertEqual(row["reasons"], ["holding_basis_missing"])
+                    self.assertEqual(row["unresolved_holdings"], [] if field == "stop" else ["XNAS:007.A"])
+                    for side in ("primary", "secondary"):
+                        self.assertIsNone(row[side]["open_risk"])
+                        self.assertIsNone(row[side]["limits"])
+                        self.assertNotIn("proposal", row[side])
+                mark = last["secondary"]["positions"][0]
+                self.assertIs(mark["stop_reached"], None if field == "stop" else False)
+                self.assertEqual(mark["entry_debit"], "1012" if field == "stop" else None)
+                self.assertEqual(last["secondary"]["mark_to_stop"], None if field == "stop" else "44.98")
+
+    def test_explicit_unknowns_withhold_sizing_and_repair_requires_new_history(self):
+        data = _book()
+        data["positions"][0].update(entry=None, entry_cost=None, stop=None)
+        review = self.review(data)
+        row = review["reviews"][0]
+        self.assertEqual(row["missing_holding_fields"], {"XNAS:007.A": ["entry", "entry_cost", "stop"]})
+        self.assertEqual(row["entry_check"], "withheld")
+        self.assertLess(review["first_incomplete_at"], row["compared_at"])
+        self.assertTrue(self.review(data, review["risk_id"])["prior_verified"])
+        with self.assertRaisesRegex(ValueError, "prior"):
+            self.review(_book(), review["risk_id"])
+        self.assertEqual(self.review(_book())["reviews"][0]["joint_quantity"], 10)
+        data["snapshots"][0]["secondary"]["quotes"].pop(0)
+        row = self.review(data)["reviews"][0]
+        self.assertIsNone(row["primary"])
+        self.assertIn("XNAS:007.A/secondary_missing", row["reasons"])
+        self.assertIsNone(row["joint_quantity"])
+
+    def test_missing_prior_balance_and_cost_preserve_known_stop_without_equity(self):
+        data = _book(_pair(held=96))
+        data["prior_balances"] = []
+        data["positions"][0]["entry_cost"] = None
+        row = self.review(data)["reviews"][0]
+        self.assertEqual(row["reasons"], ["holding_basis_missing", "prior_balance_missing"])
+        self.assertEqual(row["unresolved_holdings"], ["XNAS:007.A"])
+        self.assertIsNone(row["secondary"])
+        self.assertIsNone(row["joint_quantity"])
+        data.pop("prior_balances")
+        self.source.pop("charges")
+        row = self.review(data)["reviews"][0]
+        self.assertEqual(row["secondary"]["equity"], "1960")
+        self.assertIsNone(row["secondary"]["mark_to_stop"])
+        self.assertIsNone(row["joint_quantity"])
+
+    def test_missing_second_holding_does_not_turn_partial_risk_into_account_total(self):
+        data = _book()
+        data["positions"].append({**data.pop("proposal"), "entry": 41, "entry_cost": 0})
+        data["positions"][0]["stop"] = None
+        data["snapshots"][0]["listings"][0]["protection"] = {
+            "signal_date": "2025-01-03", "observed_at": "2025-01-03T23:00:00Z", "input_id": "0" * 64,
+            "stop": 95, "target": 105, "pending": "stop"}
+        row = self.review(data)["reviews"][0]
+        self.assertEqual(row["entry_check"], "not_requested")
+        self.assertEqual(row["protection"]["XNAS:007.A"]["trigger"], "stop")
+        self.assertIsNone(row["primary"]["open_risk"])
+        self.assertIsNone(row["primary"]["mark_to_stop"])
+        self.assertIsNotNone(row["primary"]["positions"][1]["open_risk"])
+
+    def test_only_explicit_null_is_unknown_and_never_for_proposal(self):
+        for field in ("entry", "entry_cost", "stop"):
+            data = _book()
+            data["positions"][0].pop(field)
+            with self.assertRaises(ValueError):
+                self.review(data)
+            for invalid in (False, "unknown", -1):
+                data["positions"][0][field] = invalid
+                with self.assertRaises(ValueError):
+                    self.review(data)
+        data = _book()
+        data["proposal"]["stop"] = None
+        with self.assertRaises(ValueError):
+            self.review(data)
+
     def test_single_decimal_step_on_either_loss_floor(self):
         for limit in ("daily_loss", "drawdown"):
             data = _book()

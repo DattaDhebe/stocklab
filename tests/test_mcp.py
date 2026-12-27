@@ -54,6 +54,43 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("horizon_models", result.structuredContent)
         self.assertEqual(original, saved())
 
+    async def test_incomplete_holding_and_paired_outcome_clocks_match_cli(self):
+        from tests.test_outcome_links import link, paired_book, paired_sale
+
+        async def cli(*args):
+            return json.loads(await asyncio.to_thread(subprocess.check_output, [*CLI, *args], timeout=90))
+
+        root = Path(self.snapshot[1]).parent
+        evidence, risk, sales = (root / name for name in ("market.json", "sizing.json", "outcomes.json"))
+        for sample, file in (("evidence", evidence), ("risk-sizing", risk)):
+            await cli("demo", "--format", sample, "--market", "uk", "--output", str(file))
+        account = json.loads(risk.read_bytes())
+        account["positions"][0]["entry_cost"] = None
+        risk.write_text(json.dumps(account), encoding="utf8")
+        receipt = link(trained_at="2025-01-08T10:00:00Z", ranking_zone="America/New_York")
+        sales.write_text(json.dumps(paired_book(paired_sale(issuer="A"), receipts=[receipt])), encoding="utf8")
+        original = {p: p.read_bytes() for p in (evidence, risk, sales)}
+        inputs = ["--evidence", str(evidence), "--as-of", "2025-12-31", "--risk-book", str(risk)]
+        expected = {"review_risk": await cli("review-risk", *inputs),
+                    "review_outcomes": await cli("review-outcomes", "--input", str(sales))}
+        self.assertTrue(expected["review_risk"]["reviews"][0]["missing_holding_fields"])
+        self.assertIsNone(expected["review_risk"]["reviews"][0]["joint_quantity"])
+        self.assertEqual(expected["review_outcomes"]["timing"]["delayed_by_costs"], 1)
+        args = [*CLI[1:], "serve", *inputs, "--outcomes", str(sales)]
+        async with stdio_client(StdioServerParameters(command=CLI[0], args=args)) as streams, ClientSession(
+                *streams) as client:
+            await client.initialize()
+            tools = {tool.name: tool for tool in (await client.list_tools()).tools}
+            self.assertIn("timing", tools["review_outcomes"].outputSchema["required"])
+            self.assertIn("missing_holding_fields", json.dumps(tools["review_risk"].outputSchema))
+            for name, report in expected.items():
+                self.assertTrue(tools[name].annotations.readOnlyHint)
+                self.assertEqual(tools[name].inputSchema["properties"], {})
+                result = await client.call_tool(name, {})
+                self.assertFalse(result.isError)
+                self.assertEqual(result.structuredContent, report)
+        self.assertEqual(original, {p: p.read_bytes() for p in original})
+
     async def test_breadth_and_separate_historical_outcomes_match_cli(self):
         from tests.test_outcome_links import book, sale
 

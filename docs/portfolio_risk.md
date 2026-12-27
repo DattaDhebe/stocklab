@@ -110,6 +110,31 @@ the proposed new position.
 | `max_trade_risk_bps`, `max_open_risk_bps`, `max_exposure_bps` | Three additional integer limits, each 1 to 10,000 basis points of current marked equity. |
 | Evidence manifest | Supply the [venue cost assumptions](economics.md) for future transactions. Include explicit zero rates when appropriate. Missing costs leave the stop budget unknown. |
 
+### What if a holding is missing an entry price, fee or stop?
+
+Keep each key in the existing position and set only the unknown values
+to JSON `null`. For example, change `"entry_cost"` to `null` in the first
+position of `sizing.json` and repeat the review. A zero fee means the
+holding actually cost nothing to enter beyond its purchase price.
+
+| Unknown field | What a complete pair of quotes can still show |
+| --- | --- |
+| `entry` or `entry_cost` | Equity, loss limits, whether the stop was reached and, with sale costs, further loss to the stop |
+| `stop` | Equity, loss limits and any known entry debit. The stop crossing and further loss are unknown |
+
+The report lists `missing_holding_fields` by ticker and records
+`holding_basis_missing` from the session opening. A confirmed breach
+still suspends entries after prices recover. Otherwise the review is
+withheld. In either case `open_risk`, `limits` and `joint_quantity`
+remain null across the account. A missing opening balance history
+still prevents the equity comparison. Correcting a term starts a new
+history with a different risk ID.
+
+A proposed purchase always needs a positive stop. Missing keys, invalid
+numbers and unknown quantities still fail validation.
+
+### How the stop budget is calculated
+
 The review uses five basis points of adverse slippage on each future
 leg. For a holding it sells at the lower of the mark and the stop,
 less slippage and sale charges. For a proposal it prices a purchase

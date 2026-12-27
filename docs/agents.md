@@ -174,6 +174,9 @@ the two percentages. Test that input with the [breadth comparison](breadth_gap.m
 Use `--outcomes FILE` to make a separate [historical audit](outcome_links.md)
 available to the read-only `review_outcomes()` tool. Report its own cutoff,
 issuer scope and currency separately from the configured market.
+For a version 2 audit, ask how many positions had to wait for cost
+receipts before training. An unfilled doubled-cost scenario cannot
+count as a second sale.
 
 Add `--forecast-capacity` to `serve` on dated evidence to estimate the
 [space and later dates a study needs](forecast_capacity.md). With no book,
@@ -381,7 +384,20 @@ For a [paper portfolio review](portfolio_risk.md), add `--risk-book` to
 `serve` with dated evidence. Supply `--prior-risk-id` on restart to verify
 the previous observations. This enables the read-only `review_risk()`
 tool. Its output includes holding sizes and balances. Connect only a
-client authorized to see them.
+client authorized to see them. Use the tool only when the user asks
+to review that paper account. A general stock screen needs no balances.
+
+> Review my paper account. Which holding details are missing? Show any
+> loss limit reached on both feeds, even if you cannot calculate a size.
+
+> Revisa mi cartera simulada. ¿Falta algún precio de entrada, comisión o
+> nivel de salida? Indica si ambas fuentes confirman un límite de pérdidas.
+
+> मेरे सिम्युलेटेड पोर्टफोलियो की जाँच करें। क्या दोनों स्रोत दिखाते हैं कि
+> नुकसान की सीमा पार हुई? अगर शुल्क अज्ञात है तो शेयरों की संख्या न सुझाएँ।
+
+> 私の模擬口座を確認してください。両方の価格情報で損失上限に達しましたか。
+> 手数料が不明な場合は、購入株数を推定しないでください。
 
 > When did the account first reach a loss limit? Show the two valuations,
 > the amount available for a proposed purchase and any prior exit trigger.

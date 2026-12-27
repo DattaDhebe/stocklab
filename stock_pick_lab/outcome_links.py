@@ -3,6 +3,7 @@
 import re
 from collections import defaultdict
 from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .calendar_receipts import PreciseReceipt, parse_receipt
 from .data import _identity
@@ -14,6 +15,7 @@ _EVENTS = ("signal_at", "opened_at")
 _COMMON = {"trade_id", "strategy", "ticker", "issuer", *_EVENTS}
 _SALE = _COMMON | {"ended_at", "known_at", "net_minor"}
 _RECEIPT = _COMMON | {"trained_at"}
+_COSTS = {"normal", "doubled"}
 
 
 def _instant(value):
@@ -23,9 +25,33 @@ def _instant(value):
     return (stamp.floor, stamp.remainder) if isinstance(stamp, PreciseReceipt) else (stamp, "")
 
 
-def _observation(item, cutoff, *, sale):
-    _require(isinstance(item, dict) and item.keys() == (_SALE if sale else _RECEIPT),
-             "Invalid outcome or receipt fields")
+def _paired_times(row, cutoff):
+    """Delay reuse until the execution and both cost decisions have arrived."""
+    costs = row["cost_evidence"]
+    if row["ended_at"] is None:
+        _require(costs is None, "Unknown positions require null cost evidence")
+        return ()
+    _require(isinstance(costs, dict) and costs.keys() == _COSTS, "Expected both cost decisions")
+    arrivals = [row["known_at"]]
+    for name, record in costs.items():
+        _require(isinstance(record, dict) and record.keys() == {"state", "ended_at", "received_at"},
+                 "Invalid cost decision fields")
+        refused = name == "doubled" and record["state"] == "unfilled"
+        _require(refused or record["state"] == "completed", "Unexpected cost decision")
+        end, received = _instant(record["ended_at"]), _instant(record["received_at"])
+        # A refusal can be observed at the opening, before the normal sale.
+        _require(row["opened_at"] <= end <= received <= cutoff
+                 and (name != "normal" or row["ended_at"] <= end),
+                 "Invalid cost decision or receipt time")
+        arrivals.append(received)
+    return tuple(arrivals)
+
+
+def _observation(item, cutoff, *, sale, paired):
+    fields = _SALE if sale else _RECEIPT
+    if paired:
+        fields = fields | {"cost_evidence" if sale else "ranking_zone"}
+    _require(isinstance(item, dict) and item.keys() == fields, "Invalid outcome or receipt fields")
     for field in ("trade_id", "strategy", "issuer"):
         if field != "issuer" or item[field] is not None:
             _require(type(item[field]) is str, "Expected an identifier")
@@ -47,8 +73,17 @@ def _observation(item, cutoff, *, sale):
         if not (end is None and known is None and net is None):
             _require(end and known and opened < end <= known and type(net) is int and abs(net) <= 10**24,
                      "Expected a positive holding period, receipt and integer net amount")
+        if paired:
+            row["arrivals"] = _paired_times(row, cutoff)
+            row["usable_at"] = max(row["arrivals"], default=None)
+        else:
+            row["usable_at"] = known
     else:
         _require(signal or opened, "A receipt needs a signal or opening instant")
+        if paired and row["ranking_zone"] is not None:
+            zone = row["ranking_zone"]
+            _require(row["trained_at"] and type(zone) is str and 0 < len(zone) <= 128,
+                     "A ranking time zone requires a dated use")
     return row
 
 
@@ -106,11 +141,21 @@ def _issuers(groups):
     return assigned
 
 
+def _prior_day(arrivals, trained, zone):
+    try:
+        clock = ZoneInfo(zone)
+        # A midnight clock rollback can move a later receipt onto the prior date.
+        day = trained[0].astimezone(clock).date()
+        return all(instant.astimezone(clock).date() < day for instant, _ in arrivals)
+    except (ZoneInfoNotFoundError, OverflowError) as exc:
+        raise ValueError("Invalid ranking time zone or local date") from exc
+
+
 def _resolve(rows):
     groups = list(_components(rows))
     issuers = _issuers(groups)
     positions = []
-    training = set()
+    training, reviews, zones = set(), {}, {}
     for i, group in enumerate(groups):
         facts = {}
         for row in group:
@@ -124,12 +169,22 @@ def _resolve(rows):
         _require(len(sales) <= 1, "Duplicate outcome for a linked position")
         for row in group:
             if row.get("trained_at"):
-                _require(sales and sales[0]["known_at"] and sales[0]["known_at"] < row["trained_at"],
+                _require(sales and sales[0]["usable_at"] and sales[0]["usable_at"] < row["trained_at"],
                          "Training reuse requires an outcome already known before training")
-                training.add((i, row["strategy"], row["trained_at"]))
+                strategy, trained, zone = row["strategy"], row["trained_at"], row.get("ranking_zone")
+                # Apply one review clock to every linked position at this use,
+                # even when the submitting records arrive under different IDs.
+                _require(reviews.setdefault((strategy, trained), zone) == zone,
+                         "Different ranking clocks for the same review")
+                training.add((i, strategy, trained))
+                if zone is not None:
+                    _require(zones.setdefault(strategy, zone) == zone, "Conflicting ranking zones for one strategy")
+                    _require(_prior_day(sales[0]["arrivals"], trained, zone),
+                             "Ranking requires all receipts before the local review date")
         if sales:
             positions.append({**sales[0], "issuer": issuers.get(i)})
-    return positions, len(training)
+    ranking_uses = sum(reviews[strategy, trained] is not None for _, strategy, trained in training)
+    return positions, len(training), ranking_uses
 
 
 def _summary(rows):
@@ -157,7 +212,7 @@ def review_outcomes(path: Path) -> dict:
     _require(not path.is_symlink() and path.is_file(), "Use a regular local outcome file")
     data = _read(path)
     _require(isinstance(data, dict) and data.keys() == _HEADER and type(data["format"]) is int
-             and data["format"] == 1 and type(data["synthetic"]) is bool, "Invalid outcome file")
+             and data["format"] in (1, 2) and type(data["synthetic"]) is bool, "Invalid outcome file")
     _require(type(data["currency"]) is str and re.fullmatch("[A-Z]{3}", data["currency"]),
              "Use one uppercase settlement currency")
     _require(type(data["issuer_scope"]) is str, "Declare a common issuer namespace")
@@ -166,14 +221,15 @@ def review_outcomes(path: Path) -> dict:
     outcomes, receipts = data["outcomes"], data["receipts"]
     _require(type(outcomes) is list and type(receipts) is list and outcomes
              and len(outcomes) + len(receipts) <= 50_000, "Expected outcomes and up to 50000 combined records")
-    sales = [_observation(row, cutoff, sale=True) for row in outcomes]
-    links = [_observation(row, cutoff, sale=False) for row in receipts]
+    paired = data["format"] == 2
+    sales = [_observation(row, cutoff, sale=True, paired=paired) for row in outcomes]
+    links = [_observation(row, cutoff, sale=False, paired=paired) for row in receipts]
     _require(len({tuple(sorted(row.items())) for row in links}) == len(links), "Duplicate receipt")
-    positions, uses = _resolve(sales + links)
+    positions, uses, ranking_uses = _resolve(sales + links)
     strategies = defaultdict(list)
     for row in positions:
         strategies[row["strategy"]].append(row)
-    return {
+    report = {
         **{key: data[key] for key in ("format", "synthetic", "currency", "issuer_scope", "as_of")},
         "kind": "outcome_review", "input_id": _digest(data), "historical_only": True,
         "verified_accuracy": False, "automatic_promotion": False, "trading_authority": False,
@@ -187,3 +243,14 @@ def review_outcomes(path: Path) -> dict:
              "cannot contribute to the non-overlapping count."),
         ],
     }
+    if paired:
+        closed = [row for row in positions if row["usable_at"]]
+        report["timing"] = {
+            "paired_outcomes": len(closed),
+            "doubled_unfilled": sum(row["cost_evidence"]["doubled"]["state"] == "unfilled" for row in closed),
+            "delayed_by_costs": sum(row["usable_at"] > row["known_at"] for row in closed),
+            "ranking_uses": ranking_uses,
+        }
+        report["limitations"].append(
+            "Cost receipts and ranking zones are declared. Timing checks cannot verify costs or missing records.")
+    return report
