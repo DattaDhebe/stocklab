@@ -25,6 +25,11 @@ jobs:
           stock-pick-lab overview --data demo.csv --as-of 2025-12-31 --exchange XNAS --benchmark INDEX:DEMO_US
           stock-pick-lab demo --market uk --format evidence --output demo.evidence.json
           stock-pick-lab data-health --evidence demo.evidence.json --as-of 2025-12-31
+          stock-pick-lab capture --evidence demo.evidence.json --selector full --as-of 2025-12-24 --policy economic --output uk.snapshot.json
+          stock-pick-lab evaluate --evidence demo.evidence.json --selector full --as-of 2025-12-30 --snapshot uk.snapshot.json > pending.json
+          stock-pick-lab evaluate --evidence demo.evidence.json --selector full --as-of 2025-12-31 --snapshot uk.snapshot.json > mature.json
+          python -c 'import json; p = json.load(open("pending.json")); assert p["diagnostic_status"] == "pending" and p["normal"] is p["doubled"] is None'
+          python -c 'import json; r = json.load(open("mature.json")); assert r["status"] == "evaluated" and not r["verified_accuracy"] and r["normal"]["picks"]["completed"] == r["summary"]["completed"] and r["doubled"]["vs_benchmark"] is not None'
           stock-pick-lab demo --format quotes --market uk --output demo.quotes.json
           stock-pick-lab review-quotes --evidence demo.evidence.json --as-of 2025-12-31 --quotes demo.quotes.json > quotes.json
           python -c 'import json; c = json.load(open("quotes.json"))["counts"]; assert c["requested"] == 2 and c["discrepancy"] == c["receipt_only"] == 1'

@@ -10,6 +10,7 @@ from tempfile import NamedTemporaryFile
 from zoneinfo import ZoneInfoNotFoundError
 
 from .arithmetic import checked_float
+from .calendar_receipts import canonical, parse_receipt
 from .evidence import (
     _FIELDS,
     Evidence,
@@ -70,12 +71,13 @@ def _publish(output, content):
 
 def _claim(group, row):
     """Compare equal instants across offsets while preserving the original record on disk."""
-    return _canonical({
-        key: _clock(value).isoformat()
-        if key.endswith("_at") or (group == "sessions" and key in {"open", "close", "decision"})
-        else value
-        for key, value in row.items()
-    })
+    normalized = dict(row)
+    for key, value in row.items():
+        if group == "sessions" and key == "calendar_received_at":
+            normalized[key] = canonical(parse_receipt(value))
+        elif key.endswith("_at") or (group == "sessions" and key in {"open", "close", "decision"}):
+            normalized[key] = _clock(value).isoformat()
+    return _canonical(normalized)
 
 
 def _identity(group, row):

@@ -11,6 +11,7 @@ from pathlib import Path
 
 from .archive import review_archive
 from .arithmetic import checked_float
+from .calendar_receipts import available_by, canonical
 from .economics import FUNDED_POLICY, HORIZON, POLICY, _terms
 from .evidence import EvidenceMarket, _record_clock, _require
 from .provenance import implementation_pin, require_implementation
@@ -37,7 +38,7 @@ def _plan(market, windows, capital, *, cadence=HORIZON):
         schedule.append((day.isoformat(), session.opening.isoformat(), session.close.isoformat(),
                          session.decision.isoformat(), session.calendar_start.isoformat() if known else None,
                          session.calendar_end.isoformat() if known else None,
-                         received.isoformat() if received and received <= evidence.cutoff else None))
+                         canonical(received) if received and available_by(received, evidence.cutoff) else None))
         if len(schedule) == count:
             break
     _require(len(schedule) == count, "Study requires a prospective calendar through the final exit")

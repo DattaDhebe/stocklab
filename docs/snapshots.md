@@ -19,6 +19,49 @@ For the [economic policy](economics.md), use `capture --policy economic` on CSV 
 
 **Keep the JSON private.** It includes prices, features and rejection reasons for every listing. Capture creates a new file only, requesting owner-only permissions on POSIX. On Windows, use a folder with restricted access. Keep an independent dated copy if provenance matters. A local timestamp and checksums can be regenerated. They cannot prove when a screen was made, establish a genuine forward study or verify future accuracy.
 
+## Compare one economic screen
+
+Use a new private folder. This example reviews a fictional Japanese screen
+one session before its evaluation date and again at the fifth decision.
+
+```sh
+stock-pick-lab demo --format evidence --market japan --output jp.evidence.json
+stock-pick-lab capture --evidence jp.evidence.json --selector full --as-of 2025-12-24 --policy economic --output jp.snapshot.json
+stock-pick-lab evaluate --evidence jp.evidence.json --selector full --as-of 2025-12-30 --snapshot jp.snapshot.json
+stock-pick-lab evaluate --evidence jp.evidence.json --selector full --as-of 2025-12-31 --snapshot jp.snapshot.json
+```
+
+First read `diagnostic_status` and `diagnostic_blockers`. A screen can
+reach `status="evaluated"` even when a missing price affected the original
+ranking, or an exit remains unresolved.
+
+| Diagnostic status | Interpretation |
+| --- | --- |
+| `unavailable` | The agent has no snapshot configured. |
+| `pending` | More sessions are required. The economic comparison has no results yet. |
+| `incomplete` | At least one coverage, costs, benchmark or outcome check failed, or a scenario had no completed fills. Report the reasons and the partial counts. |
+| `diagnostic_only` | This local replay can describe the recorded screen. Its capture time and performance are unverified. |
+
+For an economic snapshot, inspect these fields together.
+
+1. `decision_coverage` checks the original candidates at the original
+   cutoff. A late price today cannot repair a missing price then.
+2. `normal.picks` and `doubled.picks` count strictly positive net results
+   over completed fills. Show wins, completed, unresolved, skipped and
+   unfilled counts. Inspect `mean_trade_net_pct` alongside `hit_rate_pct`.
+   The Wilson interval can understate uncertainty for correlated stocks.
+3. Compare `eligible_pool`, `vs_eligible_pool` and `vs_benchmark` within
+   each cost scenario. Check `benchmark_coverage` and `matched_windows`.
+   A benchmark observation by itself cannot establish a matched result.
+   A null difference is unknown. One date cannot measure portfolio
+   drawdown or provide evidence of a repeatable edge.
+
+The original `summary` remains the normal-cost result. The historical CSV
+target experiment uses its own picks and watch-pool measures. For a
+shared account and several dates, run a [scheduled archive review](archive.md).
+All local evaluations report `verified_forward=false` and
+`verified_accuracy=false`.
+
 ## Keep a replayable build
 
 Save a trusted wheel in a new private folder **before** the first capture.

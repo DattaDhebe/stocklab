@@ -17,6 +17,7 @@ from statistics import fmean
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .arithmetic import checked_float
+from .calendar_receipts import Receipt, available_by, parse_receipt
 from .data import _bar, _identity
 from .demo import is_demo
 from .research import LOOKBACK, Market, _features, _rank
@@ -150,7 +151,7 @@ class _Session:
     reviewed: datetime | None
     calendar_start: datetime | None
     calendar_end: datetime | None
-    calendar_received: datetime | None
+    calendar_received: Receipt | None
     actions_received: datetime | None
 
     def valid_at(self, clock):
@@ -181,8 +182,8 @@ def _calendar(sessions, zone):
             start, end = _clock(row["calendar_known_at"]), _clock(row["calendar_expires_at"])
             _require(start < end, "Invalid calendar review interval")
             if "calendar_received_at" in row:
-                received = _clock(row["calendar_received_at"])
-                _require(received <= start, "Calendar receipt arrived after its recorded review")
+                received = parse_receipt(row["calendar_received_at"])
+                _require(available_by(received, start), "Calendar receipt arrived after its recorded review")
         calendar[day] = _Session(opening, close, decision, review, start, end, received, inventory)
         previous = decision
     return calendar
@@ -431,7 +432,7 @@ class Evidence:
                                     if not source.calendar[d].valid_at(source.calendar[d].decision))
         self._calendar_receipts = [(d, received) for d in self.sessions
                                    if (received := source.calendar[d].calendar_received)
-                                   and received <= self.cutoff]
+                                   and available_by(received, self.cutoff)]
         self.exchange, self.benchmark = source.exchange, source.benchmark
         self.currency = source.profile["currency"]
         self.unit_scale = self.quote_scale = source.profile["unit_scale"]

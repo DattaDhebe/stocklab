@@ -3,12 +3,14 @@
 import hashlib
 import json
 import os
+from copy import copy
 from datetime import UTC, date, datetime
 from pathlib import Path
 
-from .arithmetic import checked_float
+from .arithmetic import checked_float, research_arithmetic
+from .coverage import decision_coverage, decision_gap
 from .economics import capture_choices, evaluate_choices
-from .evidence import _record_clock
+from .evidence import EvidenceMarket, _record_clock
 from .provenance import ReplayVersionError, implementation_pin, require_implementation
 from .replay import _Book, _fee, _matched, _pct, _trade
 from .research import Market
@@ -75,9 +77,22 @@ def _check_capture_clock(market, day, captured):
         raise ValueError("Capture clock precedes the CSV session date in UTC")
 
 
+def _snapshot_view(market: Market) -> Market:
+    """Rebuild derived data and identifiers from the same inputs used for valuation."""
+    if isinstance(market, EvidenceMarket):
+        return market.reproject()
+    # CSV series are the inputs. Preserve the caller's venue terms and
+    # discard only the cached identifier for a potentially earlier revision.
+    view = copy(market)
+    if hasattr(view, "_input_id"):
+        del view._input_id
+    return view
+
+
 def capture(market: Market, output: Path, limit: int = 3, horizon: int = 5,
             cost_bps: float | None = None, *, economic=False, capital=100000.0) -> dict:
     """Write a new private file. Never overwrite a previous screen."""
+    market = _snapshot_view(market)
     captured = datetime.now(UTC)
     _check_capture_clock(market, market.as_of, captured)
     if not economic and cost_bps is None:
@@ -150,20 +165,80 @@ def _verified_snapshot(market: Market, snapshot: Path) -> dict:
     return expected
 
 
+@research_arithmetic()
+def _economic_diagnostics(market, record, period, grade):
+    """Use the original candidate list and the archive's one-date comparison rules."""
+    from .archive import _Comparison
+
+    day = date.fromisoformat(record["cutoff"])
+    rows, settings = record["candidates"], record["settings"]
+    gap = decision_gap(market, market.sessions.index(day), rows, len(record["selected"]))
+    pending = grade["status"] == "pending"
+    blockers = []
+    warnings = [
+        ("One local screen cannot establish forward accuracy. Wins count positive net results among "
+         "completed simulated fills. Unresolved outcomes can bias that rate."),
+        "Independent slots only. Correlated fills can make Wilson intervals too narrow.",
+    ]
+    if pending:
+        blockers.append("pending_horizon")
+    if gap:
+        blockers.append("incomplete_decision_coverage")
+        warnings.append("Missing inputs at the original decision could have changed selections or abstentions.")
+    if not market.benchmark:
+        blockers.append("benchmark_not_configured")
+    if settings["cost_bps"] is None:
+        blockers.append("missing_cost_assumptions")
+
+    benchmark = {"ticker": market.benchmark}
+    scenarios = {}
+    watch = [row for row in rows if row["status"] == "WATCH"]
+    for name, multiplier in (("normal", 1), ("doubled", 2)):
+        benchmark[name] = "pending" if market.benchmark else "not_configured"
+        if pending:
+            scenarios[name] = None
+            continue
+        comparison = _Comparison(market, settings, multiplier)
+        comparison.score(market, day, period, watch, grade["outcomes"])
+        comparison.terms.check(market, settings["cost_bps"], settings["capital"])
+        case = scenarios[name] = comparison.report(0, 0, market.benchmark)
+        if market.benchmark:
+            # A known index can still have no matched return if a pick is unresolved.
+            available = comparison.benchmark[0] is not None
+            benchmark[name] = "available" if available else "unavailable"
+            if not available:
+                blockers.append(name + "_incomplete_benchmark")
+        if case["picks"]["unresolved"]:
+            blockers.append(name + "_incomplete_outcomes")
+        if case["eligible_pool"]["unresolved"]:
+            blockers.append(name + "_incomplete_controls")
+        if not case["picks"]["completed"]:
+            blockers.append(name + "_no_completed_fills")
+    return {
+        "decision_coverage": decision_coverage(1, [gap] if gap else []),
+        "benchmark_coverage": benchmark, "warnings": warnings, **scenarios,
+        "diagnostic_status": "pending" if pending else "incomplete" if blockers else "diagnostic_only",
+        "diagnostic_blockers": blockers,
+    }
+
+
 def evaluate(market: Market, snapshot: Path) -> dict:
     """Grade an original verified snapshot without modifying its records."""
+    market = _snapshot_view(market)
     expected = _verified_snapshot(market, snapshot)
     settings = expected["settings"]
     cutoff = date.fromisoformat(expected["cutoff"])
     limit, horizon = settings["limit"], settings["horizon"]
     start = market.sessions.index(cutoff) + 1
     period = market.sessions[start:start + horizon]
-    result = {**_summary(market, expected), "verified_forward": False,
+    result = {**_summary(market, expected), "verified_forward": False, "verified_accuracy": False,
               "evidence_kind": "local_snapshot_replay"}
     if expected["format"] == 2:
-        return {**result, **evaluate_choices(market, expected["choices"])}
+        grade = evaluate_choices(market, expected["choices"])
+        return {**result, **grade, **_economic_diagnostics(market, expected, period, grade)}
     if len(period) < horizon:
-        return {**result, "status": "pending", "sessions_needed": horizon - len(period)}
+        return {**result, "status": "pending", "sessions_needed": horizon - len(period),
+                "diagnostic_status": "pending", "diagnostic_blockers": ["pending_horizon"]}
 
     watch = [r for r in expected["candidates"] if r["status"] == "WATCH"]
     fee = _fee(settings["cost_bps"])
@@ -172,7 +247,8 @@ def evaluate(market: Market, snapshot: Path) -> dict:
     picks.add(outcomes[:limit], limit)
     pool.add(outcomes, max(limit, len(watch)))
     return {
-        **result, "status": "evaluated", "first_session": period[0].isoformat(),
+        **result, "status": "evaluated", "diagnostic_status": "diagnostic_only", "diagnostic_blockers": [],
+        "first_session": period[0].isoformat(),
         "last_session": period[-1].isoformat(), "picks": picks.report(),
         "watch_pool": pool.report(), "vs_watch_pool": _matched(picks.windows, pool.windows),
         "selected_outcomes": [

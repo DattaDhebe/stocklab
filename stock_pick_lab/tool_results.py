@@ -147,4 +147,7 @@ class Backtest(_Report):
 
 class Forward(_Report):
     status: Literal["unavailable", "pending", "evaluated"]
+    diagnostic_status: Literal["unavailable", "pending", "incomplete", "diagnostic_only"]
+    diagnostic_blockers: list[str]
     verified_forward: Literal[False]
+    verified_accuracy: Literal[False]

@@ -24,6 +24,7 @@ Stock Pick Lab reads local files. Use one exchange at a time to keep dates, quot
 | Is today's forecast still due? | Check the [recording deadline](docs/forecasts.md#check-the-next-deadline), capacity and dates when past calls can be evaluated. |
 | Could the position have been filled? | Check [lot sizes, limits and costs](docs/economics.md), [issuer notices](docs/notices.md) and unresolved exits. |
 | Did the model add value? | Audit [original predictions](docs/forecasts.md) against simple controls. Compare [profitable fills](docs/shortlist.md) separately from correct price calls. |
+| How did a saved screen perform? | [Check one decision](docs/snapshots.md#compare-one-economic-screen) against its original pool and benchmark, including missing data and doubled costs. Try [agent prompts in four languages](docs/agents.md#ask-in-your-language). |
 | Would a profit filter help? | [Compare the original picks and two filters](docs/profit.md#test-profit-and-sale-price-together) at normal and doubled costs. Separate changes in the mix of winners from improvements in prediction. |
 | Does the stop look unusually wide? | [Compare the stop with recent volatility](docs/stops.md) and test whether this measurement helped on later sales. |
 | Did the stock sell higher and still lose money? | [Inspect a past sale](docs/picks.md#check-the-last-sale) and grade the sale-price and profit forecasts separately. |

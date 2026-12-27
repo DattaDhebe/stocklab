@@ -13,6 +13,7 @@ Use the connected Stock Pick Lab tools for research only. Never place trades, re
 3. Use `analyze_stock` for measurements, contrary evidence and dated disclosures. Report missing facts as unavailable. Use `paper_plan` to discuss a hypothetical next open, lot size, stop and exit. Keep the optional two-risk target separate from the five-session economic policy. Daily candles cannot prove intraday sequencing.
 4. Use `compare_strategies` for economic comparisons or `backtest_picks` for the CSV target experiment. Compare identical dates, eligible stocks and benchmark. Check `decision_coverage` for missing inputs even when later prices are complete. Report positive net fills over completed fills, missing and unfilled counts, uncertainty, costs, drawdown and doubled-cost sensitivity. Keep shared capital separate from independent hypothetical positions.
 5. Use `evaluate_forward()` for the saved screen configured at startup. Preserve pending outcomes. A local checksum cannot verify a prediction time. Never present a simulation as a sealed forward result or use a ranking or direction score as a win rate.
+6. Report `diagnostic_status` and `diagnostic_blockers` even when a screen is evaluated. For economic snapshots inspect the original decision gaps, then show wins and completed fills under normal and doubled costs separately. Quote benchmark differences only for matched windows. Preserve the user's language, ticker, currency, dates and all qualifications.
 
 ## Compare picks
 

@@ -93,7 +93,7 @@ Start a fresh session and use `/mcp` in Codex or Claude Code to check the server
 | `explain_rejection(ticker="XNAS:SPL_FALL")` | Rejected criteria, latest break in the history and available measurements |
 | `paper_plan(ticker="XNAS:ALPHA", gross_move_pct=0.4)` | Conditional entry limits, stop, size and optional cost comparison for a hypothetical 0.4% move |
 | `compare_strategies()` | Five-session controls, shared cash and doubled-cost scenarios |
-| `evaluate_forward()` | One local screen supplied at startup or a reason it is unavailable |
+| `evaluate_forward()` | [One saved screen](snapshots.md#compare-one-economic-screen), its diagnostic status and any blockers. Economic screens include the original decision gaps and both cost scenarios after maturity. |
 
 For a dated study, replace `--data /path/demo.csv` with `--evidence /path/demo.evidence.json`, supply the correct local date and use `--selector full`. Add `--snapshot /path/signal.snapshot.json` to evaluate a prior capture. Restart for each change. The CSV target experiment uses `backtest_picks`. Use `compare_strategies` with manifests. Try asking the agent the following.
 
@@ -102,6 +102,48 @@ For a dated study, replace `--data /path/demo.csv` with `--evidence /path/demo.e
 > Compare the top three to their eligible pool and benchmark. Count missed entries, unresolved sales and profitable fills. What changed when costs doubled? Keep the funded account separate.
 
 The demo should report a 2025-12-31 cutoff. If the agent cannot call the tools, check its MCP status, executable path, CSV path and installed MCP extra. If the shortlist is empty, ask why the candidates failed the checks. A ranking score does not measure future success.
+
+## Ask in your language
+
+Use the [fictional Japan screen](snapshots.md#compare-one-economic-screen)
+and connect your agent with the following arguments. Use absolute paths
+to the two example files in your client configuration.
+
+```sh
+stock-pick-lab serve --evidence jp.evidence.json --selector full --as-of 2025-12-31 --snapshot jp.snapshot.json
+```
+
+Try one of these equivalent requests. The connected agent interprets
+the language. Tool names and JSON keys stay the same.
+
+**English**
+
+> Check the saved screen. For normal and doubled costs, how many completed
+> trades made a net profit? Show missing data and unresolved trades separately.
+> Skip the benchmark comparison if the results cannot be matched.
+
+**हिन्दी**
+
+> सहेजे गए शेयरों की सूची जाँचें। सामान्य और दोगुनी लागत पर पूरे हुए कितने
+> सौदों में शुद्ध लाभ हुआ? लापता डेटा और अनिर्णीत सौदे अलग-अलग दिखाएँ।
+> अगर नतीजों का मिलान नहीं हो सके, तो बेंचमार्क से तुलना न करें।
+
+**日本語**
+
+> 保存した銘柄の選定結果を確認してください。通常のコストとその2倍のコストで、
+> 決済済みの取引のうち何件が純利益を出しましたか。欠損データと結果が未確定の
+> 取引は分けて示し、比較条件がそろわない場合はベンチマークとの比較を省いてください。
+
+**Español**
+
+> Revisa la selección guardada. ¿Cuántas operaciones cerradas dieron un
+> beneficio neto con los costes habituales y cuántas al duplicarlos?
+> Separa los datos faltantes de las operaciones sin resultado confirmado.
+> Omite la comparación con el índice si los resultados no son comparables.
+
+Check that the answer keeps both denominators, labels the example as
+fictional and omits any unsupported excess return. Restart with
+`--as-of 2025-12-30` to try the same question while results are pending.
 
 ## Compare forecasts and recent reports
 

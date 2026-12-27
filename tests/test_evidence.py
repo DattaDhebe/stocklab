@@ -178,7 +178,7 @@ class EvidenceTests(unittest.TestCase):
         session = data["sessions"][0]
         session.update(calendar_known_at=session["open"], calendar_expires_at=session["decision"])
         for stamp in ("2025-01-01X00:00:00Z", "2025-01-01T00:00:00-00:73",
-                      "2025-01-01T00:00:00.0000009Z", "2025-01-01T00:00:00+24:00"):
+                      "2025-01-01T00:00:00.0000009Z+00:00", "2025-01-01T00:00:00+24:00"):
             session["calendar_received_at"] = stamp
             with self.subTest(stamp=stamp), self.assertRaises(ValueError):
                 self.load(data)

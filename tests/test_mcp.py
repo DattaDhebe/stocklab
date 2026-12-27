@@ -107,6 +107,9 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
             decoded[name] = payload
         self.assertEqual(decoded["screen_stocks"], self.expected)
         self.assertEqual(decoded["evaluate_forward"]["status"], "unavailable")
+        self.assertFalse(decoded["evaluate_forward"]["verified_accuracy"])
+        self.assertEqual(decoded["evaluate_forward"]["diagnostic_status"], "unavailable")
+        self.assertEqual(decoded["evaluate_forward"]["diagnostic_blockers"], ["no_snapshot"])
         self.assertTrue(decoded["explain_rejection"]["rejected"])
         self.assertFalse(decoded["compare_strategies"]["verified_accuracy"])
         self.assertEqual(decoded["compare_strategies"]["decision_coverage"]["dates_with_gaps"], 0)
@@ -266,6 +269,45 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
             reply = await client.call_tool("evaluate_forward", {})
             self.assertEqual(reply.structuredContent, expected)
             self.assertFalse(expected["verified_forward"])
+            self.assertFalse(expected["verified_accuracy"])
+            self.assertEqual(expected["status"], "evaluated")
+            self.assertIn("decision_coverage", expected)
+            self.assertEqual(expected["benchmark_coverage"]["ticker"], "INDEX:NIFTY50")
+            for name in ("normal", "doubled"):
+                self.assertIn("wilson_95_pct", expected[name]["picks"])
+                self.assertIsNotNone(expected[name]["vs_benchmark"])
+
+    async def test_pending_forward_with_precise_document_receipt_preserves_no_grade(self):
+        folder = Path(self.snapshot[1]).parent
+
+        async def cli(*args):
+            return json.loads(await asyncio.to_thread(subprocess.check_output, [*CLI, *args], timeout=40))
+
+        evidence = folder / "input.evidence.json"
+        saved = folder / "original.snapshot.json"
+        await cli("demo", "--format", "evidence", "--market", "japan", "--output", str(evidence))
+        data = json.loads(evidence.read_bytes())
+        session = data["sessions"][-6]
+        session.update(calendar_received_at="2025-12-24T08:59:59.999999999+09:00",
+                       calendar_known_at="2025-12-24T09:00:00+09:00", calendar_expires_at="2026-01-01T00:00:00Z")
+        evidence.write_text(json.dumps(data))
+        inputs = ["--evidence", str(evidence), "--selector", "full"]
+        await cli("capture", *inputs, "--as-of", session["date"], "--output", str(saved))
+        bound = [*inputs, "--snapshot", str(saved), "--as-of", data["sessions"][-2]["date"]]
+        expected = await cli("evaluate", *bound)
+        params = StdioServerParameters(command=CLI[0], args=[*CLI[1:], "serve", *bound])
+        async with stdio_client(params) as streams, ClientSession(*streams) as client:
+            await client.initialize()
+            spec = next(t for t in (await client.list_tools()).tools if t.name == "evaluate_forward")
+            self.assertTrue({"diagnostic_status", "diagnostic_blockers", "verified_accuracy"}
+                            <= set(spec.outputSchema["required"]))
+            response = await client.call_tool("evaluate_forward", {})
+            self.assertEqual(response.structuredContent, expected)
+            self.assertEqual(expected["diagnostic_status"], "pending")
+            self.assertEqual(expected["sessions_needed"], 1)
+            self.assertIn("pending_horizon", expected["diagnostic_blockers"])
+            self.assertIsNone(expected["normal"])
+            self.assertIsNone(expected["doubled"])
 
     async def test_dated_manifest_tools_preserve_venue_and_policy(self):
         manifest = Path(self.snapshot[1]).with_suffix(".evidence.json")

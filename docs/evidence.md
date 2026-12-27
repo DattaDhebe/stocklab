@@ -118,8 +118,9 @@ Fields in the example are required except `sector`, `cost_bps`,
 `calendar_received_at`, `calendar_known_at`, `calendar_expires_at`,
 `actions_reviewed_at` and `actions`. Other optional fields appear below.
 Use UTF-8, JSON numbers, ISO dates and timestamps with a calendar date,
-`T`, seconds and an explicit offset such as `+05:30` or `Z`. Fractions must
-represent an exact number of microseconds. For example,
+`T`, seconds and an explicit offset such as `+05:30` or `Z`. Except for
+`calendar_received_at`, fractions must represent an exact number of
+microseconds. For example,
 `2025-01-05T17:05:00.123456000Z` represents the same receipt as
 `2025-01-05T17:05:00.123456Z`. A nonzero digit beyond the sixth decimal
 place makes the file invalid. The loader never rounds a late receipt back
@@ -169,6 +170,15 @@ after the requested date.
   receipt of the source schedule. A receipt later than its review invalidates
   the file even if both timestamps precede today's replay. Preserve the
   original records and resolve inconsistencies at the source.
+  Keep all fractional digits from the calendar document receipt.
+  For a review at `2025-12-24T09:00:00Z`, a receipt at
+  `2025-12-24T08:59:59.999999999Z` qualifies. One at
+  `2025-12-24T09:00:00.000000001Z` is late. Import, historical replay
+  and study preparation compare the full instant. Equivalent offsets and
+  trailing zeros represent the same receipt. An overlapping import keeps
+  the first timestamp text. A conflicting receipt prevents the update.
+  Review times, session times and price observations still require exact
+  microsecond precision.
 * **Review timing.** Validity includes the start and excludes the end.
   Each session in the selected lookback must pass its own decision-time
   check. An expired or unavailable earlier review yields `calendar_history_gap`

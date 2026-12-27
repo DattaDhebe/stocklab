@@ -53,10 +53,18 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
 
     @server.tool(annotations=readonly)
     def evaluate_forward() -> schema.Forward:
-        """Inspect the saved screen configured at startup. No client file access."""
+        """Inspect one saved screen configured at startup. No client file access.
+
+        Check diagnostic_status and diagnostic_blockers before quoting results. Economic snapshots
+        include original decision coverage. After maturity compare normal and doubled costs,
+        completed net wins, uncertainty, eligible pool and benchmark coverage. Never infer verified
+        performance from a local replay.
+        """
         return schema.Forward.model_validate(forward if forward is not None else {
             "context": market.context(), "status": "unavailable",
             "reason": "No saved screen configured at startup.", "verified_forward": False,
+            "diagnostic_status": "unavailable", "diagnostic_blockers": ["no_snapshot"],
+            "verified_accuracy": False,
         })
 
     @server.tool(annotations=readonly)

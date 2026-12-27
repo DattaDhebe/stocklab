@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from copy import copy
 from datetime import date
 from hashlib import sha256
 from pathlib import Path
@@ -27,7 +26,7 @@ from .evidence import EvidenceMarket, _record_clock
 from .provenance import implementation_pin
 from .replay import _matched, _pct, _wilson
 from .research import Market
-from .snapshot import _verified_snapshot
+from .snapshot import _snapshot_view, _verified_snapshot
 from .validation import paired_uncertainty
 
 
@@ -111,7 +110,7 @@ def review_archive(market: Market, snapshots: list[Path], *, scheduled: bool = F
     if scheduled and not isinstance(market, EvidenceMarket):
         raise ValueError("Scheduled review requires a dated evidence manifest")
     # Keep historical views and digest caches local to this audit.
-    market = market.reproject() if isinstance(market, EvidenceMarket) else copy(market)
+    market = _snapshot_view(market)
     records = {}
     settings = None
     for path in snapshots:
