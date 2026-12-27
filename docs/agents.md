@@ -178,6 +178,25 @@ clock. The aggregate results include every group.
 > result with five-session spacing. Count missing prices and pending
 > starts. Explain what could have moved the price besides the report.
 
+Use `pick_stocks(direction="rise", rsi_trend="fading")` to find a positive
+signal with weakening recent momentum. Compare the original reports and
+forecast before interpreting a disagreement. Add `--rsi-momentum` to the
+horizon replay settings below to [test the extra input](rsi.md).
+
+To enable [intraday comparisons](minute_replay.md), add
+`--minute-panel sample.intraday.json --minute-policy delayed` to a
+`serve --evidence` command. The exchange, currency, timezone and
+synthetic status must match and every minute receipt must be available
+at the daily cutoff. The minute panel has its own listing pool and dates.
+The read-only `replay_intraday()` tool accepts no file paths or overrides.
+Use `--retry-after-receipt` to compare sales that must wait until a
+refusal is known. This startup option applies to both configured
+replays. Keep the original reports for the standing instruction case.
+
+> Where did the two rankings disagree? Explain why the first stock
+> failed sizing or why an order was rejected. Did the price rise enough
+> to cover costs? Which accounts still have an unconfirmed sale?
+
 For a [historical replay](horizons.md#replay-the-original-ranked-stocks),
 start `serve` with the same evidence, selector, date, book and study ID.
 Add `--horizon-replay --detail-limit 2` and, if available,

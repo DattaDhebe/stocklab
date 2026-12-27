@@ -307,7 +307,10 @@ def _digest(value):
     return hashlib.sha256(_encode(value)).hexdigest()
 
 
-def _read(path):
+def _read(path, *, limit=None):
+    if limit is None:
+        limit = _LIMIT
+
     def unique(pairs):
         result = dict(pairs)
         if len(result) != len(pairs):
@@ -315,9 +318,9 @@ def _read(path):
         return result
 
     with path.open("rb") as stream:
-        raw = stream.read(_LIMIT + 1)
-    if len(raw) > _LIMIT:
-        raise ValueError("Review file exceeds 16 MB")
+        raw = stream.read(limit + 1)
+    if len(raw) > limit:
+        raise ValueError(f"Review file exceeds {limit // 1_000_000} MB")
     try:
         return json.loads(raw, object_pairs_hook=unique, parse_float=checked_float)
     except RecursionError:

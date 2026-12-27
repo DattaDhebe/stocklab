@@ -46,7 +46,7 @@ def _boundary(evidence, ticker, period, gap):
 
 
 @research_arithmetic()
-def interrupt(view, row, signal, period, terms, capital, levels, original) -> dict:
+def interrupt(view, row, signal, period, terms, capital, levels, original, *, retry_after_receipt=False) -> dict:
     """Replay the usable prefix without turning its last close into a time exit.
 
     The terminal vintage determines the first coverage gap. An earlier missing
@@ -66,5 +66,6 @@ def interrupt(view, row, signal, period, terms, capital, levels, original) -> di
     boundary = _boundary(view.evidence, row["ticker"], period, date.fromisoformat(audit["first_gap"]))
     result = {"first_gap": audit["first_gap"], "reason": audit["reason"]}
     for name in _COSTS:
-        result[name] = _simulate(view, row, signal, period, terms[name], capital, levels, interrupt_at=boundary)
+        result[name] = _simulate(view, row, signal, period, terms[name], capital, levels, interrupt_at=boundary,
+                                 retry_after_receipt=retry_after_receipt)
     return result

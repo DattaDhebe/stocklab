@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass, replace
 from datetime import date
+from fractions import Fraction
 from itertools import product
 from pathlib import Path
 
@@ -20,10 +21,27 @@ _REVIEWS = ("first_close", "second_close")
 _BASELINE = ("original", "confirmed")
 _MOMENTUM = ("market", "peers")
 _REFIT = ("confirmed", "refit")
+_RSI = ("refit", "rsi")
 _JUDGMENTS = {"kept", "abstained", "profit_above_sale_rise", "at_prior", "below_prior", "below_half"}
 
 
-def _check_judgments(rows, peer_momentum, recover_sales):
+def _rsi_checks(before, after):
+    """Describe one completed pair without ranking scenarios or selecting a policy."""
+    gains = losses = Fraction(0)
+    for sale in after.sales:
+        net = Fraction(sale["net_pnl"])
+        gains += max(net, 0)
+        losses += max(-net, 0)
+    return {
+        "positive_net": after.cash > after.initial,
+        "higher_net": after.cash > before.cash,
+        "positive_expectancy": gains > losses if after.sales else None,
+        "profit_factor_above_1_5": 2 * gains > 3 * losses if losses else None,
+        "no_higher_drawdown": after.drawdown <= before.drawdown,
+    }
+
+
+def _check_judgments(rows, peer_momentum, recover_sales, rsi_momentum):
     """Validate the shared shortlist before any account can filter a rank away."""
     previous = 0
     for row in rows:
@@ -35,6 +53,8 @@ def _check_judgments(rows, peer_momentum, recover_sales):
         if recover_sales:
             _require(all(type(row.get(k)) is str and row[k] in _JUDGMENTS for k in ("original", "score", "refit")),
                      "Expected explicit original, score and refit judgments")
+        if rsi_momentum:
+            _require(type(row.get("rsi")) is str and row["rsi"] in _JUDGMENTS, "Expected an explicit RSI judgment")
         previous = rank
 
 
@@ -76,7 +96,7 @@ class _Pair:
         self.due = days[self.end] if self.end < len(days) else None
         self.benchmark = replace(terms, benchmark_gross=capital) if terms.charges else terms
         self.index_open = self.index_close = self.common = self.through = None
-        self.refit_common = None
+        self.common_by_pair = {pair: None for pair in (_REFIT, _RSI) if pair[1] in methods}
         self.index_gap = False
         self.books = {
             name: Account(capital, terms, allocation, stop == "adverse", notices, name, detail)
@@ -107,8 +127,8 @@ class _Pair:
             book.close(view)
         # A halt in a third account must not shorten either pair's known history.
         self.common = self._common_close(day, _BASELINE, self.common)
-        if "refit" in self.books:
-            self.refit_common = self._common_close(day, _REFIT, self.refit_common)
+        for pair, previous in self.common_by_pair.items():
+            self.common_by_pair[pair] = self._common_close(day, pair, previous)
         if i not in self.indexes:
             return
         for book in self.books.values():
@@ -141,13 +161,16 @@ class _Pair:
         if "market" in accounts:
             for before, after in (("original", "market"), ("original", "peers"), ("market", "peers")):
                 extra[f"{after}_vs_{before}"] = self._difference(accounts, before, after)
-        if "refit" in accounts:
-            change = self._difference(accounts, *_REFIT)
+        for (old, new), common in self.common_by_pair.items():
+            change = self._difference(accounts, old, new)
             if change is not None:
-                before, after = (self.books[name] for name in _REFIT)
+                before, after = self.books[old], self.books[new]
                 change.update(return_change_pp=float(100 * (after.cash - before.cash) / before.initial),
                               max_drawdown_change_pp=float(100 * (after.drawdown - before.drawdown)))
-            extra.update(refit_last_common_close=self.refit_common, refit_vs_confirmed=change)
+                if new == "rsi":
+                    change["checks"] = _rsi_checks(before, after)
+            extra[new + "_last_common_close"] = common
+            extra[f"{new}_vs_{old}"] = change
         return {**self.settings, "due": str(self.due) if self.due else None,
                 "complete": complete, "last_common_close": self.common,
                 "cash_return_pct": 0 if complete else None, "benchmark_return_pct": benchmark,
@@ -165,12 +188,17 @@ def _notices(view, path):
 
 @research_arithmetic()
 def compare_accounts(market, schedule, offers, lengths, terms, capital, options, detail_limit, opened,
-                     *, original_span=None, replay_id=None, peer_momentum=False, recover_sales=False):
-    """Replay the original and confirmed batches, optionally adding peer and refit accounts."""
+                     *, original_span=None, replay_id=None, peer_momentum=False, recover_sales=False,
+                     rsi_momentum=False):
+    """Replay original and confirmed batches with optional peer, refit and RSI accounts."""
     _require(isinstance(options, FundingOptions) and schedule, "Expected a planned funded comparison")
     _require(type(peer_momentum) is bool, "Expected an explicit peer momentum flag")
     _require(type(recover_sales) is bool, "Expected an explicit sale recovery flag")
+    _require(type(rsi_momentum) is bool, "Expected an explicit RSI momentum flag")
+    recover_sales = recover_sales or rsi_momentum
     methods = _BASELINE + (_MOMENTUM if peer_momentum else ()) + (("refit",) if recover_sales else ())
+    if rsi_momentum:
+        methods += ("rsi",)
     days = tuple(market.evidence._source.calendar)
     if original_span is not None:
         days = days[:schedule[0] + original_span]
@@ -193,7 +221,7 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
         if peer_momentum or recover_sales:
             for name in lengths:
                 if offers[name].get(i) is not None:
-                    _check_judgments(offers[name][i], peer_momentum, recover_sales)
+                    _check_judgments(offers[name][i], peer_momentum, recover_sales, rsi_momentum)
         cache = {}
         for pair in pairs:
             if pair.first <= i <= pair.end:
@@ -235,5 +263,11 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
         report["limitations"].append(
             "Refit and score confirmations can only veto original offers. Changes are refit minus confirmed. "
             "The refit_last_common_close field gives the last valuation shared by these two accounts."
+        )
+    if rsi_momentum:
+        report["rsi_momentum"] = True
+        report["limitations"].append(
+            "RSI is an alternative veto on the same original ranks. Its comparison is RSI minus refit "
+            "and requires both accounts to finish. Inspect rsi_last_common_close for partial paths."
         )
     return report

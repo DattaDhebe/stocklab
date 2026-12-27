@@ -73,7 +73,7 @@ class ReleaseTests(unittest.TestCase):
             self.entries["stock_pick_lab/charges.py"].replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
         )
         self.entries["stock_pick_lab/server.py"] = b"raise AssertionError('archive executed')\n"
-        self.entries["stock_pick_lab/intraday.py"] = b"raise AssertionError('minute audit executed')\n"
+        self.entries["stock_pick_lab/levels.py"] = b"raise AssertionError('levels executed')\n"
         self.build()
         originals = {p: p.read_bytes() for p in self.root.rglob("*") if p.is_file()}
         for path, kind in ((self.record, "economic_snapshot"), (self.plan, "study_plan"),
@@ -89,6 +89,11 @@ class ReleaseTests(unittest.TestCase):
                 self.assertEqual(report["wheel_sha256"], hashlib.sha256(originals[self.wheel]).hexdigest())
                 self.assertNotIn(str(self.root), json.dumps(report, allow_nan=False))
         self.assertEqual(originals, {p: p.read_bytes() for p in self.root.rglob("*") if p.is_file()})
+
+    def test_changed_minute_evaluator_is_detected_without_execution(self):
+        self.entries["stock_pick_lab/intraday.py"] = b"raise AssertionError('minute audit executed')\n"
+        self.build()
+        self.assertFalse(verify_release(self.record, self.wheel)["record_matches_wheel"])
 
     def test_stored_earlier_wheel_and_changed_evaluator_are_distinguished(self):
         self.build(compression=zipfile.ZIP_STORED)

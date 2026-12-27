@@ -61,7 +61,11 @@ def _validate_offer(row, terms, levels):
 class _Position:
     """Entry quantity is immutable after purchase. Held shares can change at ex-dates."""
 
-    def __init__(self, view, row, signal, period, terms, capital, levels, *, fixed_quantity=None):
+    def __init__(self, view, row, signal, period, terms, capital, levels, *, fixed_quantity=None,
+                 retry_after_receipt=False):
+        _require(type(retry_after_receipt) is bool, "Expected an explicit target retry timing flag")
+        self.retry_after_receipt = retry_after_receipt
+        self.refusal = None
         self.view, self.terms = view, terms
         self.ticker = row["ticker"]
         self.lot = _lot(row.get("lot_size", terms.lot_size))
@@ -84,6 +88,8 @@ class _Position:
             "retry_days": [], "attempts": [], "adjustments": [],
             "initial_stop": float(self.stop), "initial_target": float(self.target),
         }
+        if retry_after_receipt:
+            self.result.update(target_refusal_received_at=None, retry_opened_at=None)
 
     def end(self, reason, status="unresolved"):
         return dict(self.result, status=status, reason=reason)
@@ -235,17 +241,33 @@ class _Position:
         reference = opening if notice_exit or reason == "target_retry" or opening >= self.target else raw
         blocker = ("locked" if bar.high == bar.low or not bar.volume else "volume" if available < self.shares
                    else "price_limit" if _limited(self.view, self.ticker, bar.date, reference, price) else None)
+        timing = {}
+        if self.retry_after_receipt:
+            if reason == "target" and blocker:
+                # Save this bar's first refusal, never the terminal label clock
+                # or the receipt of a later unsuccessful retry.
+                self.refusal = self.view.evidence.received[self.ticker][bar.date]
+                self.result["target_refusal_received_at"] = self.refusal.isoformat()
+            elif reason == "target_retry":
+                opened = self.view.evidence._source.calendar[bar.date].opening
+                _require(self.refusal is not None, "Target retry without its original refusal")
+                timing = {"opened_at": opened.isoformat(), "after_refusal": opened > self.refusal}
+                if opened <= self.refusal and not blocker:
+                    blocker = "target_retry_not_yet_known"
         self.result["attempts"].append({
             "date": stamp, "reason": reason, "raw": float(raw), "slipped": float(price),
             "opening": float(opening), "stop": float(self.stop), "target": float(self.target),
             "stop_gap_per_share": float(max(0, self.stop - opening)),
             "target_capped": opening > self.target, "target_cap_per_share": float(max(0, opening - self.target)),
-            "available_shares": available, "required_shares": self.shares, "blocked_by": blocker,
+            "available_shares": available, "required_shares": self.shares, "blocked_by": blocker, **timing,
         })
         if not blocker:
-            return self.settle(price, reason, first)
+            sale = self.settle(price, reason, first)
+            if timing and sale["status"] == "completed":
+                sale["retry_opened_at"] = timing["opened_at"]
+            return sale
         if final or notice_exit or reason == "stop" or low <= self.stop:
-            return self.end("exit_capacity_or_limit")
+            return self.end(blocker if blocker == "target_retry_not_yet_known" else "exit_capacity_or_limit")
         return None
 
     def session(self, previous, day, first, final, *, adverse=False, notice_exit=False):
@@ -264,16 +286,16 @@ class _Position:
 
 
 @research_arithmetic()
-def replay_sale(view, row, signal, period, terms, capital, levels) -> dict:
+def replay_sale(view, row, signal, period, terms, capital, levels, *, retry_after_receipt=False) -> dict:
     """Replay one original WATCH offer on a caller-verified historical evidence vintage."""
     _validate(view, row, signal, period, terms, capital, levels)
     view = _outcome_view(view, period[-1])
-    return _simulate(view, row, signal, period, terms, capital, levels)
+    return _simulate(view, row, signal, period, terms, capital, levels, retry_after_receipt=retry_after_receipt)
 
 
-def _simulate(view, row, signal, period, terms, capital, levels, *, interrupt_at=None):
+def _simulate(view, row, signal, period, terms, capital, levels, *, interrupt_at=None, retry_after_receipt=False):
     """Keep the full maturity clock even if an audit stops before a particular session."""
-    position = _Position(view, row, signal, period, terms, capital, levels)
+    position = _Position(view, row, signal, period, terms, capital, levels, retry_after_receipt=retry_after_receipt)
     if terms.bps is None:
         return position.end("costs_unknown")
     if position.stop < position.price * Fraction(9, 10):

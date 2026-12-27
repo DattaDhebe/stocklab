@@ -93,6 +93,8 @@ class SharedAccountTests(unittest.TestCase):
             self.assertEqual(case["last_common_close"]["date"], self.data["sessions"][268]["date"])
             self.assertEqual(case["refit_last_common_close"]["date"], self.data["sessions"][267]["date"])
             self.assertEqual(case["refit"]["unresolved"], 1)
+            self.assertIsNone(case["refit"]["concentration"])
+            self.assertIsNotNone(case["confirmed"]["concentration"])
             self.assertIsNone(case["refit"]["ending_cash"])
             self.assertIsNone(case["refit_vs_confirmed"])
 

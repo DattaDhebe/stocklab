@@ -7,7 +7,7 @@ from decimal import Decimal, localcontext
 from hashlib import sha256
 
 from .evidence import _require
-from .horizon_account_metrics import sales_summary
+from .horizon_account_metrics import concentration, sales_summary
 from .horizon_allocation import allocate
 from .horizon_position import HorizonPosition
 from .sale_labels import _same, sale_labels
@@ -57,7 +57,7 @@ class Account:
         self.initial = self.cash = self.equity = self.peak = initial
         self.terms, self.allocation = terms, allocation
         self.adverse, self.notices = adverse, notices
-        self.confirmation = {"confirmed": "score", "refit": "refit"}.get(method)
+        self.confirmation = {"confirmed": "score", "refit": "refit", "rsi": "rsi"}.get(method)
         self.selection = "original" if self.confirmation else method
         self.lots, self.sales = [], []
         self.halt = self.last = None
@@ -151,12 +151,12 @@ class Account:
             self.considered += 1
             if self._flag(row, day):
                 reason = "issuer_notice"
-            # Either confirmation may veto an original offer. Only the
-            # independent momentum selectors may admit an original rejection.
+            # Confirmations can only veto original offers. Only the market
+            # and peer selectors may admit an original rejection.
             elif row[self.selection] != "kept":
                 reason = self.selection + "_rejection"
             elif self.confirmation and row[self.confirmation] != "kept":
-                reason = "confirmation_veto" if self.confirmation == "score" else "refit_veto"
+                reason = "confirmation_veto" if self.confirmation == "score" else self.confirmation + "_veto"
             elif self.suspended:
                 reason = "drawdown_limit"
             else:
@@ -197,6 +197,7 @@ class Account:
                 _require(sum((r["net_pnl"] for r in self.sales), self.initial) == self.cash,
                          "Sales do not reconcile with ending cash")
             pct = float(100 * (self.cash - self.initial) / self.initial)
+        summary = sales_summary(self.sales)
         return {
             "complete": complete, "halt": self.halt,
             "last_valued": self.last.isoformat() if self.last else None,
@@ -204,7 +205,8 @@ class Account:
             "considered": self.considered, "reserved": self.reserved, "reasons": dict(self.reasons),
             "unfilled": self.unfilled, "open_positions": len(self.lots) - pending if not self.halt else 0,
             "pending_orders": pending if not self.halt else 0, "unresolved": len(self.lots) if self.halt else 0,
-            "drawdown_suspension": self.suspended, "sales": sales_summary(self.sales),
+            "drawdown_suspension": self.suspended, "sales": summary,
+            "concentration": concentration(summary) if complete else None,
             "ending_cash": float(self.cash) if complete else None,
             "return_pct": pct, "excess_vs_benchmark_pp": (pct - benchmark_pct
                                                           if complete and benchmark_pct is not None else None),

@@ -6,14 +6,16 @@ from .horizon_interruptions import interrupt
 from .horizon_metrics import summarize
 from .horizon_recovery_metrics import RecoveryMetrics
 from .horizon_walk import WalkForward
+from .rsi_metrics import Momentum
 from .validation import _digest
 
 
 class Recovery:
     """The full-window comparison and the price history supplied to it stay untouched."""
 
-    def __init__(self, limit):
-        self.walk = WalkForward()
+    def __init__(self, limit, *, rsi_momentum=False):
+        self.rsi = Momentum(limit) if rsi_momentum else None
+        self.walk = WalkForward(fit=self.rsi.fit if self.rsi else None)
         self.metrics = RecoveryMetrics()
         self.preview = []
         self.records = deque(maxlen=limit)
@@ -24,11 +26,15 @@ class Recovery:
 
     def begin(self, day):
         self.walk.begin(day)
+        if self.rsi:
+            self.rsi.begin(day)
         self.preview.clear()
 
-    def project(self, rank, row, direction, prior, forecast, earlier):
+    def project(self, rank, row, direction, prior, forecast, earlier, *, indicator=None):
         """Compare confirmations before learning whether this listing has any future gaps."""
         refit = self.walk.project(direction, prior, forecast)
+        if self.rsi:
+            self.rsi.project(rank, row, forecast, refit, indicator)
         old = earlier.models["score"]["judgment"] if earlier.models else "abstained"
         new = refit.models["score"]["judgment"] if refit.models else "abstained"
         if forecast["judgment"] != "kept":
@@ -44,12 +50,13 @@ class Recovery:
         self.preview.append(item)
         return refit
 
-    def observe(self, view, row, period, terms, capital, levels, entry, earlier, refit):
+    def observe(self, view, row, period, terms, capital, levels, entry, earlier, refit, *, retry_after_receipt=False):
         original = entry["original"]
         forecast = entry["forecast"]
         prefix = None
         if not original["coverage"]["complete"]:
-            prefix = interrupt(view, row, earlier.day, period, terms, capital, levels, original)
+            prefix = interrupt(view, row, earlier.day, period, terms, capital, levels, original,
+                               retry_after_receipt=retry_after_receipt)
             # Retain both audits. A disjoint reassignment can hide the original listing's end.
             record = {k: entry[k] for k in ("signal_date", "end_date", "ticker", "issuer", "rank")}
             record.update(prefix, original_exclusion=original["coverage"],
@@ -62,8 +69,10 @@ class Recovery:
             self.expanded[cost].append(observation)
             if prefix is not None:
                 self.extra[cost].append(observation)
-        self.walk.record(refit, period[-1], original, pre_gap=prefix)
+        extra = self.rsi.observe(entry["rank"], period[-1], outcomes, prefix is not None) if self.rsi else None
+        self.walk.record(refit, period[-1], original, pre_gap=prefix, extra_feature=extra)
         self.metrics.add(earlier.day, forecast, earlier, refit, original, prefix)
+        return outcomes
 
     def report(self):
         comparison = self.metrics.report()

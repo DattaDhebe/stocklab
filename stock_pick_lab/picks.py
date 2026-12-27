@@ -16,6 +16,7 @@ from .history import ForecastHistory
 from .levels import _levels
 from .provenance import implementation_pin
 from .research import Market, stop_distance, trend_relation
+from .rsi_momentum import feature as rsi_feature
 from .updates import disclosure_updates
 
 BASES = ("combined", "technical", "reports", "forecast")
@@ -26,6 +27,8 @@ RESULTS = ("any", "win", "loss", "breakeven", "unfilled", "unresolved", "skipped
 ACCURACIES = ("any", "correct", "incorrect", "unknown")
 CallFilter = Literal["any", "called", "added", "retained", "removed"]
 CALL_FILTERS = get_args(CallFilter)
+RsiTrend = Literal["any", "rising", "fading", "unchanged", "flat", "unavailable"]
+RSI_TRENDS = get_args(RsiTrend)
 ProfitFilter = Literal["any", "above_prior", "at_or_below_prior", "abstained", "kept", "removed",
                        "joint_kept", "joint_removed"]
 PROFIT_FILTERS = get_args(ProfitFilter)
@@ -76,6 +79,10 @@ def _view(market, index, basis, history, report_days, news_days):
     rows = market._current() if current else market.candidates(index)
     reports = disclosure_updates(market, index, report_days=report_days, news_days=news_days)
     forecasts = history.at(market, index) if history else {}
+    # Use each decision's own adjusted closes. A later split or correction
+    # must not change the historical observation.
+    series = market.signal_series(index) if isinstance(market, EvidenceMarket) else market.series
+    days = market.sessions[max(0, index - 19):index + 1]
     included = {"combined": ("technical", "filing", "news", "forecast"),
                 "technical": ("technical",), "reports": ("filing", "news"), "forecast": ("forecast",)}
     result = {}
@@ -94,6 +101,7 @@ def _view(market, index, basis, history, report_days, news_days):
                  "forecast": None if p is None else (1 if p >= .5 else -1)}
         selected = {k: votes[k] for k in included[basis]}
         blocked = _BLOCKED.intersection(r["reasons"])
+        closes = [series[key][day].close for day in days] if features and not blocked else []
         direction = "unavailable" if blocked else _opinion(selected)
         result[key] = r, {
             "date": market.sessions[index].isoformat(), "close": r["close"],
@@ -102,6 +110,7 @@ def _view(market, index, basis, history, report_days, news_days):
             "sector": r.get("sector"), "sector_index": r.get("sector_index"),
             "sector_review": r.get("sector_review", "unreviewed"),
             "stop_distance": stop_distance(r) if not blocked else None,
+            "rsi_momentum": rsi_feature(closes),
             "features": {**{k: features.get(k) for k in _FIELDS},
                          "sma_relations": features.get("sma_relations", {})},
             "reports": facts, "forecast": prediction,
@@ -241,6 +250,7 @@ def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticke
                 prior_profit_accuracy: PriorAccuracy = "any",
                 horizon: Horizon = "any", horizon_filter: HorizonFilter = "any",
                 sector_review: SectorReview = "any", call_filter: CallFilter = "any",
+                rsi_trend: RsiTrend = "any",
                 profit_filter: ProfitFilter = "any", min_profit_probability: float | None = None,
                 max_stop_sigma: float | None = None,
                 compare_sessions: int | None = None, report_days: int = 120,
@@ -260,6 +270,7 @@ def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticke
     _require(horizon in HORIZON_CHOICES and horizon_filter in HORIZON_FILTERS, "Unknown horizon or condition")
     _require(sector_review in SECTOR_REVIEWS, "Unknown sector review state")
     _require(call_filter in CALL_FILTERS, "Unknown call filter")
+    _require(rsi_trend in RSI_TRENDS, "Unknown RSI trend")
     _require(call_filter == "any" or history is not None, "Call filters require a forecast book and study ID")
     if horizon_filter != "any" or horizon != "any":
         _require(horizon != "any" and history is not None and history.horizon_models_id,
@@ -315,6 +326,8 @@ def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticke
             continue
         if direction != "any" and direction != now["direction"]:
             continue
+        if rsi_trend not in ("any", now["rsi_momentum"]["status"]):
+            continue
         old, before = past.get(symbol, (None, None))
         if before and (old.get("issuer") != row.get("issuer")
                        or any("ambiguous_listing" in r["reasons"] for r in (old, row))):
@@ -349,7 +362,7 @@ def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticke
             continue
         # Only the default list is confined to the watchlist. Explicit sector
         # reviews can also explain exclusions without suggesting an entry.
-        if (key is None and horizon == sector_review == call_filter == "any" and not historical_filter
+        if (key is None and horizon == sector_review == call_filter == rsi_trend == "any" and not historical_filter
                 and min_profit_probability is None and profit_filter == "any"
                 and direction == previous_direction == change == updated == "any"
                 and (row["status"] != "WATCH" or now["direction"] == "unavailable")):
@@ -402,7 +415,7 @@ def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticke
                     "prior_sale": prior_sale, "prior_sale_accuracy": prior_sale_accuracy,
                     "prior_profit_accuracy": prior_profit_accuracy,
                     "horizon": horizon, "horizon_filter": horizon_filter,
-                    "sector_review": sector_review, "call_filter": call_filter,
+                    "sector_review": sector_review, "call_filter": call_filter, "rsi_trend": rsi_trend,
                     "previous_direction": previous_direction, "min_rise_probability": min_rise_probability,
                     "profit_filter": profit_filter, "min_profit_probability": min_profit_probability,
                     "max_stop_sigma": max_stop_sigma,

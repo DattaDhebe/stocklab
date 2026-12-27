@@ -5,13 +5,14 @@ from dataclasses import replace
 
 from .arithmetic import research_arithmetic
 from .coverage import decision_coverage, decision_gap
-from .economics import _decimal, _mature_sessions, _terms
+from .economics import _bar_at, _decimal, _mature_sessions, _terms
 from .evidence import EvidenceMarket, _require
 from .forecasts import _reservation_set_id
 from .history import ForecastHistory
 from .horizon_coverage import coverage, window_views
 from .horizon_funding import FundingOptions, compare_accounts
 from .horizon_metrics import summarize
+from .horizon_model import _measurements
 from .horizon_recovery import Recovery
 from .horizon_sale import replay_sale
 from .horizon_walk import WalkForward
@@ -20,11 +21,32 @@ from .peer_learning import PeerWalk
 from .peer_metrics import PeerComparison
 from .provenance import implementation_pin
 from .research import protection_levels
+from .rsi_momentum import feature
 from .validation import _digest
 
 _PERIODS = {"swing": 15, "positional": 90}
 _VIEWS = ("original", "latest")
 _COSTS = ("normal", "doubled")
+
+
+def _retry_counts():
+    return {name: Counter(reviewed=0, blocked_targets=0, premature_openings=0,
+                          delayed_offers=0, completed_retries=0, unresolved_after_refusal=0)
+            for name in _COSTS}
+
+
+def _record_retries(counts, outcomes):
+    for cost, totals in counts.items():
+        sale = outcomes[cost]
+        totals["reviewed"] += 1
+        if sale["target_refusal_received_at"] is not None:
+            totals["blocked_targets"] += 1
+            premature = sum(a.get("after_refusal") is False for a in sale["attempts"])
+            totals["premature_openings"] += premature
+            totals["delayed_offers"] += any(a["blocked_by"] == "target_retry_not_yet_known"
+                                            for a in sale["attempts"])
+            totals["completed_retries"] += sale["retry_opened_at"] is not None
+            totals["unresolved_after_refusal"] += sale["status"] == "unresolved"
 
 
 class _Vintage:
@@ -60,8 +82,15 @@ class _Vintage:
 
 
 class _Period:
-    def __init__(self, length, detail_limit, peer_momentum=False, recover_sales=False):
+    def __init__(self, length, detail_limit, peer_momentum=False, recover_sales=False, rsi_momentum=False,
+                 retry_after_receipt=False):
         self.length = length
+        self.retry_after_receipt = retry_after_receipt
+        self.retry_timing = {}
+        if retry_after_receipt:
+            self.retry_timing = {name: _retry_counts() for name in _VIEWS}
+            if recover_sales:
+                self.retry_timing["recovery"] = _retry_counts()
         self.views = {v: _Vintage() for v in _VIEWS}
         self.details = deque(maxlen=detail_limit)
         self.reservations = self.mature = self.changed = self.coverage_gained = self.coverage_lost = 0
@@ -69,7 +98,7 @@ class _Period:
         self.identifiers = []
         self.outside_calendar = 0
         self.walk = WalkForward()
-        self.recovery = Recovery(detail_limit) if recover_sales else None
+        self.recovery = Recovery(detail_limit, rsi_momentum=rsi_momentum) if recover_sales else None
         self.preview = []
         self.peer_walk = PeerWalk() if peer_momentum else None
         self.peer_comparison = PeerComparison() if peer_momentum else None
@@ -99,6 +128,8 @@ class _Period:
         self.mature += 1
         for name, audit in self.views.items():
             audit.include(item["forecast"], item[name])
+            if self.retry_after_receipt:
+                _record_retries(self.retry_timing[name], item[name])
         original = item["original"]["coverage"]["complete"]
         latest = item["latest"]["coverage"]["complete"]
         self.coverage_gained += latest and not original
@@ -120,8 +151,12 @@ class _Period:
             "detail_digest": _digest(self.identifiers),
             "details_omitted": self.mature - len(self.details), "details": list(self.details),
         }
+        if self.retry_after_receipt:
+            result["retry_timing"] = self.retry_timing
         if self.recovery:
             result["recovery"] = self.recovery.report()
+            if self.recovery.rsi:
+                result["rsi_momentum"] = self.recovery.rsi.report()
         if self.peer_walk:
             result["peer_momentum"] = {
                 **self.peer_walk.report(), "comparison": self.peer_comparison.report(),
@@ -131,7 +166,7 @@ class _Period:
         return result
 
 
-def _ranked(market, history, i, candidates):
+def _ranked(market, history, i, candidates, indicators=None):
     rows = {row["ticker"]: row for row in candidates}
     ranked = [(forecast.model_rank, ticker, forecast) for ticker, forecast in history._records[i][1].items()
               if forecast.model_rank is not None]
@@ -142,6 +177,17 @@ def _ranked(market, history, i, candidates):
         row = rows[ticker]
         _require(row["status"] == "WATCH" and row["issuer"] == forecast.issuer and forecast.horizons,
                  "Ranked name or issuer differs from the recorded signal")
+        if indicators is not None:
+            # Use the original screening vintage, including its point-in-time
+            # action adjustments. Never close a gap by dropping a session.
+            days = market.sessions[i + 1 - market.lookback:i + 1]
+            history_bars = [_bar_at(signals.get(ticker, {}), ticker, day) for day in days]
+            _require(len(days) == market.lookback and None not in history_bars, "Missing RSI history")
+            observed = _measurements(row)
+            identifier = observed[0] if observed else None
+            _require(all(item["feature_id"] == identifier for item in forecast.horizons.values()),
+                     "Changed horizon price features")
+            indicators[rank] = feature([bar.close for bar in history_bars])
         bars = [signals[ticker][day] for day in market.sessions[i - 14:i + 1]]
         levels = protection_levels(bars, 3 if market.selector == "full" else 2)
         _require(tuple(map(float, levels)) == (row["stop"], row["target"]), "Inconsistent protection levels")
@@ -154,7 +200,7 @@ def _benchmark_terms(model, capital):
     return replace(model, benchmark_gross=_decimal(capital)) if model.charges else model
 
 
-def _observe(market, i, name, audit, ranked, terms, history, batches, context):
+def _observe(market, i, name, audit, ranked, terms, history, batches, context, indicators=None):
     audit.reservations += len(ranked)
     if i + audit.length >= history._schedule[0] + history.horizon_calendar_sessions:
         audit.outside_calendar += len(ranked)
@@ -173,9 +219,12 @@ def _observe(market, i, name, audit, ranked, terms, history, batches, context):
         judgments = {}
         if audit.recovery:
             refit = audit.recovery.project(rank, row, prediction.probability, history._prior,
-                                           dict(prediction.horizons[name]), estimate)
+                                           dict(prediction.horizons[name]), estimate,
+                                           indicator=indicators[rank] if indicators is not None else None)
             refits[rank] = refit
             judgments["refit"] = refit.models["score"]["judgment"] if refit.models else "abstained"
+            if audit.recovery.rsi:
+                judgments["rsi"] = audit.recovery.rsi.judgment(rank)
         if audit.peer_walk:
             decision, report = audit.project_context(row, rank, dict(prediction.horizons[name]), context)
             peer_decisions[rank] = decision, report
@@ -212,11 +261,16 @@ def _observe(market, i, name, audit, ranked, terms, history, batches, context):
                  "forecast": dict(prediction.horizons[name])}
         for key, view in views.items():
             entry[key] = {"coverage": coverage(view, row, day, period), "benchmark": benchmarks[key],
-                          **{cost: replay_sale(view, row, day, period, model, capital, levels)
+                          **{cost: replay_sale(view, row, day, period, model, capital, levels,
+                                               retry_after_receipt=audit.retry_after_receipt)
                              for cost, model in terms.items()}}
         audit.walk.record(projected[rank], period[-1], entry["original"])
         if audit.recovery:
-            audit.recovery.observe(original, row, period, terms, capital, levels, entry, projected[rank], refits[rank])
+            expanded = audit.recovery.observe(original, row, period, terms, capital, levels, entry,
+                                               projected[rank], refits[rank],
+                                               retry_after_receipt=audit.retry_after_receipt)
+            if audit.retry_after_receipt:
+                _record_retries(audit.retry_timing["recovery"], expanded)
         if audit.peer_walk:
             decision, entry["peer_momentum"] = peer_decisions[rank]
             audit.peer_walk.record(decision, period[-1], entry["original"])
@@ -227,13 +281,17 @@ def _observe(market, i, name, audit, ranked, terms, history, batches, context):
 @research_arithmetic()
 def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_limit: int = 20,
                     reservation_set_id: str | None = None, funding: FundingOptions | None = None,
-                    peer_momentum: bool = False, recover_sales: bool = False) -> dict:
+                    peer_momentum: bool = False, recover_sales: bool = False, rsi_momentum: bool = False,
+                    retry_after_receipt: bool = False) -> dict:
     """Check original ranked names on two historical evidence vintages. No change to forward grades."""
     _require(isinstance(market, EvidenceMarket) and isinstance(history, ForecastHistory)
              and history.horizon_models_id, "Supply a dated book with frozen horizon forecasts")
     _require(type(detail_limit) is int and 0 <= detail_limit <= 100, "Choose 0 to 100 details per horizon")
     _require(type(peer_momentum) is bool, "Expected an explicit peer momentum flag")
     _require(type(recover_sales) is bool, "Expected an explicit sale recovery flag")
+    _require(type(rsi_momentum) is bool, "Expected an explicit RSI momentum flag")
+    _require(type(retry_after_receipt) is bool, "Expected an explicit target retry timing flag")
+    recover_sales = recover_sales or rsi_momentum
     market = market.reproject()
     history.check_horizon_calendar(market)
     dates = market.sessions
@@ -242,7 +300,8 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
     _require(reservation_set_id is None or reservation_set_id == inventory, "Changed reservation set")
     capital = history.study_capital
     terms = {name: _terms(market, None, capital, j) for j, name in enumerate(_COSTS, 1)}
-    periods = {name: _Period(length, detail_limit, peer_momentum, recover_sales) for name, length in _PERIODS.items()}
+    periods = {name: _Period(length, detail_limit, peer_momentum, recover_sales, rsi_momentum, retry_after_receipt)
+               for name, length in _PERIODS.items()}
     batches = {name: {} for name in periods} if funding is not None else {}
     gaps, missing, empty = [], [], []
     for i in history._schedule:
@@ -250,7 +309,8 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
         for audit in periods.values():
             audit.begin(dates[i])
         candidates = market.candidates(i)
-        ranked = list(_ranked(market, history, i, candidates)) if i in history._records else None
+        indicators = {} if rsi_momentum else None
+        ranked = list(_ranked(market, history, i, candidates, indicators)) if i in history._records else None
         if gap := decision_gap(market, i, candidates, len(ranked) if ranked is not None else None):
             gaps.append(gap)
         if ranked is None:
@@ -263,7 +323,7 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
         if peer_momentum and ranked:
             panel = peer_context(market, i, {row["ticker"]: row["issuer"] for _, row, _, _ in ranked})
         for name, audit in periods.items():
-            _observe(market, i, name, audit, ranked, terms, history, batches.get(name), panel)
+            _observe(market, i, name, audit, ranked, terms, history, batches.get(name), panel, indicators)
     for model in terms.values():
         model.check(market, None, capital)
     context = market.context()
@@ -278,6 +338,11 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
     if recover_sales:
         identifier = _digest([identifier, "recover_sales",
                               {name: r["recovery"]["audit_id"] for name, r in reports.items()}])
+    if rsi_momentum:
+        identifier = _digest([identifier, "rsi_momentum",
+                              {name: r["rsi_momentum"]["projection_digest"] for name, r in reports.items()}])
+    if retry_after_receipt:
+        identifier = _digest([identifier, "target-retry-after-receipt-v1"])
     report = {
         "kind": "historical_horizon_replay", "context": context, "implementation": pin,
         "study_id": history.study_id, "horizon_models_id": history.horizon_models_id,
@@ -300,6 +365,12 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
             "Forecast corrections use only earlier original sales. Historical comparisons cannot verify a model.",
         ],
     }
+    if retry_after_receipt:
+        report["retry_after_receipt"] = True
+        report["limitations"].append(
+            "Independent target retries require an opening strictly after the first blocked bar's receipt. "
+            "Blocked stops remain unresolved. Funded accounts already require each day's decision vintage. "
+            "Keep these historical results separate from standing-target replays.")
     if peer_momentum:
         report["limitations"].append(
             "Market and peer corrections use earlier normal-cost sales. Inspect fallbacks and matched subsets.")
@@ -307,9 +378,14 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
         report["limitations"].append(
             "Recovery is a separate historical test. Only pre-gap sales can add labels, after scheduled maturity. "
             "Pending offers can change confirmation counts. Unresolved holdings supply no training outcome.")
+    if rsi_momentum:
+        report["limitations"].append(
+            "RSI corrections share the recovered score fit's releases. Main and follow-up periods may be "
+            "incomplete. Reusing the same historical offers cannot establish forward improvement.")
     if funding is not None:
         report["funded"] = compare_accounts(market, history.planned_indexes, batches, _PERIODS, terms, capital,
                                              funding, detail_limit, set(history.open_dates),
                                              original_span=history.horizon_calendar_sessions,
-                                             replay_id=identifier, peer_momentum=peer_momentum, recover_sales=recover_sales)
+                                             replay_id=identifier, peer_momentum=peer_momentum,
+                                             recover_sales=recover_sales, rsi_momentum=rsi_momentum)
     return report

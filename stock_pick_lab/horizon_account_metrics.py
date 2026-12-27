@@ -130,6 +130,18 @@ def sales_summary(sales) -> dict:
     return _summary(_read(sales, set(), {}).values())[0]
 
 
+def concentration(summary):
+    """Compare a settled account with and without its largest positive contribution."""
+    best = summary["best_listing"]
+    # The group total and the difference were computed before display rounding.
+    # Subtracting JSON values here can wipe out a smaller residual balance.
+    remainder = summary["net_without_best_listing"]
+    return {
+        "net_without_largest_contributor": remainder,
+        "net_without_largest_profit": (remainder if best and best["net_pnl"] > 0 else summary["net_pnl"]),
+    }
+
+
 def compare_sales(original, confirmed) -> dict:
     """Attribute confirmed minus original closed cash on a common period selected by the caller."""
     venues, issuers = set(), {}

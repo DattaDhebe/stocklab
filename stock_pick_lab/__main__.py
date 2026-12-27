@@ -23,6 +23,7 @@ from .picks import (
     PRIOR_SALES,
     PROFIT_FILTERS,
     RESULTS,
+    RSI_TRENDS,
     SECTOR_REVIEWS,
     UPDATES,
     pick_stocks,
@@ -42,6 +43,32 @@ def _session_date(value: str) -> date:
         raise argparse.ArgumentTypeError("Use a valid exchange-local date in YYYY-MM-DD format") from None
 
 
+def _minute_options(sub):
+    from .minute_replay import POLICIES
+    sub.add_argument("--minute-policy", choices=tuple(POLICIES), help="Intraday execution policy (default delayed)")
+    sub.add_argument("--minute-controls", action="store_true", help="Add matched and individual listing accounts")
+    sub.add_argument("--minute-limit", type=int, help="Last 0 to 100 events per pooled account (default 5)")
+    sub.add_argument("--minute-record", type=Path, help="Require exact agreement with a saved intraday report")
+
+
+def _minutes(args):
+    from .minute_replay import replay_intraday
+    from .validation import _read
+    if args.minute_panel is None:
+        if (args.minute_policy or args.minute_controls or args.minute_record or args.minute_limit is not None):
+            raise ValueError("Supply --minute-panel with intraday settings")
+        return None
+    record = None
+    if args.minute_record:
+        record = _read(args.minute_record)
+        if not isinstance(record, dict):
+            raise ValueError("Expected a saved intraday report")
+    return replay_intraday(_read(args.minute_panel, limit=64_000_000),
+                           policy=args.minute_policy or "delayed", controls=args.minute_controls,
+                           retry_after_receipt=args.retry_after_receipt,
+                           detail_limit=5 if args.minute_limit is None else args.minute_limit, record=record)
+
+
 def parser():
     root = argparse.ArgumentParser(prog="stock-pick-lab", description=__doc__)
     root.add_argument("--version", action="version", version=__version__)
@@ -51,10 +78,16 @@ def parser():
     demo.add_argument("--market", choices=DEMO_MARKETS, default="india")
     demo.add_argument("--format", choices=("csv", "evidence", "forecasts", "funded", "joint", "intraday",
                                           "stops", "stop-controls", "horizons", "horizon-replay", "interrupted",
-                                          "quotes", "sales", "forecast-sales"),
+                                          "quotes", "sales", "forecast-sales", "minute-panel"),
                       default="csv")
     minutes = commands.add_parser("audit-intraday", help="Verify a recorded setup against local minute bars")
     minutes.add_argument("--input", type=Path, required=True)
+    panel = commands.add_parser("replay-intraday", help="Compare candidates, rejections and sales on minute evidence")
+    panel.add_argument("--input", dest="minute_panel", type=Path, required=True)
+    panel.add_argument("--output", type=Path, help="Save a new replay report without replacing any file")
+    panel.add_argument("--retry-after-receipt", action="store_true",
+                       help="Require exit retry openings to follow the first refusal receipt")
+    _minute_options(panel)
     importer = commands.add_parser("collect", help="Normalize local CSV exports")
     importer.add_argument("inputs", type=Path, nargs="+")
     importer.add_argument("--output", type=Path, required=True)
@@ -147,6 +180,8 @@ def parser():
         if name in {"evaluate", "serve", "reserve-forecast"}:
             sub.add_argument("--snapshot", required=name != "serve", type=Path)
         if name == "serve":
+            sub.add_argument("--minute-panel", type=Path, help="Preload a separate historical minute comparison")
+            _minute_options(sub)
             sub.add_argument("--reactions", action="store_true",
                              help="Enable read-only historical filing and news response summaries")
             sub.add_argument("--horizon-replay", action="store_true",
@@ -158,10 +193,14 @@ def parser():
                              help="Local book of simulated fill receipts")
             sub.add_argument("--sales-limit", type=int, help="Latest 0 to 100 lots (default 20)")
         if name in {"replay-horizons", "serve"}:
+            sub.add_argument("--retry-after-receipt", action="store_true",
+                             help="Require retry openings to follow refusal receipts in all configured replays")
             sub.add_argument("--recover-sales", action="store_true",
                              help="Compare completed sales before a later price gap on a separate historical sample")
             sub.add_argument("--peer-momentum", action="store_true",
                              help="Compare frozen forecasts with prior market and peer momentum corrections")
+            sub.add_argument("--rsi-momentum", action="store_true",
+                             help="Test five-session RSI changes against the recovered sale comparison")
             sub.add_argument("--funded-horizons", action="store_true",
                              help="Compare separate shared-cash accounts for original and confirmed forecasts")
             sub.add_argument("--notices", type=Path, help="Optional dated issuer notices for funded accounts")
@@ -182,6 +221,8 @@ def parser():
             sub.add_argument("--basis", choices=BASES, default="combined")
             sub.add_argument("--call-filter", choices=CALL_FILTERS, default="any",
                              help="Compare membership of the original rise calls across two recorded dates")
+            sub.add_argument("--rsi-trend", choices=RSI_TRENDS, default="any",
+                             help="Filter on the five-session change in 14-change RSI without changing forecasts")
             sub.add_argument("--horizon", choices=HORIZON_CHOICES, default="any",
                              help="View recorded 15- or 90-session estimates in direction model rank order")
             sub.add_argument("--sector-review", choices=SECTOR_REVIEWS, default="any",
@@ -290,6 +331,13 @@ def run(args):
                                        joint=args.format == "joint", stops=args.format == "stop-controls",
                                        horizons=args.format == "horizons", replay=args.format == "horizon-replay",
                                        interrupted=args.format == "interrupted")
+        if args.format == "minute-panel":
+            from .minute_panel import demo_panel
+            data = demo_panel(args.market)
+            with args.output.open("x", encoding="utf-8") as stream:
+                json.dump(data, stream, separators=(",", ":"), allow_nan=False)
+            return {"synthetic": True, "input": str(args.output), "exchange": data["exchange"],
+                    "test_start": data["test_start"]}
         if args.format == "intraday":
             from .intraday import demo_intraday
             data = demo_intraday(args.market)
@@ -304,6 +352,14 @@ def run(args):
         from .intraday import audit_intraday
         from .validation import _read
         return audit_intraday(_read(args.input))
+    if args.command == "replay-intraday":
+        report = _minutes(args)
+        if args.output:
+            from .validation import _encode
+            payload = _encode(report)
+            with args.output.open("xb") as stream:
+                stream.write(payload)
+        return report
     if args.command == "collect":
         return collect(args.inputs, args.output, args.ticker, reuse=args.reuse)
     if args.command == "extend-evidence":
@@ -445,16 +501,20 @@ def run(args):
             from .horizon_replay import replay_horizons
             comparison = replay_horizons(market, history, reservation_set_id=args.reservation_set_id,
                                          funding=funding, peer_momentum=args.peer_momentum,
-                                         recover_sales=args.recover_sales,
+                                         recover_sales=args.recover_sales, rsi_momentum=args.rsi_momentum,
+                                         retry_after_receipt=args.retry_after_receipt,
                                          detail_limit=args.detail_limit if args.detail_limit is not None else 20)
             if args.command == "replay-horizons":
                 return comparison
         if args.command == "serve":
+            if args.retry_after_receipt and comparison is None and not args.minute_panel:
+                raise ValueError("Use --retry-after-receipt with --horizon-replay or --minute-panel")
             if comparison is None and (args.detail_limit is not None or args.reservation_set_id is not None
-                                       or args.peer_momentum or args.recover_sales):
+                                       or args.peer_momentum or args.recover_sales or args.rsi_momentum):
                 raise ValueError("Specify --horizon-replay with historical replay settings")
             return serve(market, evaluate(market, args.snapshot) if args.snapshot else None,
-                         history=history, quotes=quotes, horizon_replay=comparison, reactions=reactions, sales=sales)
+                         history=history, quotes=quotes, horizon_replay=comparison, reactions=reactions, sales=sales,
+                         minute_replay=_minutes(args))
         result = pick_stocks(market, history=history, ticker=args.ticker, limit=args.limit,
                              basis=args.basis, direction=args.direction, change=args.change, updated=args.updated,
                              previous_direction=args.previous_direction, compare_sessions=args.compare_sessions,
@@ -462,7 +522,7 @@ def run(args):
                              prior_sale=args.prior_sale, prior_sale_accuracy=args.prior_sale_accuracy,
                              prior_profit_accuracy=args.prior_profit_accuracy,
                              horizon=args.horizon, horizon_filter=args.horizon_filter,
-                             sector_review=args.sector_review, call_filter=args.call_filter,
+                             sector_review=args.sector_review, call_filter=args.call_filter, rsi_trend=args.rsi_trend,
                              profit_filter=args.profit_filter, min_profit_probability=args.min_profit_probability,
                              max_stop_sigma=args.max_stop_sigma,
                              report_days=args.report_days,

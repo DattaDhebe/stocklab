@@ -1,5 +1,8 @@
 # Audit a recorded minute setup
 
+For selection across several stocks, including withheld orders and
+simulated exits, use the separate [intraday replay](minute_replay.md).
+
 Use `audit-intraday` to check one historical attempt or refusal against an
 uninterrupted segment of one listing. The command reads one local JSON file.
 It cannot verify the feed, exchange calendar, actual receipt times or execution.

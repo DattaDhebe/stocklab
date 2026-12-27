@@ -14,7 +14,11 @@ One worked example shows a stock that **rose as predicted and still lost money**
 
 Another [fictional example](docs/profit.md#try-a-disagreement) shows a profit forecast rising while a price forecast falls. Use `pick_stocks(profit_filter="kept")` to see which original picks survived a fixed rule. Compare both accounts through the last shared close to see whether the filter helped.
 
-Stock Pick Lab reads local files. Use one exchange at a time to keep dates, quote units and costs consistent. The Python CLI works offline after installation. The [Model Context Protocol server](docs/agents.md) offers ten read-only tools by default. You can also enable disclosure reviews, simulated sale reviews and historical forecast replay separately.
+Stock Pick Lab reads local files. Use one exchange at a time to keep dates, quote units and costs consistent. The Python CLI works offline after installation. The [Model Context Protocol server](docs/agents.md) offers ten read-only tools by default. You can also enable disclosure reviews, simulated sale reviews, minute replay and historical forecast replay separately.
+
+Try asking the agent to look for **contradictory signals** before summarizing a pick.
+
+> Among stocks with a rise signal, which ones have fading RSI? Did a company report or a change in the earlier forecast explain the disagreement? Show what happens to the stop and target if costs double. Include rejected stocks and explain when the evidence is too weak to make a call.
 
 | Research question | Start here |
 | --- | --- |
@@ -40,6 +44,8 @@ Stock Pick Lab reads local files. Use one exchange at a time to keep dates, quot
 | Did the stock sell higher and still lose money? | [Inspect a past sale](docs/picks.md#check-the-last-sale) and grade the sale-price and profit forecasts separately. |
 | Did a revised model help the portfolio? | [Replay a previous forecast book](docs/stops.md#compare-against-recorded-forecasts) and trace the gain or shortfall to changed holdings, sizes and costs. |
 | Did the recorded intraday setup exist at the time? | [Rebuild the signal](docs/intraday.md) from one-minute evidence and check its pattern, stop and target. |
+| Did momentum improve the forecast? | Filter [picks by RSI change](docs/picks.md#compare-rsi-at-two-decisions) and [test the extra input](docs/rsi.md) on the same historical sales and cash accounts. |
+| Why was a stock skipped intraday? | [Replay the full shortlist](docs/minute_replay.md) through a delay, thin volume, failed liquidation and cost checks. Compare technical and turnover rankings. |
 
 ## Try a fictional market
 

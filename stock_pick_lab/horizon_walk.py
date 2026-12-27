@@ -46,8 +46,8 @@ def _comparisons():
 class WalkForward:
     """Per-horizon, per-book replay. Only terminal-vintage observations enter this class."""
 
-    def __init__(self):
-        self.fit = PriorSales()
+    def __init__(self, *, fit=None):
+        self.fit = PriorSales() if fit is None else fit
         self._waiting = deque()
         self._first_year = self._day = self._last_release = None
         self._overall = _comparisons()
@@ -89,7 +89,7 @@ class WalkForward:
         return _Decision(self._day, self._last_release, fit["sales"], fit["dates"], status, x, models)
 
     @research_arithmetic()
-    def record(self, decision, terminal, original, *, pre_gap=None):
+    def record(self, decision, terminal, original, *, pre_gap=None, extra_feature=None):
         """Queue ordinary original errors and score both cost cases on matched sales."""
         _require(decision.day == self._day and type(terminal) is date and terminal > self._day,
                  "Wrong signal or terminal date")
@@ -125,6 +125,10 @@ class WalkForward:
             with localcontext(prec=1600):
                 row = (decision.feature, Decimal(str(sale["gross_return"])) - raw["gross"],
                        int(sale["sale_rise"]) - raw["sale_rise"], int(sale["win"]) - raw["profit"])
+            if extra_feature is not None:
+                # The augmented fit must see precisely the same date batches,
+                # including earlier exits withheld until the ordinary terminal.
+                row = (*row, extra_feature)
             if not self._waiting or self._waiting[-1][0] != terminal:
                 self._waiting.append((terminal, []))
             self._waiting[-1][1].append(row)

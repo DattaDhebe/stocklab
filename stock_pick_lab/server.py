@@ -9,7 +9,7 @@ from .research import Market
 
 def serve(market: Market, forward: dict | None = None, *, history: ForecastHistory | None = None,
           quotes: dict | None = None, horizon_replay: dict | None = None, reactions: dict | None = None,
-          sales: dict | None = None) -> None:
+          sales: dict | None = None, minute_replay: dict | None = None) -> None:
     try:
         from mcp.server.fastmcp import FastMCP
         from mcp.types import ToolAnnotations
@@ -88,6 +88,31 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
             """
             return saved_sales
 
+    if minute_replay is not None:
+        from .evidence import EvidenceMarket, _clock
+        from .provenance import require_implementation
+        from .validation import _digest
+
+        require_implementation(minute_replay)
+        if (not isinstance(market, EvidenceMarket)
+                or any(minute_replay.get(k) != market.context()[k] for k in ("exchange", "timezone", "currency"))
+                or minute_replay.get("synthetic") != market.synthetic
+                or _clock(minute_replay.get("latest_receipt")) > market.evidence.cutoff
+                or minute_replay.get("replay_id") != _digest({k: v for k, v in minute_replay.items()
+                                                              if k != "replay_id"})):
+            raise ValueError("Use matching dated evidence, venue, cutoff and an unchanged minute replay")
+        saved_minutes = schema.MinuteReplay.model_validate(minute_replay)
+
+        @server.tool(annotations=readonly)
+        def replay_intraday() -> schema.MinuteReplay:
+            """Compare historical minute rankings and costs on a separate, preloaded pool.
+
+            Check refused orders, execution assumptions, training coverage and unresolved holdings.
+            Distinguish standing retries from those requiring a receipt before a later opening.
+            Report price rises separately from net wins. Do not combine overlapping scenarios.
+            """
+            return saved_minutes
+
     if reactions is not None:
         if reactions.get("context") != market.context():
             raise ValueError("Disclosure review does not belong to the configured market")
@@ -117,6 +142,8 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
             full-path exclusions, profitable fills and benchmark matches under both cost assumptions.
             Inspect walk_forward for prior error corrections, training dates and matched sales.
             If peer_momentum is present, compare adjusted subsets with their original forecasts.
+            If rsi_momentum is present, compare matched profit and direction errors with the score correction.
+            Check retry_after_receipt before comparing different retry clocks.
             For recovery, keep full paths separate from sales before a gap. Report unresolved
             holdings and separate the effect of adding sales from changing the forecast.
             When funded is present, check the cash accounts and their last common close before
@@ -143,6 +170,7 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
                     prior_profit_accuracy: picks.PriorAccuracy = "any",
                     horizon: picks.Horizon = "any", horizon_filter: picks.HorizonFilter = "any",
                     sector_review: picks.SectorReview = "any", call_filter: picks.CallFilter = "any",
+                    rsi_trend: picks.RsiTrend = "any",
                     profit_filter: picks.ProfitFilter = "any", min_profit_probability: StrictFloat | None = None,
                     max_stop_sigma: StrictFloat | None = None,
                     compare_sessions: StrictInt | None = None, report_days: StrictInt = 120, news_days: StrictInt = 7,
@@ -153,6 +181,7 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
 
         Use updated for events since the comparison date. Only recorded forecasts have probabilities.
         Use call_filter for original rise calls or stocks added, retained or removed between recorded dates.
+        Use rsi_trend for five-session changes in 14-change RSI. The filter adds no vote or probability.
         Prior accuracy and result filter the most recent fully elapsed study window, including missing dates.
         Correct direction and profitable fills are different outcomes.
         Use prior_sale, prior_sale_accuracy and prior_profit_accuracy to inspect the last mature
@@ -174,7 +203,7 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
             prior_accuracy=prior_accuracy, prior_result=prior_result,
             prior_sale=prior_sale, prior_sale_accuracy=prior_sale_accuracy, prior_profit_accuracy=prior_profit_accuracy,
             horizon=horizon, horizon_filter=horizon_filter,
-            sector_review=sector_review, call_filter=call_filter,
+            sector_review=sector_review, call_filter=call_filter, rsi_trend=rsi_trend,
             min_profit_probability=min_profit_probability, profit_filter=profit_filter,
             max_stop_sigma=max_stop_sigma,
             report_days=report_days, news_days=news_days,

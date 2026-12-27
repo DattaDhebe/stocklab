@@ -46,7 +46,7 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
                             "prior_accuracy": "any", "prior_result": "any",
                             "prior_sale": "any", "prior_sale_accuracy": "any", "prior_profit_accuracy": "any",
                             "horizon": "any", "horizon_filter": "any",
-                            "sector_review": "any", "call_filter": "any",
+                            "sector_review": "any", "call_filter": "any", "rsi_trend": "any",
                             "profit_filter": "any", "min_profit_probability": None, "max_stop_sigma": 4.0,
                             "news_days": 7, "report_days": 90, "compare_sessions": 5, "gross_move_pct": .4,
                             "min_rise_probability": 0.5, "reward_risk": 2, "cost_bps": 20, "capital": 100000},
@@ -65,6 +65,7 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
             ("pick_stocks", {"max_stop_sigma": True}),
             ("pick_stocks", {"profit_filter": "kept"}),
             ("pick_stocks", {"call_filter": "called"}),
+            ("pick_stocks", {"rsi_trend": "buy"}),
             ("pick_stocks", {"prior_sale": "rise_no_win"}),
             ("pick_stocks", {"horizon": "swing"}),
             ("pick_stocks", {"sector_review": "approved"}),
@@ -322,7 +323,8 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
         args = ["--evidence", demo["evidence"], "--as-of", demo["as_of"], "--selector", "full",
                 "--book", demo["book"], "--study-id", demo["study_id"], "--detail-limit", "1"]
         reports = await cli("review-reactions", *args[:6], "--reaction-limit", "1")
-        args.extend(["--funded-horizons", "--peer-momentum", "--recover-sales"])
+        args.extend(["--funded-horizons", "--peer-momentum", "--recover-sales", "--rsi-momentum",
+                     "--retry-after-receipt"])
         expected = await cli("replay-horizons", *args)
         params = StdioServerParameters(command=CLI[0], args=[*CLI[1:], "serve", *args, "--horizon-replay",
                                                            "--reactions", "--reaction-limit", "1"])
@@ -336,6 +338,9 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(reactions.inputSchema["properties"], {})
             self.assertIn("available", reactions.outputSchema["required"])
             self.assertIn("peer_momentum", expected["swing"])
+            self.assertIn("rsi_momentum", expected["swing"])
+            self.assertTrue(expected["retry_after_receipt"])
+            self.assertIn("rsi_vs_refit", expected["funded"]["scenarios"][0])
             self.assertIn("recovery", expected["positional"])
             self.assertIn("refit_vs_confirmed", expected["funded"]["scenarios"][0])
             tool = next(t for t in tools if t.name == "replay_horizons")
@@ -353,6 +358,33 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(expected["grading_enabled"])
             self.assertEqual(len(expected["swing"]["details"]), 1)
             self.assertGreater(expected["swing"]["details_omitted"], 0)
+
+    async def test_intraday_replay_is_bound_at_start_and_matches_the_saved_cli_report(self):
+        async def cli(*args):
+            return json.loads(await asyncio.to_thread(subprocess.check_output, [*CLI, *args], timeout=90))
+
+        folder = Path(self.snapshot[1]).parent
+        panel, saved, evidence = (str(folder / name) for name in ("panel.json", "saved.json", "daily.json"))
+        await cli("demo", "--market", "uk", "--format", "minute-panel", "--output", panel)
+        await cli("demo", "--market", "uk", "--format", "evidence", "--output", evidence)
+        options = ["--minute-limit", "1", "--minute-policy", "cost", "--retry-after-receipt"]
+        expected = await cli("replay-intraday", "--input", panel, "--output", saved, *options)
+        self.assertTrue(expected["retry_after_receipt"])
+        args = ["--evidence", evidence, "--as-of", "2025-12-31", "--minute-panel", panel,
+                "--minute-record", saved, *options]
+        params = StdioServerParameters(command=CLI[0], args=[*CLI[1:], "serve", *args])
+        async with stdio_client(params) as streams, ClientSession(*streams) as client:
+            await client.initialize()
+            tool = next(t for t in (await client.list_tools()).tools if t.name == "replay_intraday")
+            self.assertTrue(tool.annotations.readOnlyHint)
+            self.assertFalse(tool.annotations.openWorldHint)
+            self.assertEqual(tool.inputSchema["properties"], {})
+            self.assertIn("accounts", tool.outputSchema["required"])
+            Path(panel).write_text("{}")
+            Path(saved).write_text("{}")
+            response = await client.call_tool("replay_intraday", {})
+            self.assertFalse(response.isError)
+            self.assertEqual(response.structuredContent, expected)
 
     async def test_forward_is_bound_before_clients_connect(self):
         path = Path(self.snapshot[1]).with_suffix(".snapshot.json")

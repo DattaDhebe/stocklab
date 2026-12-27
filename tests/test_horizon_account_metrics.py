@@ -23,6 +23,19 @@ def sale(offset, net, charges=".5", *, ticker="XNAS:A", issuer="ALPHA", reason="
 
 
 class HorizonAccountMetricsTests(unittest.TestCase):
+    def test_removing_a_contributor_and_removing_only_a_profit(self):
+        from stock_pick_lab.horizon_account_metrics import concentration
+
+        for rows, largest, profitable in (
+            ([], None, 0.0), ([sale(0, "-3.5")], 0.0, -3.5),
+            ([sale(0, "-2"), sale(7, "1")], 0.0, -1.0),
+            ([sale(0, "5"), sale(7, "-2", issuer="REASSIGNED")], -2.0, -2.0),
+            ([sale(0, "2"), sale(7, "1e-30", issuer="REASSIGNED")], 1e-30, 1e-30),
+        ):
+            result = concentration(sales_summary(rows))
+            self.assertEqual(result["net_without_largest_contributor"], largest)
+            self.assertEqual(result["net_without_largest_profit"], profitable)
+
     def test_issuer_totals_keep_price_rises_separate_from_net_wins(self):
         # A distribution makes the first sale profitable. Charges erase the next two price rises.
         rows = [dict(sale(0, "10", reason="target"), sale_rise=False, exit=99.),

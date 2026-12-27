@@ -230,6 +230,54 @@ If a price gap after a sale removed it from the original sample, use the
 optional [pre-gap sale review](recovery.md). This leaves both existing
 summaries intact and keeps unresolved positions visible.
 
+### Wait for a target refusal receipt
+
+The default model treats a blocked target as a standing instruction
+that can retry at the next session's open. To test a strategy that
+first needs to learn of the refusal, add `--retry-after-receipt` to
+`replay-horizons` or `serve --horizon-replay`. Using the earlier example,
+compare the same frozen reservations under both timing assumptions.
+
+```python
+delayed = lab("replay-horizons", *inputs, "--retry-after-receipt",
+              "--reservation-set-id", audit["reservation_set_id"])
+assert report["evidence_id"] != delayed["evidence_id"]
+for name in ("swing", "positional"):
+    print(name, delayed[name]["retry_timing"]["original"]["normal"])
+```
+
+The first blocked target bar's receipt is the earliest time the
+simulation can know the refusal. A retry requires a later session whose
+opening is **strictly after** that receipt. For example, a refusal
+received at Tuesday's 09:30 opening rules out that opening even when
+Tuesday has ample volume. The next eligible opening can improve or
+worsen the sale. The target cap, adjusted share count, slippage, fees
+and volume limits still apply. A blocked stop, a stop breach while a
+retry is unavailable or a missing final exit remains unresolved.
+No retry extends the original 15- or 90-session horizon.
+
+Inspect `target_trigger_day`, `target_refusal_received_at`, `retry_days`
+and `retry_opened_at` in the sale details. Each retry attempt records
+its exchange opening and whether it followed the first refusal. A
+liquid but premature opening has `blocked_by` set to
+`target_retry_not_yet_known`. Later failed attempts never reset the
+first refusal clock. `label_available_at` keeps the original maturity
+and evidence requirements for learning from completed sales.
+
+Read `retry_timing` separately for `original`, `latest` and, when enabled,
+the expanded `recovery` sample, under both cost assumptions. `reviewed`
+includes all elapsed offers, even paths excluded from performance.
+`premature_openings` counts all retry openings at or before the receipt,
+including illiquid ones. `delayed_offers` counts offers with at least one
+otherwise executable opening withheld for timing. `blocked_targets`
+splits into `completed_retries` and `unresolved_after_refusal`.
+
+Funded accounts already require each daily bar at that day's scheduled
+decision, before the following open. A late bar can halt an account.
+Changing independent sale labels can still affect later confirmations
+once their windows mature. The timing option changes the evidence ID
+even when no retry occurs. Keep the two comparisons separate.
+
 ## Learn from earlier forecast errors
 
 The historical replay compares each recorded estimate with two adjustments

@@ -4,6 +4,14 @@ Use `pick_stocks` to answer three questions together. What does the evidence sug
 
 The tool runs locally against one snapshot. It reads supplied prices, reviewed filings, scored news and optional [recorded forecasts](forecasts.md). It cannot download fresh reports, infer a probability from a rank, train a model or place an order.
 
+## Compare RSI at two decisions
+
+Ask for `pick_stocks(direction="rise", rsi_trend="fading", limit=5)`. To focus on new disclosures, add `updated="either"`. With a forecast book, add `call_filter="retained"` to look for weakening momentum in names that remained on both shortlists. The CLI uses `--rsi-trend fading`.
+
+Compare `current.rsi_momentum` and `previous.rsi_momentum`. Each uses its own original price history and the adjustments known at that decision. Within each view, `current` and `earlier` measure simple 14-change RSI five trading sessions apart. The normalized `change` equals their difference divided by 50. Changing `compare_sessions` moves the earlier **decision** while preserving this five-session interval.
+
+Choose `rising`, `fading`, `unchanged`, `flat` or `unavailable`. A flat price window has undefined RSI, distinct from two equal readings. Missing or blocked histories remain unavailable. An explicit filter can include excluded stocks. Respect `screen_status`, `reasons` and absent levels. RSI adds no direction vote and leaves recorded probabilities and rank intact. Use the [historical comparison](rsi.md) to check whether it helped on later sales.
+
 ## Try a reversal in a fictional market
 
 Run this Python example after [installation](../README.md) in a directory without an existing `practice` folder. The generated forecasts alternate between two invented probabilities.

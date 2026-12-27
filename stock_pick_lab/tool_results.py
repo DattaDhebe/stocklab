@@ -59,6 +59,13 @@ class Screen(_Report):
     excluded_examples: list[dict]
 
 
+class RsiMomentum(_Fields):
+    earlier: float | None
+    current: float | None
+    change: float | None
+    status: Literal["rising", "fading", "unchanged", "flat", "unavailable"]
+
+
 class Signal(_Fields):
     date: str
     sector: str | None
@@ -72,6 +79,7 @@ class Signal(_Fields):
     forecast: dict | None
     levels: dict | None
     stop_distance: dict | None
+    rsi_momentum: RsiMomentum
 
 
 class Pick(_Fields):
@@ -279,3 +287,42 @@ class FundedStudy(_Fields):
 
 class FundedHorizonReplay(HorizonReplay):
     funded: FundedStudy
+
+
+class MinuteAccount(_Fields):
+    rule: Literal["fixed", "learned"]
+    ranking: Literal["technical", "turnover"]
+    stress: Literal[1, 2]
+    complete: bool
+    unresolved: dict | None
+    counts: dict[str, int]
+    completed: int
+    wins: int
+    net_win_rate_pct: float | None
+    closing_drawdown_pct: float | None
+    decision_digest: str
+    last_events: list[dict]
+
+
+class MinuteReplay(_Fields):
+    kind: Literal["historical_intraday_replay"]
+    replay_id: str
+    input_id: str
+    policy: Literal["immediate", "delayed", "reserve", "coverage", "cost"]
+    retry_after_receipt: bool
+    precommitted_exit_retries: bool
+    synthetic: bool
+    exchange: str
+    currency: str
+    timezone: str
+    test_start: str
+    last_date: str
+    latest_receipt: str
+    coverage: dict
+    opportunities: dict
+    accounts: list[MinuteAccount]
+    listing_controls: list[dict] | None
+    verified_accuracy: Literal[False]
+    verified_execution: Literal[False]
+    trading_authority: Literal[False]
+    automatic_promotion: Literal[False]

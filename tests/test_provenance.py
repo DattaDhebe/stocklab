@@ -33,7 +33,8 @@ class ImplementationTests(unittest.TestCase):
         expected = {"provenance", "snapshot", "archive", "study", "forecasts", "shortlist",
                     "arithmetic", "charges", "coverage", "data", "direction", "economics", "evidence",
                     "funding", "history", "profit_metrics", "profit_reference", "ranking", "replay",
-                    "research", "validation"}
+                    "research", "validation", "rsi_metrics", "rsi_momentum", "intraday", "minute_account",
+                    "minute_panel", "minute_replay"}
         self.assertTrue(expected <= names)
         for changed in names.copy():
             with self.subTest(module=changed):
