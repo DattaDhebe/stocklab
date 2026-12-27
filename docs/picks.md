@@ -99,6 +99,8 @@ Check `direction_counts` for the full population and `matched` before the result
 | `min_rise_probability` | Optional inclusive floor from 0 to 1 on the current recorded probability. Missing forecasts never pass this filter. |
 | `min_profit_probability` | Inclusive floor from 0 to 1 on the separate recorded probability of a net win. Requires a [profit reference](profit.md). |
 | `max_stop_sigma` | Inclusive positive ceiling for the [stop gap divided by daily volatility](stops.md). Rows without a usable distance are excluded when this filter is set. |
+| `horizon` | `swing` or `positional` to inspect the original direction ranking with [longer sale estimates](horizons.md). Default `any` preserves the usual watchlist. |
+| `horizon_filter` | Select a horizon first. Use `disagree` when one passes and one fails, `kept`, `removed`, `abstained`, or a specific reason. |
 | `profit_filter` | `any` by default. Use `above_prior`, `at_or_below_prior` or `abstained` across eligible names. Use `kept` or `removed` for the original three before sizing. Books registered with `--joint` also support `joint_kept` and `joint_removed`. |
 | `capital`, `cost_bps` | Scenario budget of 100,000 in local currency. Defaults to the venue fee settings or 20 round-trip basis points for CSV. Leave the override unset for itemized fees. |
 | `reward_risk`, `gross_move_pct` | Illustrative target multiple of 2 (0.1–10). Optional assumed raw price move in percent, greater than −100 and at most 1,000. |

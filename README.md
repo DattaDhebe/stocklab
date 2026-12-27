@@ -18,6 +18,8 @@ Stock Pick Lab reads local files. Use one exchange at a time to keep dates, quot
 | --- | --- |
 | Is the market broad or concentrated? | Check [market breadth](docs/agents.md), benchmark strength and [issuer exposure](docs/exposure.md) across currencies. |
 | Why did a pick change? | Compare [two decision dates](docs/picks.md), including rejected stocks, conflicting evidence and missing forecasts. |
+| Does the outlook change with the holding period? | Compare recorded [15- and 90-session forecasts](docs/horizons.md) for the same ranked stocks. Check what changed since the last forecast. |
+| Do two price sources agree? | [Cross-check local quotes](docs/quotes.md) for stale times, duplicate names, currency mismatches and price discrepancies. |
 | Is today's forecast still due? | Check the [recording deadline](docs/forecasts.md#check-the-next-deadline), capacity and dates when past calls can be evaluated. |
 | Could the position have been filled? | Check [lot sizes, limits and costs](docs/economics.md), [issuer notices](docs/notices.md) and unresolved exits. |
 | Did the model add value? | Audit [original predictions](docs/forecasts.md) against simple controls. Compare [profitable fills](docs/shortlist.md) separately from correct price calls. |

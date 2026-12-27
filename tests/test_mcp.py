@@ -45,6 +45,7 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
                             "basis": "combined", "change": "any", "updated": "any", "previous_direction": "any",
                             "prior_accuracy": "any", "prior_result": "any",
                             "prior_sale": "any", "prior_sale_accuracy": "any", "prior_profit_accuracy": "any",
+                            "horizon": "any", "horizon_filter": "any",
                             "profit_filter": "any", "min_profit_probability": None, "max_stop_sigma": 4.0,
                             "news_days": 7, "report_days": 90, "compare_sessions": 5, "gross_move_pct": .4,
                             "min_rise_probability": 0.5, "reward_risk": 2, "cost_bps": 20, "capital": 100000},
@@ -63,6 +64,8 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
             ("pick_stocks", {"max_stop_sigma": True}),
             ("pick_stocks", {"profit_filter": "kept"}),
             ("pick_stocks", {"prior_sale": "rise_no_win"}),
+            ("pick_stocks", {"horizon": "swing"}),
+            ("pick_stocks", {"horizon_filter": "kept"}),
             ("pick_stocks", {"prior_profit_accuracy": "correct"}),
             ("pick_stocks", {"prior_sale_accuracy": "incorrect"}),
             ("pick_stocks", {"reward_risk": 0}),
@@ -190,6 +193,43 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([r["ticker"] for r in expected["matches"]], ["XNAS:SPL_TURN"])
             invalid = await client.call_tool("pick_stocks", {"profit_filter": "buy"})
             self.assertTrue(invalid.isError)
+
+    async def test_horizons_and_quote_checks_match_cli_and_read_only_startup(self):
+        folder = Path(self.snapshot[1]).parent
+
+        async def cli(*args):
+            return json.loads(await asyncio.to_thread(subprocess.check_output, [*CLI, *args], timeout=40))
+
+        demo = await cli("demo", "--format", "horizons", "--market", "uk", "--output", str(folder / "trial"))
+        inputs = ["--evidence", demo["evidence"], "--selector", "full", "--book", demo["book"],
+                  "--study-id", demo["study_id"], "--as-of", "2025-12-24"]
+        server = StdioServerParameters(command=CLI[0], args=[*CLI[1:], "serve", *inputs])
+        async with stdio_client(server) as streams, ClientSession(*streams) as client:
+            await client.initialize()
+            query = {"horizon": "positional", "horizon_filter": "disagree"}
+            reply = await client.call_tool("pick_stocks", query)
+            self.assertFalse(reply.isError)
+            expected = await cli("pick-stocks", *inputs, "--horizon", "positional", "--horizon-filter", "disagree")
+            self.assertEqual(reply.structuredContent, expected)
+            self.assertGreater(expected["matched"], 0)
+            self.assertLessEqual(expected["matched"], 3)
+
+        quotes = folder / "pair.quotes.json"
+        await cli("demo", "--format", "quotes", "--market", "uk", "--output", str(quotes))
+        inputs = ["--evidence", demo["evidence"], "--selector", "full", "--quotes", str(quotes),
+                  "--as-of", demo["as_of"]]
+        expected = await cli("analyze", *inputs, "--ticker", "XLON:SPL_WAVE")
+        health = await cli("data-health", *inputs)
+        server = StdioServerParameters(command=CLI[0], args=[*CLI[1:], "serve", *inputs])
+        async with stdio_client(server) as streams, ClientSession(*streams) as client:
+            await client.initialize()
+            quotes.write_text("{}")
+            detail = await client.call_tool("analyze_stock", {"ticker": "XLON:SPL_WAVE"})
+            self.assertFalse(detail.isError)
+            self.assertEqual(detail.structuredContent, expected)
+            self.assertEqual(expected["quote_observation"]["status"], "discrepancy")
+            status = await client.call_tool("data_health", {})
+            self.assertEqual(status.structuredContent, health)
 
     async def test_forward_is_bound_before_clients_connect(self):
         path = Path(self.snapshot[1]).with_suffix(".snapshot.json")

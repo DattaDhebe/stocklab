@@ -16,6 +16,9 @@ Use the connected Stock Pick Lab tools for research only. Never place trades, re
 
 ## Compare picks
 
+- With a book containing longer forecasts, use `horizon="swing"` for 15 sessions or `horizon="positional"` for 90. Use `horizon_filter="disagree"` to find opposite pass decisions. Preserve `model_rank`, including scores below 0.5. Compare `horizon_changes` only for the same issuer. Quote training and release dates. Never grade a longer forecast from a five-session result or use it to override a direction signal.
+- If `quote_check` is present, report its comparison time and limitations. Check `quote_observation` for a discrepancy or withheld row. A recent receipt cannot prove a recent price. Do not substitute either quote for the recorded daily close.
+
 - For stop risk, compare both dates' `stop_distance.gap_pct`, `daily_log_volatility_pct` and `sigma`. Use `max_stop_sigma` only for a requested ceiling. A missing distance stays unknown. Explain whether the gap or recent volatility drove the change. Keep offline `review-stops` diagnostics separate from recorded forecasts and verified performance.
 
 Use `pick_stocks` for a change in direction, a new report or a comparison with a prior forecast. Check `current_gap`, `previous_gap`, the two dates, issuer identity and evidence counts. Use a small limit. Inspect a single ticker to explain disagreement.

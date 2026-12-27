@@ -28,6 +28,8 @@ private/
 *.exposure.json
 *.notices.json
 *.intraday.json
+*.quotes.json
+*.horizons.json
 *.training.json
 *.forecasts.json
 *.reservation.json

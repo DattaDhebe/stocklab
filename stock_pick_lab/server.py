@@ -2,11 +2,13 @@
 
 from . import economics, picks
 from .history import ForecastHistory
+from .quotes import attach_quotes
 from .replay import backtest
 from .research import Market
 
 
-def serve(market: Market, forward: dict | None = None, *, history: ForecastHistory | None = None) -> None:
+def serve(market: Market, forward: dict | None = None, *, history: ForecastHistory | None = None,
+          quotes: dict | None = None) -> None:
     try:
         from mcp.server.fastmcp import FastMCP
         from mcp.types import ToolAnnotations
@@ -27,8 +29,8 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
 
     @server.tool(annotations=readonly)
     def data_health() -> schema.Health:
-        """Report input provenance, completeness and missing session coverage."""
-        return schema.Health.model_validate(market.health())
+        """Report provenance, missing sessions and optional quote checks at the recorded comparison time."""
+        return schema.Health.model_validate(attach_quotes(market.health(), quotes))
 
     @server.tool(annotations=readonly)
     def explain_rejection(ticker: str) -> schema.Explanation:
@@ -74,6 +76,7 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
                     prior_accuracy: picks.PriorAccuracy = "any", prior_result: picks.PriorResult = "any",
                     prior_sale: picks.PriorSale = "any", prior_sale_accuracy: picks.PriorAccuracy = "any",
                     prior_profit_accuracy: picks.PriorAccuracy = "any",
+                    horizon: picks.Horizon = "any", horizon_filter: picks.HorizonFilter = "any",
                     profit_filter: picks.ProfitFilter = "any", min_profit_probability: StrictFloat | None = None,
                     max_stop_sigma: StrictFloat | None = None,
                     compare_sessions: StrictInt | None = None, report_days: StrictInt = 120, news_days: StrictInt = 7,
@@ -90,6 +93,8 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
         Profit filters need a separate model. Kept and removed refer to the original three before sizing.
         Use joint_kept or joint_removed for books registered to test both profit and sale price. Check joint_reason.
         Use max_stop_sigma for a ceiling on the original stop distance in daily volatility units.
+        Choose horizon swing or positional for recorded 15- or 90-session estimates in direction model rank order.
+        Use horizon_filter disagree for different pass decisions. Neither longer forecast has an outcome grade.
         Long setups include illustrative targets, stop-loss and alternative price and cost scenarios.
         Use gross_move_pct to test one assumed percentage move at fixed and resized quantities.
         """
@@ -98,18 +103,19 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
             updated=updated, previous_direction=previous_direction, compare_sessions=compare_sessions,
             prior_accuracy=prior_accuracy, prior_result=prior_result,
             prior_sale=prior_sale, prior_sale_accuracy=prior_sale_accuracy, prior_profit_accuracy=prior_profit_accuracy,
+            horizon=horizon, horizon_filter=horizon_filter,
             min_profit_probability=min_profit_probability, profit_filter=profit_filter,
             max_stop_sigma=max_stop_sigma,
             report_days=report_days, news_days=news_days,
             min_rise_probability=min_rise_probability, reward_risk=reward_risk, capital=capital, cost_bps=cost_bps,
             gross_move_pct=gross_move_pct,
         )
-        return schema.Picks.model_validate(result)
+        return schema.Picks.model_validate(attach_quotes(result, quotes))
 
     @server.tool(annotations=readonly)
     def analyze_stock(ticker: str) -> schema.Analysis:
         """Explain an EXCHANGE:SYMBOL, including rejection reasons or hypothetical stop and target."""
-        return schema.Analysis.model_validate(market.analyze(ticker))
+        return schema.Analysis.model_validate(attach_quotes(market.analyze(ticker), quotes))
 
     @server.tool(annotations=readonly)
     def backtest_picks(limit: StrictInt = 3, horizon: StrictInt = 5,

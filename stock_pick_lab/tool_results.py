@@ -88,6 +88,7 @@ class Pick(_Fields):
     filing_updated: bool
     last_mature: dict | None
     prior_sale: str | None
+    horizon_changes: dict | None
     track_record: dict | None
 
 
@@ -97,6 +98,7 @@ class Picks(_Report):
     matched: int
     matches: list[Pick]
     profit_reference: dict | None
+    horizon_models_id: str | None
     verified_accuracy: Literal[False]
 
 

@@ -17,12 +17,15 @@ from .picks import (
     BASES,
     CHANGES,
     DIRECTIONS,
+    HORIZON_CHOICES,
+    HORIZON_FILTERS,
     PRIOR_SALES,
     PROFIT_FILTERS,
     RESULTS,
     UPDATES,
     pick_stocks,
 )
+from .quotes import attach_quotes, review_quotes
 from .replay import backtest
 from .research import Market
 from .server import serve
@@ -45,7 +48,7 @@ def parser():
     demo.add_argument("--output", type=Path, required=True)
     demo.add_argument("--market", choices=DEMO_MARKETS, default="india")
     demo.add_argument("--format", choices=("csv", "evidence", "forecasts", "funded", "joint", "intraday",
-                                          "stops", "stop-controls"),
+                                          "stops", "stop-controls", "horizons", "quotes"),
                       default="csv")
     minutes = commands.add_parser("audit-intraday", help="Verify a recorded setup against local minute bars")
     minutes.add_argument("--input", type=Path, required=True)
@@ -87,6 +90,7 @@ def parser():
         ("paper-plan", "Estimate a conditional five-session research position"),
         ("compare-strategies", "Compare controls, shared capital and cost stress"),
         ("review-notices", "Compare two delayed issuer reviews with the original funded simulation"),
+        ("review-quotes", "Compare fresh independent price observations for the same listings"),
         ("screen", "Rank stocks and explain exclusions"),
         ("pick-stocks", "Compare recent reports, forecasts, direction changes and conditional risk levels"),
         ("analyze", "Explain one listing in detail"),
@@ -108,7 +112,7 @@ def parser():
         source = sub.add_mutually_exclusive_group(required=True)
         forecast = name in {"prepare-forecasts", "reserve-forecast", "review-forecasts", "forecast-status"}
         if not forecast and name not in {"prepare-study", "review-study", "review-notices",
-                                         "prepare-stops", "review-stops"}:
+                                         "prepare-stops", "review-stops", "review-quotes"}:
             source.add_argument("--data", type=Path, help="Local daily OHLCV CSV")
         source.add_argument("--evidence", type=Path, help="Versioned local evidence JSON")
         sub.add_argument("--selector", choices=("legacy", "full"), default="legacy")
@@ -124,6 +128,10 @@ def parser():
                              help="Defaults to target for CSV and economic for evidence")
         if name == "review-notices":
             sub.add_argument("--notices", required=True, type=Path)
+        if name in {"review-quotes", "data-health", "analyze", "serve", "pick-stocks"}:
+            sub.add_argument("--quotes", required=name == "review-quotes", type=Path,
+                             help="Two local quote reports for this session")
+            sub.add_argument("--max-gap-pct", help="Quote discrepancy threshold in percent (default 2)")
         if name in {"paper-plan", "pick-stocks"}:
             sub.add_argument("--gross-move-pct", type=float,
                              help="Hypothetical percentage move from raw open to sale for a cost comparison")
@@ -136,6 +144,10 @@ def parser():
             sub.add_argument("--ticker", help="Inspect one EXCHANGE:SYMBOL, including excluded stocks")
             sub.add_argument("--limit", type=int, default=5)
             sub.add_argument("--basis", choices=BASES, default="combined")
+            sub.add_argument("--horizon", choices=HORIZON_CHOICES, default="any",
+                             help="View recorded 15- or 90-session estimates in direction model rank order")
+            sub.add_argument("--horizon-filter", choices=HORIZON_FILTERS, default="any",
+                             help="Filter judgments for the selected horizon without changing the rank")
             sub.add_argument("--direction", choices=DIRECTIONS, default="any")
             sub.add_argument("--previous-direction", choices=DIRECTIONS, default="any")
             sub.add_argument("--prior-accuracy", choices=ACCURACIES, default="any",
@@ -168,6 +180,8 @@ def parser():
                 sub.add_argument("--rise-prior", type=float, required=True)
                 sub.add_argument("--profit-reference", type=Path,
                                  help="Freeze a separate net-profit and sale-price study from training counts")
+                sub.add_argument("--horizon-models", type=Path,
+                                 help="Freeze separate 15- and 90-session estimates on the direction ranking")
                 sub.add_argument("--joint", action="store_true",
                                  help="Also test the joint profit and sale-price filter (requires --profit-reference)")
                 sub.add_argument("--cadence", type=int, choices=(1, 5), default=5)
@@ -220,10 +234,14 @@ def run(args):
         if args.format == "stops":
             from .stop_demo import write_stop_demo
             return write_stop_demo(args.output, args.market)
-        if args.format in ("forecasts", "funded", "joint", "stop-controls"):
+        if args.format == "quotes":
+            from .quotes import write_quote_demo
+            return write_quote_demo(args.output, args.market)
+        if args.format in ("forecasts", "funded", "joint", "stop-controls", "horizons"):
             from .forecasts import write_forecast_demo
             return write_forecast_demo(args.output, args.market, funded=args.format == "funded",
-                                       joint=args.format == "joint", stops=args.format == "stop-controls")
+                                       joint=args.format == "joint", stops=args.format == "stop-controls",
+                                       horizons=args.format == "horizons")
         if args.format == "intraday":
             from .intraday import demo_intraday
             data = demo_intraday(args.market)
@@ -272,8 +290,13 @@ def run(args):
         market = Market(read_bars(args.data), args.as_of, args.benchmark, args.exchange,
                         args.min_turnover, selector=args.selector)
     capital = 100000.0 if getattr(args, "capital", None) is None else args.capital
+    quotes = None
+    if getattr(args, "quotes", None) is not None:
+        quotes = review_quotes(market, args.quotes, max_gap_pct=2 if args.max_gap_pct is None else args.max_gap_pct)
+    elif getattr(args, "max_gap_pct", None) is not None:
+        raise ValueError("Supply --quotes to set a quote threshold")
     if args.command == "data-health":
-        return market.health()
+        return attach_quotes(market.health(), quotes)
     if args.command == "explain-rejection":
         return market.explain(args.ticker)
     if args.command == "paper-plan":
@@ -283,6 +306,8 @@ def run(args):
     if args.command == "review-notices":
         from .notices import review_notices
         return review_notices(market, args.notices, args.cost_bps, capital)
+    if args.command == "review-quotes":
+        return quotes
     if args.command == "capture":
         economic = args.policy == "economic" or (args.policy is None and bool(args.evidence))
         if not economic and args.capital is not None:
@@ -309,7 +334,8 @@ def run(args):
         from .forecasts import prepare_forecasts
         return prepare_forecasts(market, args.book, args.windows, args.model_id, args.trained_through,
                                  args.rise_prior, capital=capital, cadence=args.cadence,
-                                 profit_reference=args.profit_reference, joint=args.joint)
+                                 profit_reference=args.profit_reference, joint=args.joint,
+                                 horizon_models=args.horizon_models)
     if args.command == "reserve-forecast":
         from .forecasts import reserve_forecast
         return reserve_forecast(market, args.book, args.study_id, args.snapshot, args.forecasts)
@@ -330,25 +356,28 @@ def run(args):
             raise ValueError("Supply --book and --study-id together")
         history = load_forecast_history(market, args.book, args.study_id) if args.book else None
         if args.command == "serve":
-            return serve(market, evaluate(market, args.snapshot) if args.snapshot else None, history=history)
-        return pick_stocks(market, history=history, ticker=args.ticker, limit=args.limit,
-                           basis=args.basis, direction=args.direction, change=args.change, updated=args.updated,
-                           previous_direction=args.previous_direction, compare_sessions=args.compare_sessions,
-                           prior_accuracy=args.prior_accuracy, prior_result=args.prior_result,
-                           prior_sale=args.prior_sale, prior_sale_accuracy=args.prior_sale_accuracy,
-                           prior_profit_accuracy=args.prior_profit_accuracy,
-                           profit_filter=args.profit_filter, min_profit_probability=args.min_profit_probability,
-                           max_stop_sigma=args.max_stop_sigma,
-                           report_days=args.report_days,
-                           news_days=args.news_days, min_rise_probability=args.min_rise_probability,
-                           reward_risk=args.reward_risk, capital=capital, cost_bps=args.cost_bps,
-                           gross_move_pct=args.gross_move_pct)
+            return serve(market, evaluate(market, args.snapshot) if args.snapshot else None,
+                         history=history, quotes=quotes)
+        result = pick_stocks(market, history=history, ticker=args.ticker, limit=args.limit,
+                             basis=args.basis, direction=args.direction, change=args.change, updated=args.updated,
+                             previous_direction=args.previous_direction, compare_sessions=args.compare_sessions,
+                             prior_accuracy=args.prior_accuracy, prior_result=args.prior_result,
+                             prior_sale=args.prior_sale, prior_sale_accuracy=args.prior_sale_accuracy,
+                             prior_profit_accuracy=args.prior_profit_accuracy,
+                             horizon=args.horizon, horizon_filter=args.horizon_filter,
+                             profit_filter=args.profit_filter, min_profit_probability=args.min_profit_probability,
+                             max_stop_sigma=args.max_stop_sigma,
+                             report_days=args.report_days,
+                             news_days=args.news_days, min_rise_probability=args.min_rise_probability,
+                             reward_risk=args.reward_risk, capital=capital, cost_bps=args.cost_bps,
+                             gross_move_pct=args.gross_move_pct)
+        return attach_quotes(result, quotes)
     if args.command == "overview":
         return market.overview()
     if args.command == "screen":
         return market.screen(args.limit)
     if args.command == "analyze":
-        return market.analyze(args.ticker)
+        return attach_quotes(market.analyze(args.ticker), quotes)
     if args.command == "backtest":
         return {"context": market.context(),
                 **backtest(market, args.limit, args.horizon, args.cost_bps)}

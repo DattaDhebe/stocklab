@@ -104,6 +104,17 @@ The demo should report a 2025-12-31 cutoff. If the agent cannot call the tools, 
 
 ## Compare forecasts and recent reports
 
+For a book with [longer forecasts](horizons.md), try the following request.
+
+> Show stocks where the 15-session and 90-session estimates disagree.
+> Keep the original ranking and compare the previous estimates for the
+> same issuer. Show me the profit hurdle, expected gross move, current
+> filings and any missing observations. Which forecasts remain ungraded?
+
+To add [a price check](quotes.md), supply `--quotes` at server startup.
+Ask the agent to use `data_health` for coverage and `analyze_stock` for the
+comparison time and any discrepancy on a particular listing.
+
 When connected to a [profit forecast book](profit.md), an agent can now
 inspect the most recent fully elapsed [sale simulation](picks.md#check-the-last-sale).
 

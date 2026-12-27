@@ -16,6 +16,11 @@ net result, [register a funded comparison](profit.md) with
 `--profit-reference` before the first signal. The examples below use
 the original direction-only format.
 
+To preserve separate estimates for two longer holding periods, supply
+[`--horizon-models`](horizons.md) at preparation. Both estimates follow
+the direction model's original ranking. The five-session audit leaves
+their performance ungraded.
+
 ## Try an offline example
 
 Use a new directory. This Python example works on Windows, macOS and Linux

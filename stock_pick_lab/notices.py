@@ -5,6 +5,7 @@ from __future__ import annotations
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 
 from .arithmetic import research_arithmetic
@@ -127,7 +128,8 @@ def review_notices(market: EvidenceMarket, notices: Path, cost_bps: float | None
     _require(isinstance(market, EvidenceMarket), "Use dated evidence for issuer notices")
     market = market.reproject()
     days = _mature_sessions(market)
-    _require(days and days[-1] == market.as_of and market.evidence.cutoff == market.evidence.standard_decision,
+    _require(days and days[-1] == market.as_of
+             and market.evidence.cutoff == market.evidence.standard_decision <= datetime.now(UTC),
              "Use the configured decision on a completed session")
     if market.cost_bps is None and cost_bps is None:
         raise ValueError("Specify local costs for a funded notice comparison")

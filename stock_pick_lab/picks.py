@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from math import isfinite
 from sys import float_info
 from typing import Literal, get_args
 
@@ -27,6 +28,11 @@ ProfitFilter = Literal["any", "above_prior", "at_or_below_prior", "abstained", "
 PROFIT_FILTERS = get_args(ProfitFilter)
 PriorResult = Literal["any", "win", "loss", "breakeven", "unfilled", "unresolved", "skipped", "non_call", "unavailable"]
 PriorAccuracy = Literal["any", "correct", "incorrect", "unknown"]
+Horizon = Literal["any", "swing", "positional"]
+HorizonFilter = Literal["any", "kept", "removed", "abstained", "profit_above_sale_rise",
+                        "below_prior", "at_prior", "below_half", "disagree"]
+HORIZON_CHOICES = get_args(Horizon)
+HORIZON_FILTERS = get_args(HorizonFilter)
 PriorSale = Literal["any", "rise_win", "rise_no_win", "no_rise_win", "no_rise_no_win",
                     "unfilled", "unresolved", "skipped", "unavailable"]
 PRIOR_SALES = get_args(PriorSale)
@@ -123,6 +129,42 @@ def _probability_change(now, before, field):
     return round(100 * (current - previous), 10) if current is not None and previous is not None else None
 
 
+def _horizon_match(view, horizon, selected):
+    if horizon == "any":
+        return True
+    entries = (view["forecast"] or {}).get("horizons")
+    if not entries:
+        return False
+    reason = entries[horizon]["judgment"]
+    if selected == "removed":
+        return reason not in ("kept", "abstained")
+    if selected == "disagree":
+        return {row["judgment"] == "kept" for row in entries.values()} == {True, False} and all(
+            row["judgment"] != "abstained" for row in entries.values())
+    return selected in ("any", reason)
+
+
+def _horizon_changes(now, before):
+    latest = (now["forecast"] or {}).get("horizons")
+    earlier = (before["forecast"] or {}).get("horizons") if before else None
+    if not latest or not earlier:
+        return None
+    changes = {}
+    for name, row in latest.items():
+        prior = earlier[name]
+        change = {"previous_judgment": prior["judgment"], "judgment": row["judgment"]}
+        for field, key in (("profit_probability", "profit_change_pp"), ("sale_rise_probability", "sale_rise_change_pp"),
+                           ("expected_gross", "gross_change_pp")):
+            current, old = row[field], prior[field]
+            delta = 100 * (current - old) if current is not None and old is not None else None
+            if delta is not None and not isfinite(delta):
+                change["gross_change_reason"] = "outside_numeric_range"
+                delta = None
+            change[key] = round(delta, 10) if delta is not None else None
+        changes[name] = change
+    return changes
+
+
 def _arrived(item, cutoff):
     if not item or cutoff is None:
         return False
@@ -178,6 +220,7 @@ def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticke
                 prior_accuracy: PriorAccuracy = "any", prior_result: PriorResult = "any",
                 prior_sale: PriorSale = "any", prior_sale_accuracy: PriorAccuracy = "any",
                 prior_profit_accuracy: PriorAccuracy = "any",
+                horizon: Horizon = "any", horizon_filter: HorizonFilter = "any",
                 profit_filter: ProfitFilter = "any", min_profit_probability: float | None = None,
                 max_stop_sigma: float | None = None,
                 compare_sessions: int | None = None, report_days: int = 120,
@@ -194,6 +237,10 @@ def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticke
              "Unknown prior sale filter")
     sale_filter = any(value != "any" for value in (prior_sale, prior_sale_accuracy, prior_profit_accuracy))
     _require(profit_filter in PROFIT_FILTERS, "Unknown profit filter")
+    _require(horizon in HORIZON_CHOICES and horizon_filter in HORIZON_FILTERS, "Unknown horizon or condition")
+    if horizon_filter != "any" or horizon != "any":
+        _require(horizon != "any" and history is not None and history.horizon_models_id,
+                 "Select swing or positional and use a book prepared with horizon models")
     _require(max_stop_sigma is None or type(max_stop_sigma) in (float, int)
              and 0 < max_stop_sigma <= float_info.max,
              "Use a finite positive maximum stop distance in daily volatility units")
@@ -244,6 +291,8 @@ def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticke
             continue
         if not _profit_match(now, profit_filter, min_profit_probability):
             continue
+        if not _horizon_match(now, horizon, horizon_filter):
+            continue
         distance = now["stop_distance"]
         if max_stop_sigma is not None and (distance is None or distance["sigma"] > max_stop_sigma):
             continue
@@ -261,7 +310,8 @@ def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticke
             continue
         # The default list is a watchlist. Explicit downside, lost and single-ticker
         # queries can also surface non-tradable or excluded names for research.
-        if (key is None and not historical_filter and min_profit_probability is None and profit_filter == "any"
+        if (key is None and horizon == "any" and not historical_filter
+                and min_profit_probability is None and profit_filter == "any"
                 and direction == previous_direction == change == updated == "any"
                 and (row["status"] != "WATCH" or now["direction"] == "unavailable")):
             continue
@@ -274,6 +324,7 @@ def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticke
         matches.append({
             "ticker": symbol, "issuer": row.get("issuer"), "current": now, "previous": before,
             "last_mature": last,
+            "horizon_changes": _horizon_changes(now, before),
             "change": movement, "changed_signals": changed, "forecast_change_pp": delta,
             "stop_distance_change_sigma": (distance["sigma"] - prior_distance["sigma"]
                                            if distance and prior_distance else None),
@@ -283,7 +334,10 @@ def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticke
             "lost_signals": [k for k in changed if now["signals"][k] is None],
             "filing_updated": filing, "news_updated": news,
         })
-    matches.sort(key=lambda item: _order(item, direction))
+    if horizon == "any":
+        matches.sort(key=lambda item: _order(item, direction))
+    else:
+        matches.sort(key=lambda item: item["current"]["forecast"]["model_rank"])
     shown = matches[:limit]
     for item in shown:
         symbol = item["ticker"]
@@ -305,6 +359,7 @@ def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticke
                     "prior_accuracy": prior_accuracy, "prior_result": prior_result,
                     "prior_sale": prior_sale, "prior_sale_accuracy": prior_sale_accuracy,
                     "prior_profit_accuracy": prior_profit_accuracy,
+                    "horizon": horizon, "horizon_filter": horizon_filter,
                     "previous_direction": previous_direction, "min_rise_probability": min_rise_probability,
                     "profit_filter": profit_filter, "min_profit_probability": min_profit_probability,
                     "max_stop_sigma": max_stop_sigma,
@@ -313,6 +368,7 @@ def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticke
         "previous_date": market.sessions[prior].isoformat() if prior is not None else None,
         "signal_date": market.sessions[latest].isoformat(), "study_id": history.study_id if history else None,
         "model_id": history.model_id if history else None,
+        "horizon_models_id": history.horizon_models_id if history else None,
         "forecast_implementation": implementation_pin() if history else None,
         "forecast_window_at_load": dict(history.current_signal) if history and history.current_signal else None,
         "profit_reference": dict(history.profit_reference) if history and history.profit_reference else None,
@@ -328,5 +384,7 @@ def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticke
             "Targets illustrate risk multiples. The five-session economic simulation has no profit target.",
             "Compare original signals and known-at dates. A changed signal cannot establish improved accuracy.",
             "Check added and lost signals. An expired or missing input can change the balance.",
+            *(["Longer sale forecasts are ungraded and independent of the direction vote and five-session outcomes."]
+              if history and history.horizon_models_id else []),
         ],
     }

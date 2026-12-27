@@ -15,6 +15,7 @@ from .arithmetic import research_arithmetic
 from .data import _identity
 from .economics import HORIZON, _check_fill, _decimal, _fill, _size, _terms
 from .evidence import EvidenceMarket, _require
+from .horizons import HORIZONS
 from .provenance import ReplayVersionError
 from .shortlist import _direction, _Directions, _Ledger
 from .validation import _digest
@@ -29,6 +30,8 @@ class _Forecast(NamedTuple):
     sale_rise_probability: float | None
     original_rank: int | None
     joint_reason: str | None
+    model_rank: int | None
+    horizons: Mapping | None
 
 
 _Reservation = tuple[str, Mapping[str, _Forecast]]
@@ -112,6 +115,7 @@ class ForecastHistory:
     current_signal: Mapping[str, str] | None
     profit_reference: Mapping | None
     joint_policy: str | None
+    horizon_models_id: str | None
 
     def _check(self, market, index):
         _require(_stamp(market) == self._market, "Forecast history belongs to a different market or cutoff")
@@ -133,6 +137,9 @@ class ForecastHistory:
         for ticker, row in rows.items():
             prediction = {"issuer": row.issuer, "status": row.status, "probability": row.probability,
                           "model_id": self.model_id, "reservation_id": reservation_id}
+            if self.horizon_models_id:
+                prediction.update(model_rank=row.model_rank,
+                                  horizons={k: dict(v) for k, v in row.horizons.items()} if row.horizons else None)
             if self.profit_reference is not None:
                 p = row.profit_probability
                 above = p > self.profit_reference["profit_prior"] if p is not None else None
@@ -304,6 +311,7 @@ def _rows(record, labels):
     # Share immutable ticker and issuer strings across dates, scoped to this load.
     scores = record["probabilities"]
     sale_scores = record.get("profit_scores", {})
+    projections = {row["ticker"]: row for row in record.get("horizon_forecasts", ())}
     ranks = {key: i for i, key in enumerate(record["snapshot"]["selected"], 1)}
     for row in record["snapshot"]["candidates"]:
         ticker, issuer = row["ticker"], row["issuer"]
@@ -313,10 +321,12 @@ def _rows(record, labels):
         sizing = ((row["close"], row["stop"], row["volume"], row["lot_size"])
                   if p is not None or ticker in sale_scores else None)
         sale = sale_scores.get(ticker, {})
+        entry = projections.get(ticker)
+        horizons = MappingProxyType({k: MappingProxyType(entry[k]) for k in HORIZONS}) if entry else None
         yield labels.setdefault(ticker, ticker), _Forecast(
             labels.setdefault(issuer, issuer), status, float(p) if p is not None else None, sizing,
             sale.get("profit_probability"), sale.get("sale_rise_probability"), ranks.get(ticker),
-            record.get("joint_verdicts", {}).get(ticker))
+            record.get("joint_verdicts", {}).get(ticker), entry["rank"] if entry else None, horizons)
 
 
 def load_forecast_history(market: EvidenceMarket, book: Path, study_id: str) -> ForecastHistory:
@@ -343,7 +353,7 @@ def load_forecast_history(market: EvidenceMarket, book: Path, study_id: str) -> 
         return ForecastHistory(study_id, plan["model_id"], plan["rise_prior"], plan["settings"]["capital"],
                                stamp, schedule, MappingProxyType(records), current,
                                MappingProxyType(plan["profit_reference"]) if "profit_reference" in plan else None,
-                               plan.get("joint_policy"))
+                               plan.get("joint_policy"), plan.get("horizon_policy", {}).get("models_id"))
     except ReplayVersionError:
         raise
     except (*forecasts._BAD_INPUT, ValueError, OSError):

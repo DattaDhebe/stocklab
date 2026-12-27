@@ -2,9 +2,10 @@
 
 import json
 import unittest
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 from stock_pick_lab.__main__ import parser, run
 from stock_pick_lab.economics import compare_strategies
@@ -79,6 +80,39 @@ class NoticeTests(unittest.TestCase):
             self.assertEqual(branch["first_review_effect"], self.sessions[200]["date"])
             self.assertEqual(branch["exit_attempts"], 1)
         self.assertEqual(report["normal"]["first_close"], report["normal"]["second_close"])
+
+    def test_future_decision_cannot_release_a_notice_comparison(self):
+        market = self.market()
+        final = market.evidence.standard_decision
+        with patch("stock_pick_lab.notices.datetime") as clock:
+            clock.now.return_value = final - timedelta(microseconds=1)
+            with self.assertRaisesRegex(ValueError, "completed session"):
+                review_notices(market, self.notices)
+            clock.now.return_value = final
+            self.assertEqual(review_notices(market, self.notices)["windows"], 2)
+
+    def test_receipt_and_issuer_mapping_must_both_be_known_at_the_review_close(self):
+        close = datetime.fromisoformat(self.sessions[199]["close"]).astimezone(UTC)
+        prefix = close.isoformat()[:-6]
+        self.sessions[199]["close"] = prefix + ".123456Z"
+        self.event["through"] = self.sessions[202]["date"]
+        for row, key in ((self.event, "received_at"), (self.data["listings"][0], "known_at")):
+            original = row[key]
+            with self.subTest(clock=key):
+                row[key] = prefix + ".123456000Z"
+                exact = self.review()
+                self.assertEqual(exact["schedule"][0]["first_close"], self.sessions[199]["date"])
+                self.assertEqual(exact["normal"]["first_close"]["withdrawn"], 1)
+                row[key] = prefix + ".123457000Z"
+                later = self.review()
+                self.assertEqual(later["schedule"][0]["first_close"], self.sessions[200]["date"])
+                self.assertEqual(later["normal"]["first_close"]["withdrawn"], 0)
+                self.assertEqual(later["normal"]["first_close"]["exit_attempts"], 1)
+                for suffix in (".123456001Z", ".123456+00:60"):
+                    row[key] = prefix + suffix
+                    with self.assertRaisesRegex(ValueError, "timestamp"):
+                        self.review()
+            row[key] = original
 
     def test_no_replacement_by_the_fourth_qualified_stock(self):
         self.configure("XNAS", "America/New_York", "USD", 205)

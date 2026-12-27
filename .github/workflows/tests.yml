@@ -25,6 +25,9 @@ jobs:
           stock-pick-lab overview --data demo.csv --as-of 2025-12-31 --exchange XNAS --benchmark INDEX:DEMO_US
           stock-pick-lab demo --market uk --format evidence --output demo.evidence.json
           stock-pick-lab data-health --evidence demo.evidence.json --as-of 2025-12-31
+          stock-pick-lab demo --format quotes --market uk --output demo.quotes.json
+          stock-pick-lab review-quotes --evidence demo.evidence.json --as-of 2025-12-31 --quotes demo.quotes.json > quotes.json
+          python -c 'import json; c = json.load(open("quotes.json"))["counts"]; assert c["requested"] == 2 and c["discrepancy"] == c["receipt_only"] == 1'
           stock-pick-lab extend-evidence --base demo.evidence.json --batch demo.evidence.json --output next.evidence.json
           stock-pick-lab prepare-study --evidence next.evidence.json --as-of 2025-12-15 --selector full --windows 2 --output pilot.study.json
           stock-pick-lab verify-release --record pilot.study.json --wheel wheel/stock_pick_lab-*.whl > release.json
@@ -62,6 +65,12 @@ jobs:
           compare_id=$(python -c 'import json; print(json.load(open("comparison.json"))["study_id"])')
           stock-pick-lab review-stops --evidence recorded/demo.evidence.json --selector full --as-of 2025-02-12 --study recorded.study.json --study-id "$compare_id" --reference-book recorded/demo.forecast-book > compared.json
           python -c 'import json; r = json.load(open("compared.json")); assert r["recorded"]["reproduced"] and r["funded"]["normal"]["with_stop"]["vs_recorded"]["common_windows"] == 6 and not r["verified_accuracy"]'
+          stock-pick-lab demo --format horizons --market uk --output longer > longer.json
+          longer_id=$(python -c 'import json; print(json.load(open("longer.json"))["study_id"])')
+          stock-pick-lab pick-stocks --evidence longer/demo.evidence.json --selector full --as-of 2025-12-24 --book longer/demo.forecast-book --study-id "$longer_id" --horizon swing --horizon-filter disagree > disagreement.json
+          python -c 'import json; rows = json.load(open("disagreement.json"))["matches"]; assert rows and all(r["current"]["forecast"]["horizons"]["swing"]["judgment"] == "kept" for r in rows)'
+          stock-pick-lab review-forecasts --evidence longer/demo.evidence.json --selector full --as-of 2025-12-31 --book longer/demo.forecast-book --study-id "$longer_id" > horizons.json
+          python -c 'import json; h = json.load(open("horizons.json"))["horizons"]; assert h["positional"]["accuracy"] is None and h["swing"]["graded_sales"] == 0'
           stock-pick-lab demo --market india --format intraday --output demo.intraday.json
           stock-pick-lab audit-intraday --input demo.intraday.json > minute-audit.json
           python -c 'import json; a = json.load(open("minute-audit.json")); assert a["matched"] and a["minutes_used"] == 105 and not a["verified_execution"]'
