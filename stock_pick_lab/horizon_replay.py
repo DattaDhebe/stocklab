@@ -18,7 +18,7 @@ from .horizon_metrics import summarize
 from .horizon_model import _measurements
 from .horizon_recovery import Recovery
 from .horizon_sale import replay_sale
-from .horizon_walk import WalkForward
+from .horizon_walk import WalkForward, _TrainingWindow
 from .peer_context import peer_context
 from .peer_learning import PeerWalk
 from .peer_metrics import PeerComparison
@@ -86,7 +86,7 @@ class _Vintage:
 
 class _Period:
     def __init__(self, length, detail_limit, peer_momentum=False, recover_sales=False, rsi_momentum=False,
-                 retry_after_receipt=False, feedback_year=None, deviation_year=None):
+                 retry_after_receipt=False, feedback_year=None, deviation_year=None, spacing_year=None):
         self.length = length
         self.retry_after_receipt = retry_after_receipt
         self.retry_timing = {}
@@ -102,7 +102,8 @@ class _Period:
         self.outside_calendar = 0
         self.walk = WalkForward()
         self.recovery = (Recovery(detail_limit, rsi_momentum=rsi_momentum, positive_feedback=feedback_year is not None,
-                                  first_signal_year=feedback_year or deviation_year,
+                                  first_signal_year=feedback_year or deviation_year or spacing_year,
+                                  training_spacing=spacing_year is not None,
                                   forecast_deviation=deviation_year is not None) if recover_sales else None)
         self.preview = []
         self.peer_walk = PeerWalk() if peer_momentum else None
@@ -166,6 +167,8 @@ class _Period:
                 result["positive_feedback"] = self.recovery.feedback.report()
             if self.recovery.deviation:
                 result["forecast_deviation"] = self.recovery.deviation.report()
+            if self.recovery.spacing:
+                result["training_spacing"] = self.recovery.spacing.report()
         if self.peer_walk:
             result["peer_momentum"] = {
                 **self.peer_walk.report(), "comparison": self.peer_comparison.report(),
@@ -247,7 +250,7 @@ def _reader(market):
 
 
 def _observe(market, i, name, audit, ranked, terms, history, batches, context, indicators=None, orders=None, pools=None,
-             *, read=None):
+             *, read=None, calendar=()):
     audit.reservations += len(ranked)
     if i + audit.length >= history._schedule[0] + history.horizon_calendar_sessions:
         audit.outside_calendar += len(ranked)
@@ -265,8 +268,10 @@ def _observe(market, i, name, audit, ranked, terms, history, batches, context, i
         projected[rank] = estimate
         judgments = {}
         if audit.recovery:
+            end = calendar[i + audit.length] if audit.recovery.spacing else None
             refit = audit.recovery.project(rank, row, prediction.probability, history._prior,
                                            dict(prediction.horizons[name]), estimate,
+                                           scheduled_end=end,
                                            indicator=indicators[rank] if indicators is not None else None)
             refits[rank] = refit
             judgments["refit"] = refit.models["score"]["judgment"] if refit.models else "abstained"
@@ -276,6 +281,8 @@ def _observe(market, i, name, audit, ranked, terms, history, batches, context, i
                 judgments.update(audit.recovery.feedback.funding(rank))
             if audit.recovery.deviation and batches is not None:
                 judgments.update(audit.recovery.deviation.funding(rank))
+            if audit.recovery.spacing and batches is not None:
+                judgments.update(audit.recovery.spacing.funding(rank))
             if orders is not None:
                 judgments["quantity_inputs"] = orders.record(name, rank, row, dict(prediction.horizons[name]),
                                                             refit, pools, terms["normal"])
@@ -318,11 +325,12 @@ def _observe(market, i, name, audit, ranked, terms, history, batches, context, i
                           **{cost: replay_sale(view, row, day, period, model, capital, levels,
                                                retry_after_receipt=audit.retry_after_receipt)
                              for cost, model in terms.items()}}
-        audit.walk.record(projected[rank], period[-1], entry["original"])
+        window = _TrainingWindow(original, row, period, terms, capital, levels, audit.retry_after_receipt)
+        audit.walk.record(projected[rank], period[-1], entry["original"], window=window)
         if audit.recovery:
             expanded = audit.recovery.observe(original, row, period, terms, capital, levels, entry,
                                                projected[rank], refits[rank],
-                                               retry_after_receipt=audit.retry_after_receipt)
+                                               retry_after_receipt=audit.retry_after_receipt, window=window)
             if audit.retry_after_receipt:
                 _record_retries(audit.retry_timing["recovery"], expanded)
             if audit.recovery.feedback and batches is not None:
@@ -345,7 +353,7 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
                     peer_momentum: bool = False, recover_sales: bool = False, rsi_momentum: bool = False,
                     retry_after_receipt: bool = False, positive_feedback: bool = False, _feedback_index=None,
                     quantity_model: bool = False, _quantity_index=None, opening_cap: bool = False,
-                    forecast_deviation: bool = False) -> dict:
+                    forecast_deviation: bool = False, training_spacing: bool = False) -> dict:
     """Check original ranked names on two historical evidence vintages. No change to forward grades."""
     _require(isinstance(market, EvidenceMarket) and isinstance(history, ForecastHistory)
              and history.horizon_models_id, "Supply a dated book with frozen horizon forecasts")
@@ -356,11 +364,12 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
     _require(type(retry_after_receipt) is bool, "Expected an explicit target retry timing flag")
     _require(type(positive_feedback) is bool, "Expected an explicit positive feedback flag")
     _require(type(forecast_deviation) is bool, "Expected an explicit forecast deviation flag")
+    _require(type(training_spacing) is bool, "Expected an explicit training spacing flag")
     _require(type(quantity_model) is bool and (quantity_model or _quantity_index is None),
              "Expected an explicit quantity model flag")
     _require(type(opening_cap) is bool and (not opening_cap or isinstance(funding, FundingOptions)),
              "Opening price comparison requires funded accounts and an explicit boolean")
-    recover_sales = (recover_sales or rsi_momentum or positive_feedback or forecast_deviation
+    recover_sales = (recover_sales or rsi_momentum or positive_feedback or forecast_deviation or training_spacing
                      or quantity_model or opening_cap)
     market = market.reproject()
     history.check_horizon_calendar(market)
@@ -377,14 +386,15 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
 
         orders = _quantity_index if _quantity_index is not None else QuantityIndex()
         pools = build_pools(market, history, retry_after_receipt=retry_after_receipt)
-    plan = ()
-    if positive_feedback or forecast_deviation or quantity_model or opening_cap:
+    plan = calendar = ()
+    if positive_feedback or forecast_deviation or training_spacing or quantity_model or opening_cap:
         calendar = tuple(market.evidence._source.calendar)
         plan = tuple(calendar[i] for i in history.planned_indexes)
     feedback_year = plan[0].year if positive_feedback else None
     deviation_year = plan[0].year if forecast_deviation else None
+    spacing_year = plan[0].year if training_spacing else None
     periods = {name: _Period(length, detail_limit, peer_momentum, recover_sales, rsi_momentum, retry_after_receipt,
-                             feedback_year, deviation_year)
+                             feedback_year, deviation_year, spacing_year)
                for name, length in _PERIODS.items()}
     batches = {name: {} for name in periods} if funding is not None else {}
     gaps, missing, empty = [], [], []
@@ -419,7 +429,7 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
             if ranked is None:
                 continue
             _observe(market, i, name, audit, ranked, terms, history, batches.get(name), panel, indicators,
-                     orders, pools, read=read)
+                     orders, pools, read=read, calendar=calendar)
             if positive_feedback and _feedback_index is not None:
                 _feedback_index.record(name, day, audit.recovery.feedback.projections())
     for model in terms.values():
@@ -447,6 +457,9 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
     if forecast_deviation:
         identifier = _digest([identifier, "forecast_deviation",
                               {name: r["forecast_deviation"]["projection_digest"] for name, r in reports.items()}])
+    if training_spacing:
+        identifier = _digest([identifier, "training_spacing",
+                              {name: r["training_spacing"]["projection_digest"] for name, r in reports.items()}])
     if orders is not None:
         pool_report = {**pools.report(), "projection_id": orders.digest(), "warmup_year": plan[0].year}
         overlap = orders.overlap(detail_limit)
@@ -503,7 +516,8 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
                                              replay_id=identifier, peer_momentum=peer_momentum,
                                              recover_sales=recover_sales, rsi_momentum=rsi_momentum,
                                              positive_feedback=positive_feedback, quantity_pools=pools,
-                                             opening_cap=opening_cap, forecast_deviation=forecast_deviation)
+                                             opening_cap=opening_cap, forecast_deviation=forecast_deviation,
+                                             training_spacing=training_spacing)
     if opening_cap:
         from .opening_review import review_opening
 
@@ -520,6 +534,12 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
     if positive_feedback:
         from .feedback_review import decision_review
         report["feedback_review"] = decision_review(report, schedule=plan)
+    if training_spacing:
+        from .feedback_review import spacing_review
+        report["spacing_review"] = spacing_review(report, schedule=plan)
+        report["limitations"].append(
+            "Training spacing operates per issuer within this venue and horizon. Every original offer remains "
+            "in the evaluation. Compare the delayed control to separate later activation from changed training.")
     if forecast_deviation:
         from .feedback_review import deviation_review
         report["deviation_review"] = deviation_review(report, schedule=plan)

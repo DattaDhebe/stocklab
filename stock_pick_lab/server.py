@@ -190,8 +190,8 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
         def review_reactions() -> schema.Reactions:
             """Compare publication and first availability of local filings and news.
 
-            Inspect unpriced groups, pending sessions, issuer matches and the spacing that
-            covers each horizon. Report associations only. Never attribute a move to a headline.
+            Inspect missing prices and pending sessions. Use follow_ups for later news,
+            single-report groups and issuer concentration. Never attribute a move to a headline.
             """
             return saved_reactions
 
@@ -219,6 +219,8 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
             If rsi_momentum is present, compare matched profit and direction errors with the score correction.
             Read feedback_review for earlier positive calls, unknown tests and matched account outcomes.
             With forecast deviation enabled, compare deviation_review and both funded accounts.
+            For training_spacing, inspect the first activation dates and spacing_review. Use spacing_matches
+            on identical purchases and spacing_attribution for the separate effects on account cash.
             Inspect false negatives, calibration and sale outcomes before interpreting accuracy.
             Inspect quantity_model for earlier sales and quantity_review for unsupported comparisons.
             Use quantity_audit on identical purchases and fixed_fill_stress to separate fees from changed trades.

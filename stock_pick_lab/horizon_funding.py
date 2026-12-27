@@ -6,9 +6,10 @@ from fractions import Fraction
 from itertools import product
 from pathlib import Path
 
+from . import spacing_metrics
 from .arithmetic import research_arithmetic
 from .deviation_metrics import check_vote, funded_sales
-from .economics import _bar_at, _decimal, _mature_sessions
+from .economics import _bar_at, _cash_arithmetic, _decimal, _mature_sessions
 from .evidence import _require
 from .funded_matches import check_offer, match_accounts
 from .horizon_account import Account
@@ -18,6 +19,7 @@ from .opening_audit import OpeningLedger, attach_refusals, compare_openings
 from .quantity_accounts import QuantityAudit, check_inputs
 from .quantity_metrics import attach_stress
 from .research import protection_levels
+from .sale_labels import _plain
 from .validation import _digest
 
 _POLICY = "confirmed-horizon-accounts-v1"
@@ -30,6 +32,8 @@ _REFIT = ("confirmed", "refit")
 _RSI = ("refit", "rsi")
 _FEEDBACK = ("refit", "feedback")
 _DEVIATION = ("refit", "deviation")
+_SPACING = ("refit", "delayed", "spaced")
+_SPACING_PAIRS = (("refit", "delayed"), ("delayed", "spaced"), ("refit", "spaced"))
 _QUANTITY = ("refit", "quantity")
 _CAP = ("refit", "capped")
 _JUDGMENTS = {"kept", "abstained", "profit_above_sale_rise", "at_prior", "below_prior", "below_half"}
@@ -51,6 +55,22 @@ def _account_checks(before, after, *, require_sales=False):
     }
 
 
+def _spacing_attribution(books, accounts):
+    """Isolate waiting for the fit from changing the fit on the same schedule."""
+    if not all(accounts[name]["complete"] for name in _SPACING):
+        return None
+    refit, delayed, spaced = (books[name] for name in _SPACING)
+    with _cash_arithmetic():
+        wait = delayed.cash - refit.cash
+        training = spaced.cash - delayed.cash
+        combined = spaced.cash - refit.cash
+    _require(refit.initial == delayed.initial == spaced.initial
+             and Fraction(wait) + Fraction(training) == Fraction(combined),
+             "Training spacing cash differences do not reconcile")
+    return {"delayed_minus_refit": _plain(wait), "spaced_minus_delayed": _plain(training),
+            "spaced_minus_refit": _plain(combined), "reconciled": True}
+
+
 def _check_signals(view, rows):
     """Use the original session's price, identity and adjusted history for every funded offer."""
     history_by_ticker = view.signal_series(len(view.sessions) - 1) if rows and view.evidence.actions else view.series
@@ -69,7 +89,7 @@ def _check_signals(view, rows):
 
 
 def _check_judgments(rows, peer_momentum, recover_sales, rsi_momentum, positive_feedback, period, quantity_model,
-                     opening_cap=False, forecast_deviation=False):
+                     opening_cap=False, forecast_deviation=False, training_spacing=False):
     """Validate the shared shortlist before any account can filter a rank away."""
     previous = 0
     seen = set()
@@ -84,7 +104,7 @@ def _check_judgments(rows, peer_momentum, recover_sales, rsi_momentum, positive_
                      "Expected explicit original, score and refit judgments")
         if rsi_momentum:
             _require(type(row.get("rsi")) is str and row["rsi"] in _JUDGMENTS, "Expected an explicit RSI judgment")
-        if positive_feedback or forecast_deviation or quantity_model or opening_cap:
+        if positive_feedback or forecast_deviation or training_spacing or quantity_model or opening_cap:
             _require(row["ticker"] not in seen, "Duplicate funded offer")
             seen.add(row["ticker"])
         if quantity_model:
@@ -93,6 +113,10 @@ def _check_judgments(rows, peer_momentum, recover_sales, rsi_momentum, positive_
             _require(type(row.get("deviation")) is str and row["deviation"] in _JUDGMENTS,
                      "Expected a deviation judgment")
             check_vote(row)
+        if training_spacing:
+            _require(all(type(row.get(k)) is str and row[k] in _JUDGMENTS for k in ("delayed", "spaced")),
+                     "Expected explicit delayed and spaced judgments")
+            spacing_metrics.check_vote(row)
         if positive_feedback:
             _require(type(row.get("feedback")) is str and row["feedback"] in _JUDGMENTS,
                      "Expected an explicit feedback judgment")
@@ -138,9 +162,9 @@ class _Pair:
         self.due = days[self.end] if self.end < len(days) else None
         self.benchmark = replace(terms, benchmark_gross=capital) if terms.charges else terms
         self.index_open = self.index_close = self.common = self.through = None
-        self.common_by_pair = {p: None for p in (_REFIT, _RSI, _FEEDBACK, _DEVIATION, _QUANTITY, _CAP)
+        self.common_by_pair = {p: None for p in (_REFIT, _RSI, _FEEDBACK, _DEVIATION, _QUANTITY, _CAP, *_SPACING_PAIRS)
                                if p[1] in methods}
-        self.deviations = {} if "deviation" in methods else None
+        self.forecasts = {} if "deviation" in methods or "spaced" in methods else None
         self.index_gap = False
         match = ("feedback" in methods and allocation == "rank" and stop == "standard"
                  and review in ("first_close", "none"))
@@ -191,15 +215,16 @@ class _Pair:
         rows = batch.get(i) or ()
         if self.samples is not None:
             self.samples.append((day, rows, gap))
-        if self.deviations is not None:
+        if self.forecasts is not None:
             for row in rows:
                 key = str(day), row["ticker"], row["issuer"]
-                _require(key not in self.deviations, "Duplicate funded deviation forecast")
-                self.deviations[key] = row
-        if "feedback" in self.books or self.deviations is not None:
+                _require(key not in self.forecasts, "Duplicate funded forecast")
+                self.forecasts[key] = row
+        if "feedback" in self.books or self.forecasts is not None:
             # The book sees frozen votes only. Even the allocator for a
             # different control must never receive a later isolated outcome.
-            excluded = {"feedback_models", "isolated", "deviation_models", "deviation_adjusted"}
+            excluded = {"feedback_models", "isolated", "deviation_models", "deviation_adjusted",
+                        "spacing_models", "spacing_active", "refit_active"}
             rows = [{k: v for k, v in row.items() if k not in excluded} for row in rows]
         for book in self.books.values():
             if gap:
@@ -236,7 +261,7 @@ class _Pair:
                 before, after = self.books[old], self.books[new]
                 change.update(return_change_pp=float(100 * (after.cash - before.cash) / before.initial),
                               max_drawdown_change_pp=float(100 * (after.drawdown - before.drawdown)))
-                if new in ("rsi", "feedback", "deviation", "quantity"):
+                if new in ("rsi", "feedback", "deviation", "quantity", "delayed", "spaced"):
                     change["checks"] = _account_checks(before, after, require_sales=new != "rsi")
                 if new == "quantity":
                     change["checks"]["at_least_control_net"] = after.cash >= before.cash if after.sales else None
@@ -244,12 +269,16 @@ class _Pair:
                     change["checks"] = _account_checks(before, after)
             if new == "capped":
                 extra["opening_audit"] = compare_openings(self.books[old], self.books[new], change, self.detail)
-            extra[new + "_last_common_close"] = common
+            label = "spaced_vs_refit" if (old, new) == ("refit", "spaced") else new
+            extra[label + "_last_common_close"] = common
             extra[f"{new}_vs_{old}"] = change
         if self.samples is not None:
             extra["funded_matches"] = match_accounts(self.samples, self.settings["costs"], self.books, accounts)
-        if self.deviations is not None:
-            extra["deviation_matches"] = funded_sales(self.deviations, self.books)
+        if "deviation" in self.books:
+            extra["deviation_matches"] = funded_sales(self.forecasts, self.books)
+        if "spaced" in self.books:
+            extra["spacing_matches"] = spacing_metrics.funded_sales(self.forecasts, self.books)
+            extra["spacing_attribution"] = _spacing_attribution(self.books, accounts)
         if self.quantity:
             extra["quantity_audit"] = {name: audit.report(self.books[name]) for name, audit in self.quantity.items()}
         return {**self.settings, "due": str(self.due) if self.due else None,
@@ -271,7 +300,7 @@ def _notices(view, path):
 def compare_accounts(market, schedule, offers, lengths, terms, capital, options, detail_limit, opened,
                      *, original_span=None, replay_id=None, peer_momentum=False, recover_sales=False,
                      rsi_momentum=False, positive_feedback=False, quantity_pools=None, opening_cap=False,
-                     forecast_deviation=False):
+                     forecast_deviation=False, training_spacing=False):
     """Replay original and confirmed batches with optional alternative accounts."""
     _require(isinstance(options, FundingOptions) and schedule, "Expected a planned funded comparison")
     _require(type(peer_momentum) is bool, "Expected an explicit peer momentum flag")
@@ -279,15 +308,16 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
     _require(type(rsi_momentum) is bool, "Expected an explicit RSI momentum flag")
     _require(type(positive_feedback) is bool, "Expected an explicit positive feedback flag")
     _require(type(forecast_deviation) is bool, "Expected an explicit forecast deviation flag")
+    _require(type(training_spacing) is bool, "Expected an explicit training spacing flag")
     _require(type(opening_cap) is bool, "Expected an explicit opening price flag")
     quantity_model = quantity_pools is not None
-    if quantity_model or opening_cap or forecast_deviation:
+    if quantity_model or opening_cap or forecast_deviation or training_spacing:
         _require(terms.keys() == {"normal", "doubled"}
                  and terms["normal"].multiple == 1 and replace(terms["normal"], multiple=2) == terms["doubled"],
                  "Supply matched ordinary and doubled terms")
     if quantity_model:
         _require(callable(getattr(quantity_pools, "estimate", None)), "Supply annual quantity estimates")
-    recover_sales = (recover_sales or rsi_momentum or positive_feedback or forecast_deviation
+    recover_sales = (recover_sales or rsi_momentum or positive_feedback or forecast_deviation or training_spacing
                      or quantity_model or opening_cap)
     methods = _BASELINE + (_MOMENTUM if peer_momentum else ()) + (("refit",) if recover_sales else ())
     if rsi_momentum:
@@ -296,6 +326,8 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
         methods += ("feedback",)
     if forecast_deviation:
         methods += ("deviation",)
+    if training_spacing:
+        methods += ("delayed", "spaced")
     if quantity_model:
         methods += ("quantity",)
     if opening_cap:
@@ -327,7 +359,7 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
                 if peer_momentum or recover_sales:
                     _check_judgments(offers[name][i], peer_momentum, recover_sales, rsi_momentum,
                                      positive_feedback, periods[name] if i + lengths[name] < mature else None,
-                                     quantity_model, opening_cap, forecast_deviation)
+                                     quantity_model, opening_cap, forecast_deviation, training_spacing)
         cache = {}
         for pair in pairs:
             if pair.first <= i <= pair.end:
@@ -394,6 +426,12 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
         report["limitations"].append(
             "Deviation minus refit compares two accounts on the same offers. Each deviation_matches sample "
             "scores both forecasts on one account's settled purchases, including sales before a halt.")
+    if training_spacing:
+        report["training_spacing"] = True
+        report["limitations"].append(
+            "Delayed minus refit measures waiting. Spaced minus delayed measures the change in training "
+            "on that schedule. The cash attribution needs all three accounts to finish. Each spacing_matches "
+            "sample describes only the named account's completed sales.")
     if quantity_model:
         report["quantity_model"] = True
         report["limitations"].append(

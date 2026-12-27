@@ -3,12 +3,13 @@
 from collections import Counter, deque
 
 from .forecast_deviation import ForecastDeviation
-from .horizon_interruptions import interrupt
+from .horizon_interruptions import _isolate, interrupt
 from .horizon_metrics import summarize
 from .horizon_recovery_metrics import RecoveryMetrics
-from .horizon_walk import WalkForward
+from .horizon_walk import WalkForward, _TrainingWindow
 from .positive_feedback import Feedback
 from .rsi_metrics import Momentum
+from .training_spacing import TrainingSpacing
 from .validation import _digest
 
 
@@ -16,10 +17,11 @@ class Recovery:
     """The full-window comparison and the price history supplied to it stay untouched."""
 
     def __init__(self, limit, *, rsi_momentum=False, positive_feedback=False, first_signal_year=None,
-                 forecast_deviation=False):
+                 forecast_deviation=False, training_spacing=False):
         self.rsi = Momentum(limit) if rsi_momentum else None
         self.feedback = Feedback(limit, first_signal_year) if positive_feedback else None
         self.deviation = ForecastDeviation(limit, first_signal_year) if forecast_deviation else None
+        self.spacing = TrainingSpacing(limit, first_signal_year) if training_spacing else None
         self.walk = WalkForward(fit=self.rsi.fit if self.rsi else None)
         self.metrics = RecoveryMetrics()
         self.preview = []
@@ -37,9 +39,11 @@ class Recovery:
             self.feedback.begin(day)
         if self.deviation:
             self.deviation.begin(day)
+        if self.spacing:
+            self.spacing.begin(day)
         self.preview.clear()
 
-    def project(self, rank, row, direction, prior, forecast, earlier, *, indicator=None):
+    def project(self, rank, row, direction, prior, forecast, earlier, *, indicator=None, scheduled_end=None):
         """Compare confirmations before learning whether this listing has any future gaps."""
         refit = self.walk.project(direction, prior, forecast)
         if self.rsi:
@@ -48,6 +52,8 @@ class Recovery:
             self.feedback.project(rank, row, forecast, refit)
         if self.deviation:
             self.deviation.project(rank, row, forecast, refit)
+        if self.spacing:
+            self.spacing.project(rank, row, forecast, refit, scheduled_end)
         old = earlier.models["score"]["judgment"] if earlier.models else "abstained"
         new = refit.models["score"]["judgment"] if refit.models else "abstained"
         if forecast["judgment"] != "kept":
@@ -63,13 +69,16 @@ class Recovery:
         self.preview.append(item)
         return refit
 
-    def observe(self, view, row, period, terms, capital, levels, entry, earlier, refit, *, retry_after_receipt=False):
+    def observe(self, view, row, period, terms, capital, levels, entry, earlier, refit, *,
+                retry_after_receipt=False, window=None):
         original = entry["original"]
         forecast = entry["forecast"]
         prefix = None
         if not original["coverage"]["complete"]:
             prefix = interrupt(view, row, earlier.day, period, terms, capital, levels, original,
                                retry_after_receipt=retry_after_receipt)
+            view, _ = _isolate(view, row, earlier.day, period, original["coverage"])
+            window = None
             # Retain both audits. A disjoint reassignment can hide the original listing's end.
             record = {k: entry[k] for k in ("signal_date", "end_date", "ticker", "issuer", "rank")}
             record.update(prefix, original_exclusion=original["coverage"],
@@ -77,18 +86,22 @@ class Recovery:
             self.records.append(record)
             self.identifiers.append(_digest(record))
         outcomes = original if prefix is None else prefix
+        if view is not None and window is None:
+            window = _TrainingWindow(view, row, period, terms, capital, levels, retry_after_receipt)
         for cost in self.expanded:
             observation = (forecast, outcomes[cost], original["benchmark"][cost])
             self.expanded[cost].append(observation)
             if prefix is not None:
                 self.extra[cost].append(observation)
         extra = self.rsi.observe(entry["rank"], period[-1], outcomes, prefix is not None) if self.rsi else None
-        self.walk.record(refit, period[-1], original, pre_gap=prefix, extra_feature=extra)
+        self.walk.record(refit, period[-1], original, pre_gap=prefix, extra_feature=extra, window=window)
         self.metrics.add(earlier.day, forecast, earlier, refit, original, prefix)
         if self.feedback:
             self.feedback.observe(entry["rank"], period[-1], outcomes, prefix is not None)
         if self.deviation:
             self.deviation.observe(entry["rank"], period[-1], outcomes, prefix is not None)
+        if self.spacing:
+            self.spacing.observe(entry["rank"], period[-1], outcomes, prefix is not None)
         return outcomes
 
     def report(self):

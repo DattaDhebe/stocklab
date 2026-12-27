@@ -181,6 +181,13 @@ window finish first. For agent access add `--horizon-replay` to
 [`serve`](agents.md#compare-forecasts-and-recent-reports) with the same
 inputs. The CLI and MCP tool use the same calculations.
 
+Add [training spacing](training_spacing.md) to test one training
+window per issuer while scoring every original offer. Before a
+simulated sale can teach a later correction, StockLab checks the
+recorded quantity, timing, costs and proceeds against its original
+execution window. Ordinary costs and doubled costs can lead to
+different quantities and exit dates. Each must match its own evidence.
+
 ### Check what changed
 
 - `original` uses the evidence available by each window's scheduled final

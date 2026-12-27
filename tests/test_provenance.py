@@ -38,7 +38,8 @@ class ImplementationTests(unittest.TestCase):
                     "positive_feedback", "positive_metrics", "sale_chain", "quantity_accounts", "quantity_fits",
                     "quantity_metrics", "quantity_overlap", "quantity_picks", "quantity_review",
                     "opening_audit", "opening_review", "sale_integrity", "forecast_windows", "forecast_codec",
-                    "deviation_fit", "deviation_metrics", "forecast_deviation", "quotes", "portfolio_risk"}
+                    "deviation_fit", "deviation_metrics", "forecast_deviation", "quotes", "portfolio_risk",
+                    "reaction_concentration", "spacing_metrics", "training_spacing"}
         self.assertTrue(expected <= names)
         for changed in names.copy():
             with self.subTest(module=changed):

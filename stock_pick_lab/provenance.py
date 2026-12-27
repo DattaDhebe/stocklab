@@ -19,11 +19,12 @@ _MODULES = (
     "horizon_walk", "horizons", "intraday", "minute_account", "minute_panel", "minute_replay",
     "notices", "paper_sales", "peer_context", "peer_learning", "peer_metrics", "profit_metrics", "profit_reference",
     "opening_audit", "opening_review", "portfolio_risk", "sale_integrity",
-    "positive_feedback", "positive_metrics", "provenance", "ranking", "reaction_prices", "reactions", "replay",
+    "positive_feedback", "positive_metrics", "provenance", "ranking", "reaction_concentration",
+    "reaction_prices", "reactions", "replay",
     "quantity_accounts", "quantity_fits", "quantity_metrics", "quantity_overlap", "quantity_picks", "quantity_review",
     "research", "rsi_metrics", "rsi_momentum", "sale_labels", "sectors", "shortlist", "snapshot",
     "sale_chain", "stop_attribution", "stop_metrics", "stop_model", "stop_reference",
-    "stop_study", "study", "validation",
+    "spacing_metrics", "stop_study", "study", "training_spacing", "validation",
 )
 _SCHEME = "stock-pick-lab-source-lf-v1"
 _GUIDANCE = "Use the original release with matching installed sources. Keep the archived files unchanged."

@@ -218,6 +218,8 @@ def parser():
                              help="Test earlier positive calls against the unmodified score refit")
             sub.add_argument("--forecast-deviation", action="store_true",
                              help="Compare delayed forecast corrections against each estimate's training prior")
+            sub.add_argument("--training-spacing", action="store_true",
+                             help="Test one training window per issuer and compare a delayed control")
             sub.add_argument("--quantity-model", action="store_true",
                              help="Price a proposed quantity using earlier years of protected sales")
             sub.add_argument("--opening-cap", action="store_true",
@@ -603,6 +605,7 @@ def run(args):
                                          recover_sales=args.recover_sales, rsi_momentum=args.rsi_momentum,
                                          positive_feedback=args.positive_feedback, _feedback_index=feedback_index,
                                          forecast_deviation=args.forecast_deviation,
+                                         training_spacing=args.training_spacing,
                                          quantity_model=args.quantity_model, _quantity_index=quantity_index,
                                          opening_cap=args.opening_cap,
                                          retry_after_receipt=args.retry_after_receipt,
@@ -616,7 +619,8 @@ def run(args):
                 raise ValueError("Use --retry-after-receipt with --horizon-replay or --minute-panel")
             if comparison is None and (args.detail_limit is not None or args.reservation_set_id is not None
                                        or args.peer_momentum or args.recover_sales or args.rsi_momentum
-                                       or args.positive_feedback or args.forecast_deviation or args.quantity_model):
+                                       or args.positive_feedback or args.forecast_deviation or args.training_spacing
+                                       or args.quantity_model):
                 raise ValueError("Specify --horizon-replay with historical replay settings")
             return serve(market, evaluate(market, args.snapshot) if args.snapshot else None,
                          forecast_review=forecast_review, capacity_enabled=args.forecast_capacity,

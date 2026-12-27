@@ -70,6 +70,11 @@ window and increments `conflicted_reports`. A group containing only
 disputed reports has no price result. A valid independent report in the
 same group can still support a comparison.
 
+If another disputed report of the same type could share that start,
+the group stays in the price comparison and loses eligibility for the
+single-report subset. Check each clock separately. A late receipt can
+fall outside the window even when publication preceded the opening.
+
 Group by source type, exact listing, issuer and first full session.
 Several reports at one start count as one observation. The same event
 can appear in both filings and news. Do not sum the two samples or
@@ -88,6 +93,59 @@ horizons. One-session spacing retains every start. To avoid overlapping
 five-session returns within an issuer and listing, use
 `spacing["5"]["kept"]["horizons"]["5"]`. Longer horizons than spacing
 can still overlap. Different stocks can share the same market shock.
+
+## Look for another report before the last close
+
+Spacing the starts cannot isolate a single announcement. A headline at
+the fifth **opening** waits for session six to start its own measurement.
+It can still affect the first window's fifth **close**.
+
+| Event | Session 1 | Sessions 2–4 | Session 5 | Session 6 |
+| --- | --- | --- | --- | --- |
+| First report | Start | Measure | End at close | |
+| Later headline | | | Published at open | Start |
+
+For each source and clock, `follow_ups["5"]` uses the same starts as
+`spacing["5"]["kept"]`. The one- and three-session tables work the same
+way. Check all visible filings and news for that exact listing and
+issuer, from the first opening inclusive to the final close exclusive.
+This includes weekends and reports with a skipped, unpriced or pending
+start. Each report identity counts once. An update of the same record
+does not create another event.
+
+| Field | What to check |
+| --- | --- |
+| `observed` | At least one other report fell inside the window. Individual `horizons` include `follow_up.first_at` in UTC and counts by source. |
+| `none_observed` | A complete window with no further report in the supplied data. Feed coverage remains unverified. |
+| `uncertain` | No definite later report and an incomplete calendar, pending end or conflicting disclosure. Check `follow_up.reasons`. |
+| `all` | Every retained group with issuer counts for priced stocks and paired comparisons. |
+| `single_report` | The subset of `none_observed` that began with exactly one report of this source type. |
+
+The first three categories partition the retained starts. A definite
+follow-up can be visible before the window finishes. In that case
+`complete` stays false. Check pending and missing prices separately.
+Never use this retrospective information to clear a proposed entry.
+
+In the fictional UK example, all eight retained five-session news
+windows contain a later report. The three-session sample has eight
+windows with no further observed report and eight pending windows.
+Continue the earlier Python example to check your own denominators.
+
+```python
+for days, table in report["available"]["sentiment"]["follow_ups"].items():
+    subset = table["single_report"]
+    print(days, table["observed"]["groups"], table["uncertain"]["groups"])
+    print(subset["paired"], subset["paired_issuers"], subset["top_paired"])
+    print(subset["leave_one_issuer_out"]["median_excess_pp"])
+```
+
+For both `all` and `single_report`, compare the pooled median with
+`issuer_balanced`, the median of issuer medians. `top_priced` and
+`top_paired` use different denominators. The reported issuer is the
+first in identifier order among any tied leaders. The omission ranges
+drop one issuer at a time without refilling gaps. `undefined` counts
+omissions leaving no usable denominator. These ranges describe how
+sensitive a result is to one issuer. Sampling uncertainty remains.
 
 ## Interpret the move
 

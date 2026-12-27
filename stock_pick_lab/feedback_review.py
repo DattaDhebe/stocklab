@@ -56,7 +56,7 @@ def _funded(funding, cohort, costs, start, end, *, name="feedback", schedule=Non
         span[side + "_sales"] = completed
         if not book.get("complete") or book.get("halt") or not completed:
             return {}, dict(span, reason="unfinished_or_no_sales")
-        if name == "deviation" and (
+        if name in ("deviation", "spaced") and (
             book["complete"] is not True or type(completed) is not int or completed < 0
             or any(book.get(k, 0) != 0 for k in ("pending_orders", "open_positions", "unresolved"))
         ):
@@ -122,7 +122,7 @@ def decision_review(report, *, schedule=None):
     ])
 
 
-def _deviation_sample(comparison, period, years, group):
+def _comparison_sample(comparison, period, years, group, name):
     """A pooled gain cannot fill in a year with no adjusted, settled predictions."""
     sample = comparison.get(period, {}).get("normal", {}).get(group, {})
     annual = comparison.get("by_signal_year", {})
@@ -138,14 +138,15 @@ def _deviation_sample(comparison, period, years, group):
         if (any(type(n) is not int or n < 0 for n in values)
                 or type(sample.get(field, 0)) is not int or sum(values) != sample.get(field, 0)):
             supported = False
-    summary = {key: deepcopy(sample.get(key)) for key in (*fields, "deviation_minus_refit")}
+    delta = name + "_minus_refit"
+    summary = {key: deepcopy(sample.get(key)) for key in (*fields, delta)}
     summary.update(completed_by_year={year: row.get("completed", 0) for year, row in rows.items()},
                    adjusted_by_year={year: row.get("adjusted", 0) for year, row in rows.items()},
                    supported=supported)
-    return summary, (sample.get("deviation_minus_refit") or {}) if supported else {}
+    return summary, (sample.get(delta) or {}) if supported else {}
 
 
-def _deviation_gaps(report, data, schedule):
+def _comparison_gaps(report, data, schedule):
     first = data["warmup_year"]
     blocked = []
     if (not schedule or any(a >= b for a, b in pairwise(schedule))
@@ -168,16 +169,28 @@ def _deviation_gaps(report, data, schedule):
 
 def deviation_review(report, *, schedule=None):
     """Review the predeclared swing test. Only full-precision normal-cost Brier flags enter it."""
-    data = report["swing"]["forecast_deviation"]
+    return _review_comparison(report, schedule, "forecast_deviation", "deviation", "Historical diagnostic only.")
+
+
+def spacing_review(report, *, schedule=None):
+    """Use the original refit as the control. Delay attribution cannot rescue a failed comparison."""
+    return _review_comparison(report, schedule, "training_spacing", "spaced",
+                              "Training spacing is a historical diagnostic. The delayed account explains "
+                              "activation timing and has no vote in the fixed checks.")
+
+
+def _review_comparison(report, schedule, section, name, scope):
+    data = report["swing"][section]
     first, last = data["warmup_year"], data["follow_up_year"]
     if not isinstance(schedule, (list, tuple)) or any(type(day) is not date for day in schedule):
         schedule = ()
-    blockers = _deviation_gaps(report, data, schedule)
+    blockers = _comparison_gaps(report, data, schedule)
     isolated, checks = {}, {}
     for period, years in (("main", data["main_years"]), ("follow_up", [last])):
         groups = isolated[period] = {}
-        groups["all"], overall = _deviation_sample(data["comparison"], period, years, "all")
-        groups["annual_positive"], positive = _deviation_sample(data["comparison"], period, years, "annual_positive")
+        groups["all"], overall = _comparison_sample(data["comparison"], period, years, "all", name)
+        groups["annual_positive"], positive = _comparison_sample(data["comparison"], period, years,
+                                                                 "annual_positive", name)
         for key in ("lower_profit_brier", "no_higher_sale_rise_brier"):
             checks[period + "_" + key] = overall.get(key)
         checks[period + "_annual_positive_no_higher_profit_brier"] = positive.get("no_higher_profit_brier")
@@ -188,13 +201,13 @@ def deviation_review(report, *, schedule=None):
         valid_split = False
     funding = (_annual_funding(report, first, schedule)
                if valid_split and "different_or_missing_signal_years" not in blockers else {})
-    accounts = _accounts(funding, first, last, checks, name="deviation", schedule=schedule)
+    accounts = _accounts(funding, first, last, checks, name=name, schedule=schedule)
     if blockers:
         # Incomplete follow-up can withhold a pass but never erase a measured failure.
         checks = {key: False if flag is False else None for key, flag in checks.items()}
     return {
         **_summary(data, checks, isolated, accounts, [
-            "Historical diagnostic only. The fixed swing comparison uses the refit as its control.",
+            scope + " The fixed swing comparison uses the refit as its control.",
             "Review unresolved sales separately. Every tested year needs completed, adjusted forecasts.",
             "Incomplete schedules cannot pass. Even twelve passes require independent evaluation.",
         ]),

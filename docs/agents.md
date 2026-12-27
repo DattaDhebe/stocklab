@@ -209,7 +209,10 @@ clock. The aggregate results include every group.
 > publication with receipt and review time. Show first-session excess
 > returns, the price gap and relative volume. Recheck the five-session
 > result with five-session spacing. Count missing prices and pending
-> starts. Explain what could have moved the price besides the report.
+> starts. Was there another report before the fifth close? Show how
+> many issuers still have a benchmark comparison if we require one
+> starting report and no observed follow-up. How does removing one
+> issuer at a time change the result?
 
 Use `pick_stocks(direction="rise", rsi_trend="fading")` to find a positive
 signal with weakening recent momentum. Compare the original reports and
@@ -259,6 +262,11 @@ Add `--forecast-deviation` with `--horizon-replay` to [test an additional
 probability correction](forecast_deviation.md) on historical sales. Ask
 the agent to compare missed rises and Brier scores on the same sales,
 then show what changed in each funded account. It cannot change a pick.
+For [repeated forecasts on one company](training_spacing.md), add
+`--training-spacing` to `--horizon-replay`. With `--funded-horizons`,
+ask how much of the difference in cash arose from activating the
+correction later. Check each account's completion before quoting an
+amount. A missing comparison stays unknown.
 Add `--quantity-model` to test a [hypothetical order size](order_size.md).
 Use `pick_stocks(horizon="swing", order_size=100)` to compare both dates.
 [Check the result in four languages](order_size.md#check-the-agents-answer)

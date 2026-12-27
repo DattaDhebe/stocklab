@@ -46,7 +46,8 @@ Try asking the agent to look for **contradictory signals** before summarizing a 
 | Why did a rebound leave new entries suspended? | [Replay the account at three prices](docs/portfolio_risk.md). Compare two sources, the first loss limit reached and the remaining cash for a proposed entry. |
 | Why did a pick change? | Compare [two decision dates](docs/picks.md), including rejected stocks, conflicting evidence and missing forecasts. |
 | Will a forecast study fit? | [Budget for records and later prices](docs/forecast_capacity.md). [Compress the full history](docs/forecasts.md#store-complete-forecasts-in-less-space) and measure actual disk savings. |
-| Did a move happen before the news reached us? | [Review filings and headlines](docs/reactions.md) by publication and availability. Check the benchmark, unusual volume and overlapping stories. |
+| Did a move happen before the news reached us? | [Review filings and headlines](docs/reactions.md) by publication and availability. Check for [later news inside the same window](docs/reactions.md#look-for-another-report-before-the-last-close) and see how much one issuer influenced the result. |
+| Did the model learn from the same price move twice? | [Space the training observations](docs/training_spacing.md) while scoring every original pick. Compare forecast errors, delayed learning and after-cost results. |
 | Did a higher sale price cover costs? | [Review simulated sales](docs/sales.md) after fees. Compare the result with settled income and reconcile previous receipts. |
 | Can I trust a reported sale? | [Match positions, executions and signed returns](docs/sale_chain.md). Keep disputed and missing receipts visible. |
 | Did earlier positive calls help? | [Compare the next forecast with and without feedback](docs/feedback_review.md). Trace the same purchases through [shared accounts](docs/funded_matches.md) and stress the costs. |

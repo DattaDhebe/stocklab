@@ -15,12 +15,13 @@ _STATES = ("completed", "unfilled", "skipped", "unresolved")
 _CELLS = ("true_positive", "false_positive", "false_negative", "true_negative")
 
 
-def _predictions(models):
+def _predictions(models, names=_NAMES):
     if models is None:
         return None
-    _require(isinstance(models, dict) and models.keys() == set(_NAMES), "Expected four matched forecasts")
+    _require(isinstance(models, dict) and models.keys() == set(names), "Expected matched forecasts")
     values = {k: _prediction(v) for k, v in models.items()}
-    _require(values["refit"][0] == values["deviation"][0], "Correction changed expected gross return")
+    _require(all(values["refit"][0] == values[name][0] for name in names[3:]),
+             "Correction changed expected gross return")
     return values
 
 
@@ -72,17 +73,20 @@ class _Classification:
 class Sample:
     """Keep incomplete sales in view without assigning them a win or a loss."""
 
+    names = _NAMES
+    candidate = "deviation"
+
     def __init__(self):
         self.raw = Counter()
         self.scored = Counter()
         self.adjusted = 0
         self.net = Decimal(0)
-        self.targets = {k: {t: _Classification() for t in _TARGETS} for k in _NAMES}
+        self.targets = {k: {t: _Classification() for t in _TARGETS} for k in self.names}
         self.unknown = {k: [] for k in _TARGETS}
 
     @research_arithmetic()
     def add(self, models, status, rose=None, net=None, *, adjusted=False):
-        paired = _predictions(models)
+        paired = _predictions(models, self.names)
         _require(status in _STATES and type(adjusted) is bool and (not adjusted or paired is not None),
                  "Invalid deviation forecast status")
         if status == "completed":
@@ -97,7 +101,7 @@ class Sample:
         with localcontext(prec=3300):
             if status == "unresolved":
                 for i, target in enumerate(_TARGETS, 1):
-                    a, b = paired["refit"][i], paired["deviation"][i]
+                    a, b = paired["refit"][i], paired[self.candidate][i]
                     alternatives = ((b - a) * (a + b), (b - a) * (a + b - 2))
                     self.unknown[target].append((min(alternatives), max(alternatives)))
             if status == "completed":
@@ -117,7 +121,7 @@ class Sample:
     def report(self):
         n = self.scored["completed"]
         with localcontext(prec=3300):
-            difference = {k: self.targets["deviation"][k].squared - self.targets["refit"][k].squared
+            difference = {k: self.targets[self.candidate][k].squared - self.targets["refit"][k].squared
                           for k in _TARGETS}
             delta = {k: _sensitivity(difference[k], n, self.unknown[k]) for k in _TARGETS}
         delta["lower_profit_brier"] = difference["profit"] < 0 if self.adjusted else None
@@ -125,7 +129,7 @@ class Sample:
             delta["no_higher_" + key + "_brier"] = difference[key] <= 0 if self.adjusted else None
         return {**self.counts(), "net_pnl": _ratio(self.net, 1) if n else None,
                 "models": {k: {name: item.report() for name, item in targets.items()}
-                           for k, targets in self.targets.items()}, "deviation_minus_refit": delta}
+                           for k, targets in self.targets.items()}, self.candidate + "_minus_refit": delta}
 
 
 def check_vote(offer):
@@ -142,9 +146,13 @@ def check_vote(offer):
 
 def funded_sales(offers, books):
     """After settlement, score all four models on each account's executed purchases."""
+    return _match_sales(offers, books, Sample, check_vote, "deviation_models", "deviation_adjusted")
+
+
+def _match_sales(offers, books, sample_type, validate, projections, active):
     results = {}
-    for name in ("refit", "deviation"):
-        sample, seen = Sample(), set()
+    for name in sample_type.names[2:]:
+        sample, seen = sample_type(), set()
         for sale in books[name].sales:
             key = sale["signal_date"], sale["ticker"], sale["issuer"]
             offer = offers.get(key)
@@ -154,9 +162,9 @@ def funded_sales(offers, books):
                      and (offer.get("ticker"), offer.get("issuer")) == key[1:]
                      and offer.get("original") == offer.get(name) == "kept",
                      "Funded sale lacks a unique confirmed forecast")
-            check_vote(offer)
+            validate(offer)
             seen.add(key)
-            sample.add(offer["deviation_models"], "completed", sale["sale_rise"], sale["net_pnl"],
-                       adjusted=offer["deviation_adjusted"])
+            sample.add(offer[projections], "completed", sale["sale_rise"], sale["net_pnl"],
+                       adjusted=offer[active])
         results[name] = sample.report()
     return results

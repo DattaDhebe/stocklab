@@ -45,6 +45,7 @@ jobs:
           stock-pick-lab data-health --evidence demo.evidence.json --as-of 2025-12-31
           stock-pick-lab review-reactions --evidence demo.evidence.json --as-of 2025-12-31 --reaction-limit 1 > reactions.json
           python -c 'import json; r = json.load(open("reactions.json")); s = r["available"]["sentiment"]; assert s["groups"] > 1 and len(s["details"]) == 1 and s["spacing"]["5"]["excluded"]["groups"] and not r["verified_accuracy"]'
+          python -c 'import json; t = json.load(open("reactions.json"))["available"]["sentiment"]["follow_ups"]["5"]; assert t["observed"]["groups"] == t["all"]["groups"] == 8 and t["single_report"]["paired"] == 0'
           stock-pick-lab capture --evidence demo.evidence.json --selector full --as-of 2025-12-24 --policy economic --output uk.snapshot.json
           stock-pick-lab evaluate --evidence demo.evidence.json --selector full --as-of 2025-12-30 --snapshot uk.snapshot.json > pending.json
           stock-pick-lab evaluate --evidence demo.evidence.json --selector full --as-of 2025-12-31 --snapshot uk.snapshot.json > mature.json
@@ -115,7 +116,8 @@ jobs:
           stocklab pick-stocks --evidence historical/demo.evidence.json --selector full --as-of "$signal" --book historical/demo.forecast-book --study-id "$historical_id" --horizon swing --feedback-filter reviewed --order-size 10 > reviewed.json
           python -c 'import json; r = json.load(open("reviewed.json")); assert all(p["order_analysis"]["current"]["quantity"] == 10 and p["order_analysis"]["current"]["normal"]["probability"] is None for p in r["matches"])'
           python -c 'import json; r = json.load(open("reviewed.json")); assert r["matches"] and all(p["feedback"]["current"]["signal_date"] == r["signal_date"] for p in r["matches"])'
-          stock-pick-lab replay-horizons --evidence historical/demo.evidence.json --selector full --as-of 2025-12-31 --book historical/demo.forecast-book --study-id "$historical_id" --detail-limit 0 --funded-horizons --peer-momentum --rsi-momentum --positive-feedback --quantity-model --opening-cap --forecast-deviation > replayed.json
+          stock-pick-lab replay-horizons --evidence historical/demo.evidence.json --selector full --as-of 2025-12-31 --book historical/demo.forecast-book --study-id "$historical_id" --detail-limit 0 --funded-horizons --peer-momentum --rsi-momentum --positive-feedback --quantity-model --opening-cap --forecast-deviation --training-spacing > replayed.json
+          python -c 'import json; r = json.load(open("replayed.json")); assert r["spacing_review"]["unknown"] == 12 and r["swing"]["training_spacing"]["training"]["skipped_repeats"] == 9 and all(s["spacing_attribution"]["reconciled"] for s in r["funded"]["scenarios"])'
           python -c 'import json; r = json.load(open("replayed.json")); assert r["deviation_review"]["unknown"] == 12 and all(c["deviation"]["sales"] == c["refit"]["sales"] for c in r["funded"]["scenarios"])'
           python -c 'import json; r = json.load(open("replayed.json")); assert r["opening_review"]["unknown"] == 8 and all(c["capped_vs_refit"] is not None and not c["opening_audit"]["details"] for c in r["funded"]["scenarios"])'
           python -c 'import json; r = json.load(open("replayed.json")); assert r["quantity_review"]["unknown"] == 11 and all("quantity_audit" in c for c in r["funded"]["scenarios"])'

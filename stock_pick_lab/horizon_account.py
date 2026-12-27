@@ -63,6 +63,7 @@ class Account:
         self.terms, self.allocation = terms, allocation
         self.adverse, self.notices = adverse, notices
         self.confirmation = {"confirmed": "score", "refit": "refit", "rsi": "rsi", "feedback": "feedback",
+                             "delayed": "delayed", "spaced": "spaced",
                              "deviation": "deviation", "quantity": "refit", "capped": "refit"}.get(method)
         self.openings = openings
         self.capped = method == "capped"

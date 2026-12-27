@@ -1,12 +1,13 @@
 """Compare disclosure timing and overlapping responses without changing any forecast."""
 
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
 from datetime import UTC, datetime
 from statistics import median
 
 from .evidence import EvidenceMarket, _latest_disclosure, _require
 from .provenance import implementation_pin
+from .reaction_concentration import concentration
 from .reaction_prices import _window, reaction_prices
 from .validation import _digest
 
@@ -17,25 +18,82 @@ def _claims(evidence):
     rows = defaultdict(list)
     for ticker, issuer, kind, known, key, revision, terms in evidence._events:
         rows[kind, ticker, issuer, key].append((known, revision, terms))
-    records = []
+    records, ambiguous = [], []
     conflicts = 0
     for (kind, ticker, issuer, _), versions in rows.items():
         disputed = not _latest_disclosure(versions)
         conflicts += disputed
         # Revisions can correct a value but cannot backdate the first observation.
         known, _, terms = min(versions, key=lambda r: r[0])
+        if disputed:
+            # Even an unassignable report can prevent a claim that a window
+            # has no other disclosures. Index all possible publication times.
+            ambiguous.extend((kind, ticker, issuer, stamp, known)
+                             for stamp in {v["published_at"] for _, _, v in versions})
         if disputed and not _latest_disclosure([v for v in versions if v[0] == known]):
             # The initial receipt itself was ambiguous. It never established a start.
             continue
         records.append((kind, ticker, issuer, terms["published_at"], known, disputed))
-    return records, {"visible_rows": len(evidence._events), "unique": len(rows),
-                     "conflicts": conflicts, "unassignable": len(rows) - len(records)}
+    return records, ambiguous, {"visible_rows": len(evidence._events), "unique": len(rows),
+                                "conflicts": conflicts, "unassignable": len(rows) - len(records)}
 
 
-def _schedule(market, records, clock):
+class _Timeline:
+    """Index both sources before filtering by first response date, prices or spacing."""
+
+    def __init__(self, market, clock, records, ambiguous):
+        self.market = market
+        self.events = defaultdict(list)
+        self.disputed_starts = set()
+        source = market.evidence._source
+        self.opens = [source.calendar[d].opening for d in market.sessions]
+        for kind, ticker, issuer, published, known, disputed in records:
+            if not disputed:
+                self.events[ticker, issuer, kind].append(published if clock == "publication" else known)
+        for kind, ticker, issuer, published, known in ambiguous:
+            when = published if clock == "publication" else known
+            self.events[ticker, issuer, "disputed"].append(when)
+            # A conflict *before* the opening may belong to the same starting
+            # group. Do not schedule it, but do not certify a lone report either.
+            if when.astimezone(source.zone).date() >= market.sessions[0]:
+                self.disputed_starts.add((kind, ticker, issuer, bisect_right(self.opens, when)))
+        for times in self.events.values():
+            times.sort()
+
+    def check(self, start, width, group, source_kind):
+        evidence = self.market.evidence
+        days = self.market.sessions[start:start + width]
+        calendar = evidence._source.calendar
+        opening = calendar[days[0]].opening
+        end = calendar[days[-1]].close if len(days) == width else None
+        problems = []
+        if end is None or calendar[days[-1]].decision > evidence.cutoff:
+            problems.append("awaiting_sessions")
+        if any(not calendar[d].valid_at(calendar[d].opening)
+               or not calendar[d].valid_at(calendar[d].decision) for d in days):
+            problems.append("calendar_unavailable")
+        first, counts = [], {}
+        for kind in ("filings", "sentiment", "disputed"):
+            events = self.events.get((group["ticker"], group["issuer"], kind), ())
+            # The group's own claims all precede this opening by construction.
+            left = bisect_left(events, opening)
+            right = bisect_left(events, end) if end is not None else len(events)
+            if kind == "disputed":
+                possible_start = (source_kind, group["ticker"], group["issuer"], start)
+                if right > left or group["conflicted_reports"] or possible_start in self.disputed_starts:
+                    problems.append("disclosure_conflict")
+            else:
+                counts[kind] = right - left
+                if right > left:
+                    first.append(events[left])
+        status = "observed" if first else "uncertain" if problems else "none_observed"
+        return {"status": status, "complete": not problems, "reasons": problems,
+                "first_at": min(first).isoformat() if first else None, **counts}
+
+
+def _schedule(market, records, clock, opens):
     source = market.evidence._source
     days = market.sessions
-    opens = [source.calendar[d].opening for d in days]
     groups = defaultdict(list)
     outside = Counter()
     for ticker, issuer, published, known, disputed in records:
@@ -100,8 +158,22 @@ def _summary(rows):
                               "with_volume": len(multiples), "median_relative_volume": _median(multiples)}}
 
 
-def _sample(market, records, clock, limit, cache):
-    schedule, outside = _schedule(market, records, clock)
+def _follow_ups(rows, width):
+    kept = [r for r in rows if width in r["retained_at"]]
+    groups = defaultdict(list)
+    for row in kept:
+        groups[row["horizons"][str(width)]["follow_up"]["status"]].append(row)
+    single = [r for r in groups["none_observed"] if r["reports"] == 1]
+    result = {"all": concentration(kept, width), "single_report": concentration(single, width)}
+    for key in ("observed", "none_observed", "uncertain"):
+        summary = _summary(groups[key])
+        result[key] = {"groups": summary["groups"], "reports": summary["reports"],
+                       **summary["horizons"][str(width)]}
+    return result
+
+
+def _sample(market, records, clock, limit, cache, timeline, kind):
+    schedule, outside = _schedule(market, records, clock, timeline.opens)
     rows = []
     mixed_cache = {}
     for start, row, published in schedule:
@@ -113,6 +185,8 @@ def _sample(market, records, clock, limit, cache):
             row["mixed_day"] = _window(market, row["ticker"], row["issuer"], start - 1, 1, mixed_cache, withheld)[0]
         row.update(reaction_prices(market, row["ticker"], row["issuer"], start, published,
                                    cache=cache, withheld=withheld))
+        for width in _WINDOWS:
+            row["horizons"][str(width)]["follow_up"] = timeline.check(start, width, row, kind)
         excess, usual = row["horizons"]["1"]["excess_pp"], row["usual_abs_excess_pp"]
         row["larger_than_usual"] = abs(excess) > usual if excess is not None and usual is not None else None
         rows.append(row)
@@ -124,6 +198,7 @@ def _sample(market, records, clock, limit, cache):
     return {
         "reports": len(records), "before_calendar": outside["before_calendar"],
         "awaiting_start": outside["awaiting_start"], "groups": len(rows), "spacing": spacing,
+        "follow_ups": {str(width): _follow_ups(rows, width) for width in _WINDOWS},
         "detail_digest": _digest(rows), "details": rows[-limit:] if limit else [],
         "details_omitted": max(0, len(rows) - limit),
     }
@@ -135,15 +210,17 @@ def review_reactions(market: EvidenceMarket, *, detail_limit: int = 20) -> dict:
     _require(type(detail_limit) is int and 0 <= detail_limit <= 100, "Choose 0 to 100 reaction details")
     market = market.reproject()
     _require(market.evidence.cutoff <= datetime.now(UTC), "Cannot review reactions at a future cutoff")
-    records, counts = _claims(market.evidence)
+    records, ambiguous, counts = _claims(market.evidence)
     context = market.context()
     pin = implementation_pin()
     cache = {}
-    samples = {
-        clock: {kind: _sample(market, [r[1:] for r in records if r[0] == kind], clock, detail_limit, cache)
-                for kind in ("filings", "sentiment")}
-        for clock in ("publication", "available")
-    }
+    samples = {}
+    for clock in ("publication", "available"):
+        timeline = _Timeline(market, clock, records, ambiguous)
+        samples[clock] = {
+            kind: _sample(market, [r[1:] for r in records if r[0] == kind], clock, detail_limit, cache, timeline, kind)
+            for kind in ("filings", "sentiment")
+        }
     identity = _digest([pin, context["input_id"], counts,
                         {clock: {k: v["detail_digest"] for k, v in data.items()} for clock, data in samples.items()}])
     return {
@@ -154,6 +231,9 @@ def review_reactions(market: EvidenceMarket, *, detail_limit: int = 20) -> dict:
             "Retrospective price associations only. A filing and a headline may describe the same event.",
             "Publication can precede actual availability. Mixed days include time before a report.",
             "Windows longer than their spacing can overlap. Repeated issuers and common shocks remain.",
+            ("Follow-ups use later visible reports from the same listing and issuer. Absence in this file "
+             "cannot establish complete coverage or clear a proposed entry."),
+            "Omitting one issuer at a time measures sensitivity to concentration. Sampling uncertainty remains.",
             "Raw price movements exclude execution, costs and income. Missing paths stay in the counts.",
         ],
     }

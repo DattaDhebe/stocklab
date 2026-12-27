@@ -300,6 +300,7 @@ class ReactionSample(_Fields):
     before_calendar: int
     awaiting_start: int
     spacing: dict
+    follow_ups: dict
     details: list[dict]
     details_omitted: int
     detail_digest: str
