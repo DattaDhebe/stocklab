@@ -109,7 +109,7 @@ def _summary(output, market):
     }
 
 
-def write_evidence_demo(output: Path, market: str) -> dict:
+def write_evidence_demo(output: Path, market: str, *, interrupted=False) -> dict:
     """Wrap the same raw demo panel in a fictional receipt and disclosure history."""
     if market not in DEMO_MARKETS:
         raise ValueError(f"unknown demo market, choose from {', '.join(DEMO_MARKETS)}")
@@ -133,6 +133,8 @@ def write_evidence_demo(output: Path, market: str) -> dict:
             "decision": (end + timedelta(minutes=5)).isoformat(),
         })
     for bar in _generate(market):
+        if interrupted and bar.symbol == "ALPHA" and bar.date == _DAYS[-11]:
+            continue
         identity = {"ticker": bar.key, "issuer": f"demo-{market}-{bar.symbol}"}
         bars.append({
             **identity, "date": bar.date.isoformat(), "received_at": receipts[bar.date],
@@ -177,4 +179,5 @@ def write_evidence_demo(output: Path, market: str) -> dict:
         json.dump(evidence, file, indent=2, allow_nan=False)
         file.write("\n")
     return {**_summary(output, market), "format": "evidence", "currency": currency,
+            **({"gap_date": _DAYS[-11].isoformat()} if interrupted else {}),
             "unit_scale": scale, "lot_size": lot, "cost_bps": costs}

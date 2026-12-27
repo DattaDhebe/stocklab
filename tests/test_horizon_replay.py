@@ -30,6 +30,77 @@ class HistoricalHorizonTests(unittest.TestCase):
     def replay(self, *args, day=None):
         return self.invoke("replay-horizons", *self.inputs, "--as-of", day or self.demo["as_of"], *args)
 
+    def test_earlier_exit_recovery_is_a_separate_mature_sample(self):
+        self.create("interrupted")
+        before = {p: p.read_bytes() for p in self.book.iterdir()}
+        base = self.replay("--funded-horizons")
+        options = ["--recover-sales", "--funded-horizons"]
+        replay = self.replay(*options)
+        zero = self.replay(*options, "--detail-limit", "0")
+        self.assertNotEqual(base["evidence_id"], replay["evidence_id"])
+        self.assertEqual(zero["evidence_id"], replay["evidence_id"])
+        self.assertFalse(replay["grading_enabled"] or replay["automatic_promotion"])
+        for name in ("swing", "positional"):
+            self.assertNotIn("recovery", base[name])
+            self.assertEqual(base[name], {k: v for k, v in replay[name].items() if k != "recovery"})
+            recovery = replay[name]["recovery"]
+            self.assertEqual(recovery["comparison"], zero[name]["recovery"]["comparison"])
+            self.assertEqual(recovery["comparison"]["mature"], base[name]["mature"])
+            self.assertFalse(zero[name]["recovery"]["details"])
+            self.assertFalse(zero[name]["recovery"]["last_projections"])
+            self.assertEqual(recovery["comparison"]["interrupted"], base[name]["original"]["excluded_paths"])
+            self.assertEqual(recovery["training"]["released_sales"], 0)
+        section = replay["positional"]["recovery"]
+        normal = section["comparison"]["normal"]
+        self.assertEqual(normal["expanded"]["completed"] - normal["original"]["completed"], 4)
+        for cost, closed in (("normal", 4), ("doubled", 3)):
+            interrupted = section["interrupted"][cost]
+            expanded = section["expanded"][cost]
+            self.assertEqual(interrupted["completed"], closed)
+            self.assertEqual(interrupted["losses"], closed)
+            self.assertEqual(interrupted["states"]["unresolved"], 1)
+            self.assertEqual(expanded["completed"], expanded["benchmark"]["matched"])
+            self.assertEqual(expanded["completed"], closed + base["positional"]["original"][cost]["all"]["completed"])
+            self.assertEqual(expanded["wins"], 0)
+            self.assertEqual(section["comparison"][cost]["expanded"]["models"]["refit"]["profit"]["positive_calls"], 0)
+        self.assertGreater(normal["expanded"]["unresolved"], 0)
+        self.assertEqual(normal["expanded"]["models"]["earlier"], normal["expanded"]["models"]["refit"])
+        self.assertEqual(normal["expanded"]["refit_minus_earlier"]["profit"]["observed"], 0)
+        self.assertEqual(len(section["details"]), section["comparison"]["interrupted"])
+        for row in section["details"]:
+            self.assertEqual(row["first_gap"], self.demo["gap_date"])
+            self.assertLessEqual(row["first_gap"], row["end_date"])
+            if row["normal"]["status"] == "completed":
+                self.assertLess(row["normal"]["day"], row["first_gap"])
+                self.assertEqual(row["normal"]["reason"], "stop")
+        for old, new in zip(base["funded"]["scenarios"], replay["funded"]["scenarios"], strict=True):
+            self.assertEqual(new["original"], old["original"])
+            self.assertEqual(new["confirmed"], old["confirmed"])
+            self.assertEqual(new["refit"]["sales"], old["confirmed"]["sales"])
+        self.assertEqual(before, {p: p.read_bytes() for p in self.book.iterdir()})
+        with self.assertRaisesRegex(ValueError, "horizon-replay"):
+            self.invoke("serve", *self.inputs, "--as-of", self.demo["as_of"], "--recover-sales")
+
+    def test_recovery_does_not_use_a_later_terminal_revision_or_grade_early(self):
+        self.create()
+        pending = self.replay("--recover-sales", day=self.demo["last_signal"])
+        prior = self.replay("--recover-sales")
+        for name in ("swing", "positional"):
+            preview = pending[name]["recovery"]
+            self.assertEqual(preview["comparison"]["mature"], 0)
+            self.assertEqual(preview["last_projections"], prior[name]["recovery"]["last_projections"])
+            self.assertFalse(preview["details"])
+        row = next(v for v in prior["positional"]["details"] if v["original"]["normal"]["status"] == "completed"
+                   and v["original"]["normal"]["day"] < v["end_date"] < self.demo["as_of"])
+        data = json.loads(self.evidence.read_bytes())
+        original = next(b for b in data["bars"] if b["date"] == row["end_date"] and b["ticker"] == row["ticker"])
+        data["bars"].append(dict(original, revision=1, withdrawn=True, received_at=data["sessions"][-1]["open"]))
+        self.evidence.write_text(json.dumps(data))
+        result = self.replay("--recover-sales")["positional"]
+        self.assertGreater(result["coverage_lost"], 0)
+        self.assertFalse(any(r["end_date"] < self.demo["as_of"] for r in result["recovery"]["details"]))
+        self.assertEqual(result["recovery"]["last_projections"], prior["positional"]["recovery"]["last_projections"])
+
     def test_funded_option_pairs_independent_cash_paths_and_leaves_recorded_sales_intact(self):
         self.create()
         base = self.replay("--detail-limit", "0")

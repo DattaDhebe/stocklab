@@ -538,11 +538,12 @@ def review_forecasts(market: EvidenceMarket, book: Path, study_id: str, *,
 
 
 def write_forecast_demo(output: Path, venue: str, *, funded=False, joint=False, stops=False, horizons=False,
-                        replay=False) -> dict:
+                        replay=False, interrupted=False) -> dict:
     """Create a complete fictional book. Accept only the built-in market generator."""
     from .demo import write_evidence_demo
     from .evidence import load_evidence
 
+    replay = replay or interrupted
     _require(not (replay and stops), "Choose one fictional study")
     horizons = horizons or replay
     joint = joint or stops
@@ -555,7 +556,7 @@ def write_forecast_demo(output: Path, venue: str, *, funded=False, joint=False, 
         demo = write_stop_demo(evidence, venue)
         cadence, last_date = HORIZON, demo["as_of"]
     else:
-        demo = write_evidence_demo(evidence, venue)
+        demo = write_evidence_demo(evidence, venue, interrupted=interrupted)
         cadence, last_date = 1, demo["last_date"]
     market = load_evidence(evidence, _day(last_date)).market(selector="full")
     _require(market.evidence._source.profile["synthetic"] is True, "Expected built-in fictional evidence")
@@ -612,6 +613,7 @@ def write_forecast_demo(output: Path, venue: str, *, funded=False, joint=False, 
         _save(path, record)
         _save(receipt, _marker(market, days, i, record, decision))
     return {"synthetic": True, "study_id": result["study_id"], "as_of": last_date,
+            **({"gap_date": demo["gap_date"]} if interrupted else {}),
             **({"first_signal": str(days[base + 1]), "last_signal": str(days[base + windows]),
                 "windows": windows} if replay else {}),
             **({"base": demo["base"], "windows": windows, "first_signal": demo["first_signal"],

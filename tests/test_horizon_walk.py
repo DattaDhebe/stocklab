@@ -16,6 +16,27 @@ VIEW = {"coverage": {"complete": True}, "normal": SALE, "doubled": SALE}
 
 
 class HorizonWalkTests(unittest.TestCase):
+    def test_separate_early_sales_keep_the_full_release_clock_and_date_weight(self):
+        expanded = WalkForward()
+        day = date(2022, 1, 1)
+        end = day + timedelta(days=15)
+        expanded.begin(day)
+        projection = expanded.project(.55, .55, FORECAST)
+        omitted = dict(VIEW, coverage={"complete": False})
+        prefix = {"first_gap": "2022-01-03", "normal": SALE, "doubled": {"status": "unresolved"}}
+        for invalid in (dict(prefix, first_gap="2022-01-02"), dict(prefix, first_gap="2022-01-17")):
+            with self.assertRaises(ValueError):
+                expanded.record(projection, end, omitted, pre_gap=invalid)
+        with self.assertRaises(ValueError):
+            expanded.record(projection, end, VIEW, pre_gap=prefix)
+        expanded.record(projection, end, VIEW)
+        expanded.record(projection, end, omitted, pre_gap=prefix)
+        expanded.record(projection, end, omitted, pre_gap=dict(prefix, normal={"status": "unresolved"}, doubled=SALE))
+        expanded.begin(end)
+        self.assertEqual(expanded.fit.sales, 0)
+        expanded.begin(end + timedelta(days=1))
+        self.assertEqual((expanded.fit.sales, expanded.fit.dates), (2, 1))
+
     def record(self, walk, day, results, days=15):
         walk.begin(day)
         estimates = [walk.project(.55, .55, FORECAST) for _ in results]

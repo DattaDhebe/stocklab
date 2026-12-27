@@ -288,7 +288,7 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
         args = ["--evidence", demo["evidence"], "--as-of", demo["as_of"], "--selector", "full",
                 "--book", demo["book"], "--study-id", demo["study_id"], "--detail-limit", "1"]
         reports = await cli("review-reactions", *args[:6], "--reaction-limit", "1")
-        args.extend(["--funded-horizons", "--peer-momentum"])
+        args.extend(["--funded-horizons", "--peer-momentum", "--recover-sales"])
         expected = await cli("replay-horizons", *args)
         params = StdioServerParameters(command=CLI[0], args=[*CLI[1:], "serve", *args, "--horizon-replay",
                                                            "--reactions", "--reaction-limit", "1"])
@@ -302,6 +302,8 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(reactions.inputSchema["properties"], {})
             self.assertIn("available", reactions.outputSchema["required"])
             self.assertIn("peer_momentum", expected["swing"])
+            self.assertIn("recovery", expected["positional"])
+            self.assertIn("refit_vs_confirmed", expected["funded"]["scenarios"][0])
             tool = next(t for t in tools if t.name == "replay_horizons")
             self.assertIn("funded", tool.outputSchema["required"])
             self.assertEqual(len(expected["funded"]["scenarios"]), 4)

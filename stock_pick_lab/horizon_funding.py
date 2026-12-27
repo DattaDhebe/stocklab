@@ -19,16 +19,22 @@ _STOPS = ("standard", "adverse")
 _REVIEWS = ("first_close", "second_close")
 _BASELINE = ("original", "confirmed")
 _MOMENTUM = ("market", "peers")
+_REFIT = ("confirmed", "refit")
+_JUDGMENTS = {"kept", "abstained", "profit_above_sale_rise", "at_prior", "below_prior", "below_half"}
 
 
-def _check_momentum(rows):
+def _check_judgments(rows, peer_momentum, recover_sales):
     """Validate the shared shortlist before any account can filter a rank away."""
     previous = 0
     for row in rows:
         rank = row.get("rank")
-        _require(type(rank) is int and previous < rank <= 3 and all(
-            type(row.get(k)) is str and row[k].strip() for k in _MOMENTUM
-        ), "Expected ordered original ranks and explicit market and peer judgments")
+        _require(type(rank) is int and previous < rank <= 3, "Expected ordered original ranks")
+        if peer_momentum:
+            _require(all(type(row.get(k)) is str and row[k].strip() for k in _MOMENTUM),
+                     "Expected explicit market and peer judgments")
+        if recover_sales:
+            _require(all(type(row.get(k)) is str and row[k] in _JUDGMENTS for k in ("original", "score", "refit")),
+                     "Expected explicit original, score and refit judgments")
         previous = rank
 
 
@@ -58,7 +64,7 @@ def _cohorts(days, schedule, split):
 
 class _Pair:
     def __init__(self, days, cohort, indexes, horizon, length, costs, terms, capital, scenario, notices, detail,
-                 peer_momentum):
+                 methods):
         allocation, stop, review = scenario
         self.settings = {"cohort": cohort, "horizon": horizon, "costs": costs, "allocation": allocation,
                          "stop": stop, "review": review, "first_signal": str(days[indexes[0]]),
@@ -70,11 +76,21 @@ class _Pair:
         self.due = days[self.end] if self.end < len(days) else None
         self.benchmark = replace(terms, benchmark_gross=capital) if terms.charges else terms
         self.index_open = self.index_close = self.common = self.through = None
+        self.refit_common = None
         self.index_gap = False
         self.books = {
             name: Account(capital, terms, allocation, stop == "adverse", notices, name, detail)
-            for name in (_BASELINE + _MOMENTUM if peer_momentum else _BASELINE)
+            for name in methods
         }
+
+    def _common_close(self, day, names, previous):
+        if any(self.books[name].last != day for name in names):
+            return previous
+        return {"date": str(day), **{
+            name: {"equity": float(self.books[name].equity),
+                   "max_drawdown_pct": float(100 * self.books[name].drawdown),
+                   "completed": len(self.books[name].sales)} for name in names
+        }}
 
     def step(self, i, view, batch, period, opened, cache):
         day = view.as_of
@@ -89,13 +105,10 @@ class _Pair:
                 self.index_close = bar.close
         for book in self.books.values():
             book.close(view)
-        # This prefix belongs to the original confirmation comparison only.
-        if all(self.books[name].last == day for name in _BASELINE):
-            self.common = {"date": str(day), **{
-                name: {"equity": float(self.books[name].equity),
-                       "max_drawdown_pct": float(100 * self.books[name].drawdown),
-                       "completed": len(self.books[name].sales)} for name in _BASELINE
-            }}
+        # A halt in a third account must not shorten either pair's known history.
+        self.common = self._common_close(day, _BASELINE, self.common)
+        if "refit" in self.books:
+            self.refit_common = self._common_close(day, _REFIT, self.refit_common)
         if i not in self.indexes:
             return
         for book in self.books.values():
@@ -128,6 +141,13 @@ class _Pair:
         if "market" in accounts:
             for before, after in (("original", "market"), ("original", "peers"), ("market", "peers")):
                 extra[f"{after}_vs_{before}"] = self._difference(accounts, before, after)
+        if "refit" in accounts:
+            change = self._difference(accounts, *_REFIT)
+            if change is not None:
+                before, after = (self.books[name] for name in _REFIT)
+                change.update(return_change_pp=float(100 * (after.cash - before.cash) / before.initial),
+                              max_drawdown_change_pp=float(100 * (after.drawdown - before.drawdown)))
+            extra.update(refit_last_common_close=self.refit_common, refit_vs_confirmed=change)
         return {**self.settings, "due": str(self.due) if self.due else None,
                 "complete": complete, "last_common_close": self.common,
                 "cash_return_pct": 0 if complete else None, "benchmark_return_pct": benchmark,
@@ -145,10 +165,12 @@ def _notices(view, path):
 
 @research_arithmetic()
 def compare_accounts(market, schedule, offers, lengths, terms, capital, options, detail_limit, opened,
-                     *, original_span=None, replay_id=None, peer_momentum=False):
-    """Replay the original and confirmed batches, optionally with independent context selectors."""
+                     *, original_span=None, replay_id=None, peer_momentum=False, recover_sales=False):
+    """Replay the original and confirmed batches, optionally adding peer and refit accounts."""
     _require(isinstance(options, FundingOptions) and schedule, "Expected a planned funded comparison")
     _require(type(peer_momentum) is bool, "Expected an explicit peer momentum flag")
+    _require(type(recover_sales) is bool, "Expected an explicit sale recovery flag")
+    methods = _BASELINE + (_MOMENTUM if peer_momentum else ()) + (("refit",) if recover_sales else ())
     days = tuple(market.evidence._source.calendar)
     if original_span is not None:
         days = days[:schedule[0] + original_span]
@@ -159,7 +181,7 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
     initial = _decimal(capital)
     pairs = [
         _Pair(days, group, dates, name, length, cost, model, initial, variant, active[variant[2]],
-              detail_limit if variant == primary else 0, peer_momentum)
+              detail_limit if variant == primary else 0, methods)
         for group, dates in cohorts.items() for name, length in lengths.items()
         for cost, model in terms.items() for variant in variants
     ]
@@ -168,10 +190,10 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
         # Project once for all portfolios and discard after this session.
         view = market.at(i).market(market.min_turnover, selector=market.selector)
         periods = {name: days[i + 1:i + length + 1] for name, length in lengths.items()}
-        if peer_momentum:
+        if peer_momentum or recover_sales:
             for name in lengths:
                 if offers[name].get(i) is not None:
-                    _check_momentum(offers[name][i])
+                    _check_judgments(offers[name][i], peer_momentum, recover_sales)
         cache = {}
         for pair in pairs:
             if pair.first <= i <= pair.end:
@@ -200,11 +222,18 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
     }
     if peer_momentum:
         report["peer_momentum"] = True
+    if peer_momentum or recover_sales:
         report["limitations"][1] = (
             "All accounts use original gross estimates and ordinary cost hurdles. Actual costs affect sizing."
         )
         report["limitations"][-1] = (
             "Complete and last_common_close describe original versus confirmed. Each additional comparison "
             "requires both named accounts to finish. Sales before any halt remain descriptive."
+        )
+    if recover_sales:
+        report["recover_sales"] = True
+        report["limitations"].append(
+            "Refit and score confirmations can only veto original offers. Changes are refit minus confirmed. "
+            "The refit_last_common_close field gives the last valuation shared by these two accounts."
         )
     return report

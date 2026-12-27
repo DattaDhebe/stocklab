@@ -111,7 +111,9 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
             full-path exclusions, profitable fills and benchmark matches under both cost assumptions.
             Inspect walk_forward for prior error corrections, training dates and matched sales.
             If peer_momentum is present, compare adjusted subsets with their original forecasts.
-            When funded is present, check both cash accounts and their last common close before
+            For recovery, keep full paths separate from sales before a gap. Report unresolved
+            holdings and separate the effect of adding sales from changing the forecast.
+            When funded is present, check the cash accounts and their last common close before
             reporting the effect of vetoing a purchase.
             """
             return saved_replay

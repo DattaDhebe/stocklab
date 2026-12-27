@@ -268,6 +268,11 @@ def replay_sale(view, row, signal, period, terms, capital, levels) -> dict:
     """Replay one original WATCH offer on a caller-verified historical evidence vintage."""
     _validate(view, row, signal, period, terms, capital, levels)
     view = _outcome_view(view, period[-1])
+    return _simulate(view, row, signal, period, terms, capital, levels)
+
+
+def _simulate(view, row, signal, period, terms, capital, levels, *, interrupt_at=None):
+    """Keep the full maturity clock even if an audit stops before a particular session."""
     position = _Position(view, row, signal, period, terms, capital, levels)
     if terms.bps is None:
         return position.end("costs_unknown")
@@ -278,6 +283,10 @@ def replay_sale(view, row, signal, period, terms, capital, levels) -> dict:
         return position.end("issuer_changed")
     previous = signal
     for day in period:
+        if interrupt_at is not None and day == interrupt_at[0]:
+            position.result["day"] = day.isoformat()
+            reason = "interrupted_holding" if position.shares else "interrupted_before_entry"
+            return position.end(interrupt_at[1] or reason)
         if result := position.session(previous, day, day == period[0], day == period[-1]):
             return result
         previous = day

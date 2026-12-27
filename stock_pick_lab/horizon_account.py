@@ -57,8 +57,8 @@ class Account:
         self.initial = self.cash = self.equity = self.peak = initial
         self.terms, self.allocation = terms, allocation
         self.adverse, self.notices = adverse, notices
-        self.confirmed = method == "confirmed"
-        self.selection = "original" if self.confirmed else method
+        self.confirmation = {"confirmed": "score", "refit": "refit"}.get(method)
+        self.selection = "original" if self.confirmation else method
         self.lots, self.sales = [], []
         self.halt = self.last = None
         self.suspended = False
@@ -151,12 +151,12 @@ class Account:
             self.considered += 1
             if self._flag(row, day):
                 reason = "issuer_notice"
-            # Confirmation only vetoes an original offer. The two optional
-            # selectors can also admit a rejected name at its original rank.
+            # Either confirmation may veto an original offer. Only the
+            # independent momentum selectors may admit an original rejection.
             elif row[self.selection] != "kept":
                 reason = self.selection + "_rejection"
-            elif self.confirmed and row["score"] != "kept":
-                reason = "confirmation_veto"
+            elif self.confirmation and row[self.confirmation] != "kept":
+                reason = "confirmation_veto" if self.confirmation == "score" else "refit_veto"
             elif self.suspended:
                 reason = "drawdown_limit"
             else:

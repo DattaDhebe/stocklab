@@ -89,26 +89,36 @@ class WalkForward:
         return _Decision(self._day, self._last_release, fit["sales"], fit["dates"], status, x, models)
 
     @research_arithmetic()
-    def record(self, decision, terminal, original):
+    def record(self, decision, terminal, original, *, pre_gap=None):
         """Queue ordinary original errors and score both cost cases on matched sales."""
         _require(decision.day == self._day and type(terminal) is date and terminal > self._day,
                  "Wrong signal or terminal date")
+        complete = original["coverage"]["complete"]
+        if pre_gap is not None:
+            gap = date.fromisoformat(pre_gap["first_gap"])
+            _require(not complete and decision.day < gap <= terminal, "Unexpected interruption date")
+            for cost in _COSTS:
+                result = pre_gap[cost]
+                if result["status"] == "completed":
+                    _require(decision.day < date.fromisoformat(result["day"]) < gap,
+                             "Sale must precede the interruption")
         if self._end is None:
             _require(not self._waiting or self._waiting[-1][0] < terminal, "Reversed terminal dates")
             self._end = terminal
         _require(terminal == self._end, "Different terminal dates in one batch")
         self._states[decision.status] += 1
-        if not decision.models or not original["coverage"]["complete"]:
+        if not decision.models or not complete and pre_gap is None:
             return
+        outcomes = original if complete else pre_gap
         if decision.status == "adjusted":
             name = str(self._day.year)
             if name not in self._years:
                 self._years[name] = _comparisons()
             for cost in _COSTS:
-                if original[cost]["status"] == "completed":
+                if outcomes[cost]["status"] == "completed":
                     for groups in (self._overall, self._years[name]):
-                        groups[cost].add(decision.models, original[cost])
-        sale = original["normal"]
+                        groups[cost].add(decision.models, outcomes[cost])
+        sale = outcomes["normal"]
         if sale["status"] == "completed":
             # Future training always uses the uncorrected forecast's residual.
             raw = decision.models["original"]

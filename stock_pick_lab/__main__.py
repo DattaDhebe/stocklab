@@ -49,7 +49,8 @@ def parser():
     demo.add_argument("--output", type=Path, required=True)
     demo.add_argument("--market", choices=DEMO_MARKETS, default="india")
     demo.add_argument("--format", choices=("csv", "evidence", "forecasts", "funded", "joint", "intraday",
-                                          "stops", "stop-controls", "horizons", "horizon-replay", "quotes", "sales"),
+                                          "stops", "stop-controls", "horizons", "horizon-replay", "interrupted",
+                                          "quotes", "sales"),
                       default="csv")
     minutes = commands.add_parser("audit-intraday", help="Verify a recorded setup against local minute bars")
     minutes.add_argument("--input", type=Path, required=True)
@@ -155,6 +156,8 @@ def parser():
                              help="Local book of simulated fill receipts")
             sub.add_argument("--sales-limit", type=int, help="Latest 0 to 100 lots (default 20)")
         if name in {"replay-horizons", "serve"}:
+            sub.add_argument("--recover-sales", action="store_true",
+                             help="Compare completed sales before a later price gap on a separate historical sample")
             sub.add_argument("--peer-momentum", action="store_true",
                              help="Compare frozen forecasts with prior market and peer momentum corrections")
             sub.add_argument("--funded-horizons", action="store_true",
@@ -273,11 +276,13 @@ def run(args):
         if args.format == "quotes":
             from .quotes import write_quote_demo
             return write_quote_demo(args.output, args.market)
-        if args.format in ("forecasts", "funded", "joint", "stop-controls", "horizons", "horizon-replay"):
+        if args.format in ("forecasts", "funded", "joint", "stop-controls", "horizons", "horizon-replay",
+                           "interrupted"):
             from .forecasts import write_forecast_demo
             return write_forecast_demo(args.output, args.market, funded=args.format == "funded",
                                        joint=args.format == "joint", stops=args.format == "stop-controls",
-                                       horizons=args.format == "horizons", replay=args.format == "horizon-replay")
+                                       horizons=args.format == "horizons", replay=args.format == "horizon-replay",
+                                       interrupted=args.format == "interrupted")
         if args.format == "intraday":
             from .intraday import demo_intraday
             data = demo_intraday(args.market)
@@ -425,12 +430,13 @@ def run(args):
             from .horizon_replay import replay_horizons
             comparison = replay_horizons(market, history, reservation_set_id=args.reservation_set_id,
                                          funding=funding, peer_momentum=args.peer_momentum,
+                                         recover_sales=args.recover_sales,
                                          detail_limit=args.detail_limit if args.detail_limit is not None else 20)
             if args.command == "replay-horizons":
                 return comparison
         if args.command == "serve":
             if comparison is None and (args.detail_limit is not None or args.reservation_set_id is not None
-                                       or args.peer_momentum):
+                                       or args.peer_momentum or args.recover_sales):
                 raise ValueError("Specify --horizon-replay with historical replay settings")
             return serve(market, evaluate(market, args.snapshot) if args.snapshot else None,
                          history=history, quotes=quotes, horizon_replay=comparison, reactions=reactions, sales=sales)

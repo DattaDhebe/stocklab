@@ -75,6 +75,50 @@ class ForecastStatusTests(unittest.TestCase):
             self.assertFalse(self.status(253, *inputs)["preflight"]["ready"])
         self.assertEqual(baseline, {p: p.read_bytes() for p in case.book.iterdir()})
 
+    def test_exclusive_opening_buffer_wins_a_tie_with_snapshot_expiry(self):
+        case = self.case
+        index = 253
+        market = case.view(index)
+        deadline = market.evidence._source.calendar[case.days[index + 1]].opening - timedelta(seconds=30)
+        before = deadline - timedelta(microseconds=1)
+        capture = deadline - timedelta(seconds=300)
+        snapshot, request = case.inputs(index)
+        data = forecasts._record(market, market.as_of, capture.isoformat(), 3, 5, None, economic=True)
+        snapshot.write_text(json.dumps(data))
+        payload = json.loads(request.read_bytes())
+        request.write_text(json.dumps(dict(payload, record_sha256=data["record_sha256"])))
+        with patch.object(forecasts, "_now", return_value=before):
+            self.assertTrue(self.status(index, snapshot, request)["preflight"]["ready"])
+        with patch.object(forecasts, "_now", return_value=deadline):
+            check = self.status(index, snapshot, request)["preflight"]
+            self.assertFalse(check["ready"])
+            self.assertEqual(check["blocked_by"], ["opening_buffer"])
+        with (patch.object(forecasts, "_now", side_effect=[before, before, deadline]),
+              self.assertRaisesRegex(ValueError, "deadline")):
+            forecasts.reserve_forecast(market, case.book, case.study_id, snapshot, request)
+        self.assertTrue(list(case.book.glob("*.pending")))
+        with self.assertRaises(ValueError):
+            case.review()
+
+    def test_recomputed_checksum_cannot_authorize_ambiguous_completion_times(self):
+        case = self.case
+        case.reserve(253)
+        path, = case.book.glob("*.receipt.json")
+        marker = json.loads(path.read_bytes())
+        marker.pop("receipt_sha256")
+        prefix = marker["completed_utc"].split("+")[0].split(".")[0]
+        for suffix in (".000000001+00:00", ".0000000+00:00", "+00:60"):
+            with self.subTest(suffix=suffix):
+                replacement = dict(marker, completed_utc=prefix + suffix)
+                replacement["receipt_sha256"] = forecasts._digest(replacement)
+                path.write_text(json.dumps(replacement))
+                with self.assertRaises(ValueError):
+                    self.status(253)
+                with self.assertRaises(ValueError):
+                    case.reserve(253)
+                with self.assertRaises(ValueError):
+                    case.review()
+
     def test_an_open_slot_with_a_late_bar_is_still_a_data_gap(self):
         case = self.case
         case.data["bars"][506]["received_at"] = case.data["sessions"][254]["decision"]

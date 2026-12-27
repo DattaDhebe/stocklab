@@ -194,7 +194,13 @@ ask the following with the same tool enabled.
 > missing sessions or unresolved outcomes. Keep the original call visible.
 
 Add `--peer-momentum` to compare [market and peer adjustments](horizons.md#test-market-and-peer-momentum).
-Both replay options can run alongside `--reactions` and `--paper-sales`.
+Add `--recover-sales` for [exits before a price interruption](recovery.md).
+These options work together and alongside `--reactions` and `--paper-sales`.
+
+> Did a gap later in the window exclude any earlier losses? Separate
+> resolved exits, known refusals and positions still open. Compare the
+> old and revised estimates on the same sales. Did the change affect
+> any funded positions after costs?
 
 > Did yesterday's market and peer moves help predict whether a stock
 > would rise or make money? Show which peers qualified, which forecasts

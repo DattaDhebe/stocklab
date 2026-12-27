@@ -226,6 +226,10 @@ This report cannot establish forward accuracy or authorize a model change.
 To see how overlapping purchases compete for the same cash, add
 `--funded-horizons` and read the [separate account comparison](confirmation.md).
 
+If a price gap after a sale removed it from the original sample, use the
+optional [pre-gap sale review](recovery.md). This leaves both existing
+summaries intact and keeps unresolved positions visible.
+
 ## Learn from earlier forecast errors
 
 The historical replay compares each recorded estimate with two adjustments

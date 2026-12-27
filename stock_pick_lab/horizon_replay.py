@@ -12,6 +12,7 @@ from .history import ForecastHistory
 from .horizon_coverage import coverage, window_views
 from .horizon_funding import FundingOptions, compare_accounts
 from .horizon_metrics import summarize
+from .horizon_recovery import Recovery
 from .horizon_sale import replay_sale
 from .horizon_walk import WalkForward
 from .peer_context import peer_context
@@ -59,7 +60,7 @@ class _Vintage:
 
 
 class _Period:
-    def __init__(self, length, detail_limit, peer_momentum=False):
+    def __init__(self, length, detail_limit, peer_momentum=False, recover_sales=False):
         self.length = length
         self.views = {v: _Vintage() for v in _VIEWS}
         self.details = deque(maxlen=detail_limit)
@@ -68,6 +69,7 @@ class _Period:
         self.identifiers = []
         self.outside_calendar = 0
         self.walk = WalkForward()
+        self.recovery = Recovery(detail_limit) if recover_sales else None
         self.preview = []
         self.peer_walk = PeerWalk() if peer_momentum else None
         self.peer_comparison = PeerComparison() if peer_momentum else None
@@ -76,6 +78,8 @@ class _Period:
 
     def begin(self, day):
         self.walk.begin(day)
+        if self.recovery:
+            self.recovery.begin(day)
         self.preview.clear()
         if self.peer_walk:
             self.peer_walk.begin(day)
@@ -116,6 +120,8 @@ class _Period:
             "detail_digest": _digest(self.identifiers),
             "details_omitted": self.mature - len(self.details), "details": list(self.details),
         }
+        if self.recovery:
+            result["recovery"] = self.recovery.report()
         if self.peer_walk:
             result["peer_momentum"] = {
                 **self.peer_walk.report(), "comparison": self.peer_comparison.report(),
@@ -157,6 +163,7 @@ def _observe(market, i, name, audit, ranked, terms, history, batches, context):
         return
     day = market.sessions[i]
     projected = {}
+    refits = {}
     peer_decisions = {}
     if batches is not None:
         batches[i] = []
@@ -164,11 +171,16 @@ def _observe(market, i, name, audit, ranked, terms, history, batches, context):
         estimate = audit.walk.project(prediction.probability, history._prior, dict(prediction.horizons[name]))
         projected[rank] = estimate
         judgments = {}
+        if audit.recovery:
+            refit = audit.recovery.project(rank, row, prediction.probability, history._prior,
+                                           dict(prediction.horizons[name]), estimate)
+            refits[rank] = refit
+            judgments["refit"] = refit.models["score"]["judgment"] if refit.models else "abstained"
         if audit.peer_walk:
             decision, report = audit.project_context(row, rank, dict(prediction.horizons[name]), context)
             peer_decisions[rank] = decision, report
-            judgments = {key: decision.models[key]["judgment"] if decision.models else "abstained"
-                         for key in ("market", "peers")}
+            judgments.update({key: decision.models[key]["judgment"] if decision.models else "abstained"
+                              for key in ("market", "peers")})
         if batches is not None:
             original = prediction.horizons[name]
             # Save the original expected return. The second opinion may veto
@@ -203,6 +215,8 @@ def _observe(market, i, name, audit, ranked, terms, history, batches, context):
                           **{cost: replay_sale(view, row, day, period, model, capital, levels)
                              for cost, model in terms.items()}}
         audit.walk.record(projected[rank], period[-1], entry["original"])
+        if audit.recovery:
+            audit.recovery.observe(original, row, period, terms, capital, levels, entry, projected[rank], refits[rank])
         if audit.peer_walk:
             decision, entry["peer_momentum"] = peer_decisions[rank]
             audit.peer_walk.record(decision, period[-1], entry["original"])
@@ -213,12 +227,13 @@ def _observe(market, i, name, audit, ranked, terms, history, batches, context):
 @research_arithmetic()
 def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_limit: int = 20,
                     reservation_set_id: str | None = None, funding: FundingOptions | None = None,
-                    peer_momentum: bool = False) -> dict:
+                    peer_momentum: bool = False, recover_sales: bool = False) -> dict:
     """Check original ranked names on two historical evidence vintages. No change to forward grades."""
     _require(isinstance(market, EvidenceMarket) and isinstance(history, ForecastHistory)
              and history.horizon_models_id, "Supply a dated book with frozen horizon forecasts")
     _require(type(detail_limit) is int and 0 <= detail_limit <= 100, "Choose 0 to 100 details per horizon")
     _require(type(peer_momentum) is bool, "Expected an explicit peer momentum flag")
+    _require(type(recover_sales) is bool, "Expected an explicit sale recovery flag")
     market = market.reproject()
     history.check_horizon_calendar(market)
     dates = market.sessions
@@ -227,7 +242,7 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
     _require(reservation_set_id is None or reservation_set_id == inventory, "Changed reservation set")
     capital = history.study_capital
     terms = {name: _terms(market, None, capital, j) for j, name in enumerate(_COSTS, 1)}
-    periods = {name: _Period(length, detail_limit, peer_momentum) for name, length in _PERIODS.items()}
+    periods = {name: _Period(length, detail_limit, peer_momentum, recover_sales) for name, length in _PERIODS.items()}
     batches = {name: {} for name in periods} if funding is not None else {}
     gaps, missing, empty = [], [], []
     for i in history._schedule:
@@ -260,6 +275,9 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
     if peer_momentum:
         identifier = _digest([identifier, "peer_momentum",
                               {name: r["peer_momentum"]["projection_digest"] for name, r in reports.items()}])
+    if recover_sales:
+        identifier = _digest([identifier, "recover_sales",
+                              {name: r["recovery"]["audit_id"] for name, r in reports.items()}])
     report = {
         "kind": "historical_horizon_replay", "context": context, "implementation": pin,
         "study_id": history.study_id, "horizon_models_id": history.horizon_models_id,
@@ -275,7 +293,7 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
         "limitations": [
             "Historical independent simulations only. Prior forward grades are unchanged.",
             "Original uses claims by the terminal decision. Latest includes subsequent corrections.",
-            "Only complete price paths enter statistics, even for earlier sales. Review all excluded dispositions.",
+            "Original and latest summaries require complete paths, even for earlier sales. Inspect exclusions.",
             "Daily bars cannot prove execution order or auction liquidity. Overlaps can narrow Wilson intervals.",
             "Independent sale summaries use a budget per listing. Only funded reports measure account drawdown.",
             "The benchmark holds through the full window. Only completed matched results enter its comparison.",
@@ -285,9 +303,13 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
     if peer_momentum:
         report["limitations"].append(
             "Market and peer corrections use earlier normal-cost sales. Inspect fallbacks and matched subsets.")
+    if recover_sales:
+        report["limitations"].append(
+            "Recovery is a separate historical test. Only pre-gap sales can add labels, after scheduled maturity. "
+            "Pending offers can change confirmation counts. Unresolved holdings supply no training outcome.")
     if funding is not None:
         report["funded"] = compare_accounts(market, history.planned_indexes, batches, _PERIODS, terms, capital,
                                              funding, detail_limit, set(history.open_dates),
                                              original_span=history.horizon_calendar_sessions,
-                                             replay_id=identifier, peer_momentum=peer_momentum)
+                                             replay_id=identifier, peer_momentum=peer_momentum, recover_sales=recover_sales)
     return report

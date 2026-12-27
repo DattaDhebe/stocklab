@@ -29,11 +29,12 @@ def offer(view, i, *, original="kept", score="kept"):
     return dict(row, rank=1, levels=levels, original=original, score=score, expected_gross=.1)
 
 
-def compare(view, batches, *, schedules=None, cutoff_dates=(), detail=10, peer_momentum=False, **kwargs):
+def compare(view, batches, *, schedules=None, cutoff_dates=(), detail=10, peer_momentum=False,
+            recover_sales=False, **kwargs):
     terms = {name: _terms(view, None, 100000, j) for j, name in enumerate(("normal", "doubled"), 1)}
     return compare_accounts(view, tuple(batches) if schedules is None else schedules, {"swing": batches},
                             {"swing": 15}, terms, 100000, FundingOptions(**kwargs), detail, set(cutoff_dates),
-                            peer_momentum=peer_momentum)
+                            peer_momentum=peer_momentum, recover_sales=recover_sales)
 
 
 class SharedAccountTests(unittest.TestCase):
@@ -41,6 +42,120 @@ class SharedAccountTests(unittest.TestCase):
         self.data = fixture(count=270)
         self.view = market(self.data)
         self.a, self.b = offer(self.view, 252), offer(self.view, 253)
+
+    def test_refit_is_a_separate_veto_without_changing_the_existing_comparisons(self):
+        first = dict(self.a, rank=2, score="below_prior", refit="kept", market="kept", peers="below_half")
+        second = dict(self.b, refit="abstained", market="below_half", peers="kept")
+        rejected = dict(offer(self.view, 254), original="at_prior", refit="kept", market="kept", peers="kept")
+        batches = {252: [first], 253: [second], 254: [rejected]}
+        control = compare(self.view, batches, peer_momentum=True)
+        self.assertNotIn("recover_sales", control)
+        self.assertNotIn("refit", control["scenarios"][0])
+        self.assertNotIn("refit_last_common_close", control["scenarios"][0])
+        result = compare(self.view, batches, peer_momentum=True, recover_sales=True)
+        self.assertTrue(result["recover_sales"])
+        json.dumps(result, allow_nan=False)
+        self.assertNotEqual(control["comparison_id"], result["comparison_id"])
+        hidden = compare(self.view, batches, peer_momentum=True, recover_sales=True, detail=0)
+        self.assertEqual(hidden["comparison_id"], result["comparison_id"])
+        for case, old in zip(result["scenarios"], control["scenarios"], strict=True):
+            self.assertEqual({k: case[k] for k in old}, old)
+            base, refit = case["confirmed"], case["refit"]
+            self.assertEqual(refit["reasons"], {"refit_veto": 1, "original_rejection": 1})
+            self.assertEqual(refit["last_events"][0]["rank"], 2)
+            self.assertEqual(refit["last_events"][0]["expected_gross"], first["expected_gross"])
+            self.assertEqual(refit["sales"]["completed"], 1)
+            self.assertEqual(refit["ending_cash"], case["original"]["ending_cash"])
+            self.assertGreater(refit["mean_exposure_pct"], 0)
+            self.assertAlmostEqual(refit["excess_vs_benchmark_pp"], refit["return_pct"] - case["benchmark_return_pct"])
+            pair = case["refit_vs_confirmed"]
+            self.assertEqual((pair["added"]["completed"], pair["removed"]["completed"]), (1, 1))
+            self.assertAlmostEqual(pair["net_change"], refit["ending_cash"] - base["ending_cash"])
+            self.assertAlmostEqual(pair["return_change_pp"], refit["return_pct"] - base["return_pct"])
+            self.assertAlmostEqual(pair["max_drawdown_change_pp"],
+                                   refit["max_drawdown_pct"] - base["max_drawdown_pct"])
+            last = case["refit_last_common_close"]
+            self.assertEqual(last["date"], case["due"])
+            self.assertEqual(last["confirmed"], case["last_common_close"]["confirmed"])
+            self.assertEqual(last["refit"]["equity"], refit["ending_cash"])
+        first["refit"] = "below_half"
+        changed = compare(self.view, batches, peer_momentum=True, recover_sales=True)
+        self.assertNotEqual(changed["comparison_id"], result["comparison_id"])
+
+    def test_refit_unresolved_sale_cannot_block_the_original_pair_or_release_a_partial_change(self):
+        # Only the refit account admits the second offer and holds it through day 268.
+        self.data["bars"][2 * 268]["received_at"] = self.data["sessions"][269]["open"]
+        view = market(self.data)
+        batches = {252: [dict(self.a, refit="below_half")], 253: [dict(self.b, refit="kept")]}
+        for case in compare(view, batches, recover_sales=True)["scenarios"]:
+            self.assertTrue(case["complete"])
+            self.assertIsNotNone(case["difference"])
+            self.assertEqual(case["last_common_close"]["date"], self.data["sessions"][268]["date"])
+            self.assertEqual(case["refit_last_common_close"]["date"], self.data["sessions"][267]["date"])
+            self.assertEqual(case["refit"]["unresolved"], 1)
+            self.assertIsNone(case["refit"]["ending_cash"])
+            self.assertIsNone(case["refit_vs_confirmed"])
+
+    def test_both_confirmations_can_finish_after_an_original_only_halt(self):
+        self.data["bars"][254 * 2]["received_at"] = self.data["sessions"][255]["open"]
+        view = market(self.data)
+        batches = {252: [dict(self.a, score="below_prior", refit="profit_above_sale_rise")]}
+        for case in compare(view, batches, recover_sales=True)["scenarios"]:
+            self.assertIsNone(case["difference"])
+            self.assertEqual(case["last_common_close"]["date"], self.data["sessions"][253]["date"])
+            self.assertEqual(case["refit_last_common_close"]["date"], case["due"])
+            self.assertEqual(case["refit_vs_confirmed"]["net_change"], 0)
+            self.assertIsNone(case["refit"]["sales"]["net_win_rate_pct"])
+
+    def test_refit_cannot_change_the_cost_hurdle_or_bypass_missing_or_pending_signals(self):
+        batches = {252: [dict(self.a, refit="kept", expected_gross=0, refit_gross=.25)]}
+        for case in compare(self.view, batches, recover_sales=True)["scenarios"]:
+            self.assertEqual(case["refit"]["reasons"], {"cost_hurdle": 1})
+        for view, schedule in ((market(self.data, 255), (252,)), (self.view, (252, 253))):
+            for case in compare(view, batches, recover_sales=True, schedules=schedule)["scenarios"]:
+                self.assertIsNone(case["refit_vs_confirmed"])
+                self.assertIsNone(case["refit"]["ending_cash"])
+                self.assertIsNone(case["refit"]["max_drawdown_pct"])
+
+    def test_refit_requires_valid_original_ranks_and_explicit_decisions_even_on_rejections(self):
+        rejected = dict(self.a, original="below_prior", refit="kept")
+        with self.assertRaises(ValueError):
+            compare(self.view, {252: [rejected]}, recover_sales=1)
+        for invalid in (self.a, dict(rejected, rank=4), dict(rejected, refit=""), dict(rejected, refit=None),
+                        dict(rejected, refit="keep"), dict(rejected, refit=True), dict(rejected, score="missing"),
+                        dict(rejected, original="recovered")):
+            with self.subTest(invalid=invalid.get("refit")), self.assertRaises(ValueError):
+                compare(self.view, {252: [invalid]}, recover_sales=True)
+        with self.assertRaises(ValueError):
+            compare(self.view, {252: [rejected, rejected]}, recover_sales=True)
+
+    def test_refit_and_confirmed_share_issuer_review_timing_in_both_horizon_grids(self):
+        view = market(fixture(count=345))
+        terms = {key: _terms(view, None, 100000, j) for j, key in enumerate(("normal", "doubled"), 1)}
+        batches = {i: [dict(offer(view, i), refit="kept")] for i in (252, 253)}
+        periods = {"swing": 15, "positional": 90}
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "notices.json"
+            available = self.data["sessions"][252]["open"]
+            note = {"id": "warning", "ticker": self.a["ticker"], "issuer": self.a["issuer"],
+                    "published_at": available, "received_at": available, "through": str(view.sessions[257])}
+            header = {k: self.data[k] for k in ("exchange", "source_id", "calendar_id")}
+            path.write_text(json.dumps(dict(header, format=1, notices=[note])))
+            options = FundingOptions(notices=path, split_on=view.sessions[253], grid=True)
+            result = compare_accounts(view, tuple(batches), dict.fromkeys(periods, batches), periods, terms,
+                                      100000, options, 5, set(), recover_sales=True)
+        self.assertEqual(len(result["scenarios"]), 96)
+        for case in result["scenarios"]:
+            self.assertEqual(case["refit"], case["confirmed"])
+            self.assertEqual(case["refit_vs_confirmed"]["net_change"], 0)
+            self.assertEqual(case["refit_vs_confirmed"]["max_drawdown_change_pp"], 0)
+            self.assertEqual(case["refit_last_common_close"]["date"], case["due"])
+            if case["cohort"] == "earlier":
+                self.assertEqual(case["refit"]["sales"]["exit_counts"], {"issuer_notice_exit": 1})
+            elif case["review"] == "first_close":
+                self.assertEqual(case["refit"]["reasons"], {"issuer_notice": 1})
+            else:
+                self.assertEqual(case["refit"]["reserved"], 1)
 
     def test_completed_events_reconcile_income_once_without_changing_lot_cash(self):
         dates = self.data["sessions"]
