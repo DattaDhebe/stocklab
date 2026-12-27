@@ -24,6 +24,8 @@ Read `forecast_window_at_load` before interpreting an absent score. An open wind
 - For recent reports, try `updated="either", compare_sessions=5`. Explain review times, revisions and contrary evidence. Compare the separate votes under `basis="combined"`. An improved signal can reflect missing evidence.
 - For declines, use `direction="fall"`. Report rejection reasons. Show long levels only when supplied. Distinguish conditional size from a fill. Compare the target, flat sale, stop, gap below stop, refused opening and blocked exit at both cost levels. Keep unknown losses unknown.
 - Separate `previous` from `last_mature`. Give both dates when the previous signal is pending. Use `prior_accuracy="correct", prior_result="loss"` for correct direction calls that lost money. Check the simulated exit and costs. A non-call earns no trading result.
+- With a separate `profit_reference`, use `profit_filter="kept"` or `"removed"` to inspect the original three before sizing. Compare `profit_change_pp`, `sale_rise_change_pp` and `forecast_change_pp`. Report the original rank and the frozen prior. A passing estimate still needs an actual simulated fill. Never substitute a price score for the probability of profit.
+- When a funded forecast audit is available, check `funded_profit.blocked_by`, maturity, costs and the last common window. Explain how omitted, shared and added sales affected both cash paths. Distinguish model abstentions, missing scores and unfilled positions.
 - Read `track_record` as a historical diagnostic. Include mature, missing and pending windows, baseline performance, positive calls, net results and review reasons. The last elapsed window may overlap this sample. Never add it again or change a model based on this view.
 
 ## Practice

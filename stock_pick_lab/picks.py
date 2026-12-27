@@ -21,6 +21,8 @@ CHANGES = ("any", "new", "improved", "weakened", "unchanged", "lost", "unavailab
 UPDATES = ("any", "filing", "news", "either")
 RESULTS = ("any", "win", "loss", "breakeven", "unfilled", "unresolved", "skipped", "non_call", "unavailable")
 ACCURACIES = ("any", "correct", "incorrect", "unknown")
+PROFIT_FILTERS = ("any", "above_prior", "at_or_below_prior", "abstained", "kept", "removed")
+ProfitFilter = Literal["any", "above_prior", "at_or_below_prior", "abstained", "kept", "removed"]
 PriorResult = Literal["any", "win", "loss", "breakeven", "unfilled", "unresolved", "skipped", "non_call", "unavailable"]
 PriorAccuracy = Literal["any", "correct", "incorrect", "unknown"]
 Updated = Literal["any", "filing", "news", "either"]
@@ -93,6 +95,27 @@ def _probability(view):
     return view["forecast"]["probability"] if view and view["forecast"] else None
 
 
+def _profit_match(view, selection, minimum):
+    if selection == "any" and minimum is None:
+        return True
+    item = view["forecast"]
+    if not item or item["status"] == "excluded" or "profit_probability" not in item:
+        return False
+    probability = item["profit_probability"]
+    if minimum is not None and (probability is None or probability < minimum):
+        return False
+    return {"any": True, "above_prior": item["above_profit_prior"] is True,
+            "at_or_below_prior": item["above_profit_prior"] is False,
+            "abstained": probability is None, "kept": item["kept_for_funding"],
+            "removed": item["original_rank"] is not None and not item["kept_for_funding"]}[selection]
+
+
+def _probability_change(now, before, field):
+    current = (now["forecast"] or {}).get(field)
+    previous = (before["forecast"] or {}).get(field) if before else None
+    return round(100 * (current - previous), 10) if current is not None and previous is not None else None
+
+
 def _arrived(item, cutoff):
     if not item or cutoff is None:
         return False
@@ -136,6 +159,7 @@ def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticke
                 limit: int = 5, basis: Basis = "combined", direction: Direction = "any",
                 change: Change = "any", updated: Updated = "any", previous_direction: Direction = "any",
                 prior_accuracy: PriorAccuracy = "any", prior_result: PriorResult = "any",
+                profit_filter: ProfitFilter = "any", min_profit_probability: float | None = None,
                 compare_sessions: int | None = None, report_days: int = 120,
                 news_days: int = 7, min_rise_probability: float | None = None, reward_risk: float = 2.0,
                 capital: float = 100000.0, cost_bps: float | None = None,
@@ -146,6 +170,12 @@ def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticke
     _require(updated in UPDATES, "Unknown report filter")
     _require(previous_direction in DIRECTIONS, "Unknown previous direction filter")
     _require(prior_accuracy in ACCURACIES and prior_result in RESULTS, "Unknown forecast outcome filter")
+    _require(profit_filter in PROFIT_FILTERS, "Unknown profit filter")
+    _require(min_profit_probability is None or type(min_profit_probability) in (float, int)
+             and 0 <= min_profit_probability <= 1, "Use a profit probability from 0 to 1")
+    if profit_filter != "any" or min_profit_probability is not None:
+        _require(history is not None and history.profit_reference is not None,
+                 "Profit filters need a forecast book prepared with a profit reference")
     historical_filter = prior_accuracy != "any" or prior_result != "any"
     _require(not historical_filter or history is not None, "Prior outcomes require a forecast book and study ID")
     _require(compare_sessions is None or type(compare_sessions) is int and 1 <= compare_sessions <= 10000,
@@ -184,10 +214,12 @@ def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticke
             before = None
         if previous_direction != "any" and (not before or previous_direction != before["direction"]):
             continue
-        p, previous_p = _probability(now), _probability(before)
+        if not _profit_match(now, profit_filter, min_profit_probability):
+            continue
+        p = _probability(now)
         if min_rise_probability is not None and (p is None or p < min_rise_probability):
             continue
-        delta = round(100 * (p - previous_p), 10) if p is not None and previous_p is not None else None
+        delta = _probability_change(now, before, "probability")
         movement = _change(now, before, delta)
         if change != "any" and change != movement:
             continue
@@ -197,7 +229,8 @@ def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticke
             continue
         # The default list is a watchlist. Explicit downside, lost and single-ticker
         # queries can also surface non-tradable or excluded names for research.
-        if (key is None and not historical_filter and direction == previous_direction == change == updated == "any"
+        if (key is None and not historical_filter and min_profit_probability is None and profit_filter == "any"
+                and direction == previous_direction == change == updated == "any"
                 and (row["status"] != "WATCH" or now["direction"] == "unavailable")):
             continue
         last = history.last_mature(market, symbol) if historical_filter else None
@@ -209,6 +242,8 @@ def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticke
             "ticker": symbol, "issuer": row.get("issuer"), "current": now, "previous": before,
             "last_mature": last,
             "change": movement, "changed_signals": changed, "forecast_change_pp": delta,
+            "profit_change_pp": _probability_change(now, before, "profit_probability"),
+            "sale_rise_change_pp": _probability_change(now, before, "sale_rise_probability"),
             "added_signals": [k for k in changed if before["signals"][k] is None],
             "lost_signals": [k for k in changed if now["signals"][k] is None],
             "filing_updated": filing, "news_updated": news,
@@ -232,6 +267,7 @@ def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticke
         "filters": {"ticker": key, "limit": limit, "direction": direction, "change": change, "updated": updated,
                     "prior_accuracy": prior_accuracy, "prior_result": prior_result,
                     "previous_direction": previous_direction, "min_rise_probability": min_rise_probability,
+                    "profit_filter": profit_filter, "min_profit_probability": min_profit_probability,
                     "compare_sessions": compare_sessions,
                     "report_days": report_days, "news_days": news_days},
         "previous_date": market.sessions[prior].isoformat() if prior is not None else None,
@@ -239,6 +275,7 @@ def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticke
         "model_id": history.model_id if history else None,
         "forecast_implementation": implementation_pin() if history else None,
         "forecast_window_at_load": dict(history.current_signal) if history and history.current_signal else None,
+        "profit_reference": dict(history.profit_reference) if history and history.profit_reference else None,
         "scenario_inputs": {"capital": capital, "reward_risk": reward_risk, "cost_bps": terms.bps,
                             "gross_move_pct": gross_move_pct},
         "current_gap": gap, "previous_gap": past_gap, "direction_counts": dict(groups),

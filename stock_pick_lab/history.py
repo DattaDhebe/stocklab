@@ -25,6 +25,9 @@ class _Forecast(NamedTuple):
     status: str
     probability: float | None
     sizing: tuple[float, float, int, int] | None
+    profit_probability: float | None
+    sale_rise_probability: float | None
+    original_rank: int | None
 
 
 _Reservation = tuple[str, Mapping[str, _Forecast]]
@@ -85,6 +88,7 @@ class ForecastHistory:
     _schedule: tuple[int, ...]
     _records: Mapping[int, _Reservation]
     current_signal: Mapping[str, str] | None
+    profit_reference: Mapping | None
 
     def _check(self, market, index):
         _require(_stamp(market) == self._market, "Forecast history belongs to a different market or cutoff")
@@ -102,9 +106,21 @@ class ForecastHistory:
         if index not in self._records:
             return {}
         reservation_id, rows = self._records[index]
-        return {ticker: {"issuer": row.issuer, "status": row.status, "probability": row.probability,
-                         "model_id": self.model_id, "reservation_id": reservation_id}
-                for ticker, row in rows.items()}
+        result = {}
+        for ticker, row in rows.items():
+            prediction = {"issuer": row.issuer, "status": row.status, "probability": row.probability,
+                          "model_id": self.model_id, "reservation_id": reservation_id}
+            if self.profit_reference is not None:
+                p = row.profit_probability
+                above = p > self.profit_reference["profit_prior"] if p is not None else None
+                prediction.update(
+                    profit_model_id=self.profit_reference["model_id"],
+                    profit_probability=p, sale_rise_probability=row.sale_rise_probability,
+                    original_rank=row.original_rank, above_profit_prior=above,
+                    kept_for_funding=row.original_rank is not None and above is True,
+                )
+            result[ticker] = prediction
+        return result
 
     @research_arithmetic()
     def last_mature(self, market: EvidenceMarket, ticker: str) -> dict:
@@ -250,13 +266,16 @@ def _review(issuer, counts, direction, economics, cost_bps):
 def _rows(record, labels):
     # Share immutable ticker and issuer strings across dates, scoped to this load.
     scores = record["probabilities"]
+    ranks = {key: i for i, key in enumerate(record["snapshot"]["selected"], 1)}
     for row in record["snapshot"]["candidates"]:
         ticker, issuer = row["ticker"], row["issuer"]
         p = scores.get(ticker)
         status = "excluded" if row["status"] != "WATCH" else "abstained" if p is None else "scored"
         sizing = (row["close"], row["stop"], row["volume"], row["lot_size"]) if p is not None else None
+        sale = record.get("profit_scores", {}).get(ticker, {})
         yield labels.setdefault(ticker, ticker), _Forecast(
-            labels.setdefault(issuer, issuer), status, float(p) if p is not None else None, sizing)
+            labels.setdefault(issuer, issuer), status, float(p) if p is not None else None, sizing,
+            sale.get("profit_probability"), sale.get("sale_rise_probability"), ranks.get(ticker))
 
 
 def load_forecast_history(market: EvidenceMarket, book: Path, study_id: str) -> ForecastHistory:
@@ -281,7 +300,8 @@ def load_forecast_history(market: EvidenceMarket, book: Path, study_id: str) -> 
         current = (MappingProxyType(forecasts._signal(source, days, index, loaded, index in records))
                    if index is not None else None)
         return ForecastHistory(study_id, plan["model_id"], plan["rise_prior"], plan["settings"]["capital"],
-                               stamp, schedule, MappingProxyType(records), current)
+                               stamp, schedule, MappingProxyType(records), current,
+                               MappingProxyType(plan["profit_reference"]) if "profit_reference" in plan else None)
     except ReplayVersionError:
         raise
     except (*forecasts._BAD_INPUT, ValueError, OSError):

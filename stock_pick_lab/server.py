@@ -72,6 +72,7 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
                     direction: picks.Direction = "any", change: picks.Change = "any", updated: picks.Updated = "any",
                     previous_direction: picks.Direction = "any",
                     prior_accuracy: picks.PriorAccuracy = "any", prior_result: picks.PriorResult = "any",
+                    profit_filter: picks.ProfitFilter = "any", min_profit_probability: StrictFloat | None = None,
                     compare_sessions: StrictInt | None = None, report_days: StrictInt = 120, news_days: StrictInt = 7,
                     min_rise_probability: StrictFloat | None = None, reward_risk: StrictFloat = 2.0,
                     capital: StrictFloat = 100000.0, cost_bps: StrictFloat | None = None,
@@ -81,6 +82,7 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
         Use updated for events since the comparison date. Only recorded forecasts have probabilities.
         Prior accuracy and result filter the most recent fully elapsed study window, including missing dates.
         Correct direction and profitable fills are different outcomes.
+        Profit filters need a separate model. Kept and removed refer to the original three before sizing.
         Long setups include illustrative targets, stop-loss and alternative price and cost scenarios.
         Use gross_move_pct to test one assumed percentage move at fixed and resized quantities.
         """
@@ -88,6 +90,7 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
             market, history=history, ticker=ticker, limit=limit, basis=basis, direction=direction, change=change,
             updated=updated, previous_direction=previous_direction, compare_sessions=compare_sessions,
             prior_accuracy=prior_accuracy, prior_result=prior_result,
+            min_profit_probability=min_profit_probability, profit_filter=profit_filter,
             report_days=report_days, news_days=news_days,
             min_rise_probability=min_rise_probability, reward_risk=reward_risk, capital=capital, cost_bps=cost_bps,
             gross_move_pct=gross_move_pct,

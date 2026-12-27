@@ -32,7 +32,8 @@ class ImplementationTests(unittest.TestCase):
         self.assertEqual(baseline, provenance._source_hash(lambda _: b"first\r\nsecond\r\n"))
         expected = {"provenance", "snapshot", "archive", "study", "forecasts", "shortlist",
                     "arithmetic", "charges", "coverage", "data", "direction", "economics", "evidence",
-                    "history", "ranking", "replay", "research", "validation"}
+                    "funding", "history", "profit_metrics", "profit_reference", "ranking", "replay",
+                    "research", "validation"}
         self.assertTrue(expected <= names)
         for changed in names.copy():
             with self.subTest(module=changed):

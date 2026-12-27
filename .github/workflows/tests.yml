@@ -35,6 +35,10 @@ jobs:
           python -c 'import json; s = json.load(open("status.json")); assert s["current"]["state"] == "recorded" and s["pending_outcomes"]'
           stock-pick-lab pick-stocks --evidence practice/demo.evidence.json --selector full --as-of 2025-12-24 --book practice/demo.forecast-book --study-id "$study_id" --basis forecast --previous-direction rise --direction non_rise --limit 1
           stock-pick-lab review-forecasts --evidence practice/demo.evidence.json --selector full --as-of 2025-12-31 --book practice/demo.forecast-book --study-id "$study_id"
+          stock-pick-lab demo --format funded --market us --output funded > funded.json
+          funded_id=$(python -c 'import json; print(json.load(open("funded.json"))["study_id"])')
+          stock-pick-lab review-forecasts --evidence funded/demo.evidence.json --selector full --as-of 2025-12-31 --book funded/demo.forecast-book --study-id "$funded_id" > audit.json
+          python -c 'import json; a = json.load(open("audit.json"))["funded_profit"]; assert a["coverage"]["mature"] == 2 and a["normal"]["sales"]["filtered"]["win_rate"] is None'
           stock-pick-lab compare-strategies --evidence demo.evidence.json --selector full --as-of 2025-12-31
           stock-pick-lab setup --agent codex --skill --apply
           stock-pick-lab setup --agent codex --skill --undo --apply

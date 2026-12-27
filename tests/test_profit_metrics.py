@@ -1,0 +1,181 @@
+"""Synthetic settled sales, independent of any ranking or provider."""
+
+import json
+import math
+import unittest
+from dataclasses import replace
+from datetime import date, timedelta
+from decimal import Decimal, localcontext
+
+from stock_pick_lab.charges import ChargeBill
+from stock_pick_lab.economics import _Fill
+from stock_pick_lab.profit_metrics import reconcile_sales, sales_report
+
+REFERENCE = {"profit_prior": .4, "sale_rise_prior": .6}
+
+
+def sale(offset, net, price, p, q, *, ticker="XNAS:A", issuer="ALPHA"):
+    day = date(2024, 1, 2) + timedelta(days=offset)
+    fill = _Fill(ticker, "completed", "time", day + timedelta(days=7), quantity=10,
+                 entry=Decimal(100), exit=Decimal(price), profit=Decimal(net), outlay=Decimal(1000))
+    scores = {"profit_probability": p, "sale_rise_probability": q}
+    return day, issuer, fill, scores
+
+
+class ProfitMetricsTests(unittest.TestCase):
+    def test_calibration_includes_extreme_probabilities_and_excludes_nulls_per_target(self):
+        rows = [sale(0, "1", "99", 0, None),
+                sale(0, "-1", "101", 1, .8, ticker="XNAS:B", issuer="BETA"),
+                sale(7, "5", "100", .8, .4),
+                sale(14, "3", "105", None, .9)]
+        result = sales_report(rows, REFERENCE)
+        p = result["profit"]
+        self.assertEqual((p["scored"], p["scored_dates"]), (3, 2))
+        self.assertAlmostEqual(p["log_loss"], -(2 * math.log(1e-15) + math.log(.8)) / 3)
+        self.assertAlmostEqual(p["prior"]["log_loss"], -(2 * math.log(.4) + math.log(.6)) / 3)
+        self.assertAlmostEqual(p["always_negative"]["log_loss"], -2 * math.log(1e-15) / 3)
+        self.assertEqual([band["scored"] for band in p["bins"]], [1, 0, 0, 0, 2])
+        self.assertEqual(p["bins"][-1]["mean_probability"], .9)
+        self.assertEqual(p["bins"][-1]["observed"], .5)
+        self.assertIsNone(p["bins"][2]["observed"])
+        self.assertFalse(p["calibration_verified"])
+        self.assertEqual(result["sale_rise"]["scored_dates"], 3)
+        empty = sales_report([], REFERENCE)["profit"]
+        self.assertIsNone(empty["log_loss"])
+        self.assertIsNone(empty["prior"]["log_loss"])
+        self.assertFalse(empty["calibration_verified"])
+        json.dumps(result, allow_nan=False)
+
+    def test_classification_and_all_completed_cash_have_different_denominators(self):
+        rows = [
+            sale(0, "20", "103", .8, None),
+            sale(7, "-5", "100.25", .5, .4),
+            sale(14, "0", "100", .25, .3, ticker="XNAS:B", issuer="BETA"),
+            sale(21, "7", "102", None, .8, ticker="XNAS:B", issuer="BETA"),
+        ]
+        result = sales_report(rows, REFERENCE)
+        self.assertEqual((result["completed"], result["wins"], result["sale_rises"]), (4, 2, 3))
+        self.assertEqual((result["losses"], result["breakeven"]), (1, 1))
+        self.assertEqual(result["win_rate"], .5)
+        self.assertEqual(result["wilson_95_pct"], [15.0039, 84.9961])
+        self.assertEqual((result["net"], result["expectancy"], result["profit_factor"]), (22, 5.5, 5.4))
+        self.assertEqual((result["average_win"], result["average_loss"]), (13.5, -5))
+        self.assertIsNone(result["gross_after_slippage"])
+        self.assertIsNone(result["costs"])
+        self.assertEqual(result["best_listing"]["ticker"], "XNAS:A")
+        self.assertEqual(result["net_excluding_best_listing"], 7)
+        profit, price = result["profit"], result["sale_rise"]
+        self.assertEqual((profit["scored"], profit["abstained"], profit["correct"]), (3, 1, 2))
+        self.assertEqual((profit["positive_calls"], profit["correct_positive_calls"]), (2, 1))
+        self.assertEqual((profit["precision"], profit["recall"]), (.5, 1.))
+        self.assertAlmostEqual(profit["brier"], (.2**2 + .5**2 + .25**2) / 3)
+        self.assertEqual(profit["accuracy"], 2 / 3)
+        self.assertEqual(profit["prior"]["accuracy"], 2 / 3)
+        self.assertAlmostEqual(profit["prior"]["brier"], (.6**2 + 2 * .4**2) / 3)
+        self.assertEqual(price["always_negative"]["accuracy"], 1 / 3)
+        self.assertEqual(price["always_negative"]["brier"], 2 / 3)
+        self.assertEqual((price["positive_calls"], price["correct_positive_calls"]), (1, 1))
+        self.assertEqual((price["precision"], price["recall"]), (1, .5))
+        self.assertEqual(price["prior"]["accuracy"], 2 / 3)
+        self.assertFalse(result["verified_accuracy"])
+        self.assertFalse(result["automatic_promotion"])
+        json.dumps(result, allow_nan=False)
+
+    def test_split_adjusted_rise_and_distribution_do_not_determine_net_labels(self):
+        up = sale(0, "-1", "50.10", .3, .5)
+        up[2].sale_above_entry = True
+        up[2].gross_pnl = Decimal("2.00")
+        down = sale(7, "1.50", "99.95", .9, .1)
+        down[2].sale_above_entry = False
+        down[2].gross_pnl = Decimal("2.25")
+        result = sales_report([up, down], REFERENCE)
+        self.assertEqual(result["profit"]["accuracy"], 1)
+        self.assertEqual(result["sale_rise"]["accuracy"], 1)
+        self.assertEqual((result["gross_after_slippage"], result["costs"], result["net"]), (4.25, 3.75, .5))
+
+    def test_itemized_bill_fallback_never_extrapolates_to_unbilled_sales(self):
+        row = sale(0, "9", "101", .7, .5)
+        row[2].buy_charges = ChargeBill((("fee", Decimal(".3")),), Decimal(".3"))
+        row[2].sell_charges = ChargeBill((("tax", Decimal(".7")),), Decimal(".7"))
+        result = sales_report([row], REFERENCE)
+        self.assertEqual((result["costs"], result["gross_after_slippage"]), (1, 10))
+        self.assertIsNone(result["profit_factor"])
+        mixed = sales_report([row, sale(7, "0", "100", None, None)], REFERENCE)
+        self.assertIsNone(mixed["gross_after_slippage"])
+        self.assertIsNone(mixed["costs"])
+
+    def test_empty_abstained_and_all_non_calls_never_claim_precision(self):
+        empty = sales_report([], REFERENCE)
+        for key in ("win_rate", "wilson_95_pct", "average_loss", "average_win", "profit_factor",
+                    "expectancy", "net_excluding_best_listing"):
+            self.assertIsNone(empty[key])
+        rows = [sale(0, "-10", "99", None, .1), sale(7, "5", "101", None, .3)]
+        report = sales_report(rows, REFERENCE)
+        self.assertEqual(report["win_rate"], .5)
+        self.assertEqual(report["profit"]["abstained"], 2)
+        for key in ("accuracy", "brier", "precision", "recall"):
+            self.assertIsNone(report["profit"][key])
+        self.assertIsNone(report["profit"]["prior"]["brier"])
+        self.assertIsNone(report["sale_rise"]["precision"])
+        self.assertEqual(report["sale_rise"]["recall"], 0)
+
+    def test_bridge_matches_signal_listing_and_issuer_and_resizes_shared_sales(self):
+        original = [sale(0, "-3", "101", .4, .8),
+                    sale(0, "5", "102", .401, .6, ticker="XNAS:B", issuer="BETA"),
+                    sale(14, "-2", "100", None, None)]
+        filtered = [sale(0, "9", "102", .401, .6, ticker="XNAS:B", issuer="BETA"),
+                    sale(21, "1", "101", .93, .7)]
+        result = reconcile_sales(original, filtered, REFERENCE)
+        self.assertEqual((result["original_net"], result["filtered_net"], result["net_effect"]), (0, 10, 10))
+        for bucket, size, expected in (("omitted", 2, 5), ("shared", 1, 4), ("added", 1, 1)):
+            self.assertEqual(result[bucket]["count"], size)
+            self.assertEqual(result[bucket]["net_effect"], expected)
+        for name, expected in (("above_prior", 5), ("other", -3), ("abstained", -2)):
+            group = result["by_profit_prior"][name]
+            self.assertEqual((group["completed"], group["net"]), (1, expected))
+        self.assertEqual(result, reconcile_sales(original[::-1], filtered[::-1], REFERENCE))
+        self.assertEqual(reconcile_sales([], [], REFERENCE)["net_effect"], 0)
+
+    def test_decimal_bridge_precedes_conversion_even_with_low_host_precision(self):
+        row = sale(0, "1000000000000000.03", "101", .5, .5)
+        later = sale(0, "1000000000000000.05", "101", .5, .5)
+        with localcontext() as context:
+            context.prec = 4
+            bridge = reconcile_sales([row], [later], REFERENCE)
+            self.assertEqual(context.prec, 4)
+        self.assertEqual(bridge["shared"]["net_effect"], .02)
+        self.assertEqual(bridge["net_effect"], .02)
+
+    def test_listing_reuse_does_not_merge_exposure_or_match_other_issuers(self):
+        original = sale(0, "9", "101", 1, 1)
+        replacement = sale(14, "-20", "98", 0, 0, issuer="BETA")
+        report = sales_report([original, replacement], REFERENCE)
+        self.assertEqual(report["best_listing"], {"ticker": "XNAS:A", "issuer": "ALPHA", "net": 9})
+        self.assertEqual(report["net_excluding_best_listing"], -20)
+        new_identity = sale(0, "3", "101", .7, .6, issuer="BETA")
+        bridge = reconcile_sales([original], [new_identity], REFERENCE)
+        self.assertEqual(bridge["shared"]["count"], 0)
+        self.assertEqual(bridge["net_effect"], -6)
+        with self.assertRaises(ValueError):
+            reconcile_sales([original], [sale(7, "1", "101", 1, 1, ticker="XNYS:A")], REFERENCE)
+
+    def test_refuse_partial_states_invalid_inputs_duplicates_and_changed_predictions(self):
+        row = sale(0, "1", "102", .77, .67)
+        day, issuer, fill, scores = row
+        for change in ({"status": "unresolved"}, {"profit": None}, {"profit": Decimal("NaN")},
+                       {"entry": Decimal(0)}, {"exit": Decimal(-1)}, {"profit": -1.0},
+                       {"quantity": True}, {"day": day}, {"sale_above_entry": 1}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                sales_report([(day, issuer, replace(fill, **change), scores)], REFERENCE)
+        for p in (True, "0.1", float("inf"), float("nan"), 1.1, -.1):
+            with self.assertRaises(ValueError):
+                sales_report([sale(0, "1", "101", p, .5)], REFERENCE)
+        with self.assertRaises(ValueError):
+            sales_report([row, row], REFERENCE)
+        with self.assertRaises(ValueError):
+            sales_report([row], dict(REFERENCE, sale_rise_prior=None))
+        with self.assertRaises(ValueError):
+            reconcile_sales([row], [sale(0, "1", "102", .55, .67)], REFERENCE)
+        fill.gross_pnl = Decimal(".8")
+        with self.assertRaises(ValueError):
+            sales_report([row], REFERENCE)

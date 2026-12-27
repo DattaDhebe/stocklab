@@ -370,6 +370,8 @@ class _Fill:
     proxy_quantity: int | None = None
     entry_blocker: str | None = None
     notice_reviewed_on: date | None = None
+    sale_above_entry: bool | None = None
+    gross_pnl: Decimal | None = None
 
     @property
     def net(self):
@@ -384,6 +386,8 @@ class _Fill:
                 **({"exit_capacity": self.exit_capacity} if self.exit_capacity is not None else {}),
                 "entry": float(self.entry) if self.entry is not None else None,
                 "exit": float(self.exit) if self.exit is not None else None,
+                  "sale_above_entry": self.sale_above_entry,
+                  "gross_pnl": float(self.gross_pnl) if self.gross_pnl is not None else None,
                 "net_pct": _pct(self.net),
                 **({"buy_charges": self.buy_charges.report()} if self.buy_charges else {}),
                 **({"sell_charges": self.sell_charges.report()} if self.sell_charges else {}),
@@ -563,6 +567,10 @@ def _fill(market, plan, signal, period, terms, *, vintage=None, notice_dates=Non
             if proceeds < 0:
                 result.reason = "charges_exceed_proceeds"
                 return result
+        # The sale may cover a different share count after a split. Exclude
+        # distributions from the price label, include them in both P&L figures.
+        result.sale_above_entry = gross > buy_gross
+        result.gross_pnl = gross + paid - buy_gross
         result.profit = proceeds + paid - result.outlay
         result.status = "completed"
         result.reason = exit_reason

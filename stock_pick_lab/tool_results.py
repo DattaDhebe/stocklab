@@ -80,6 +80,8 @@ class Pick(_Fields):
     added_signals: list[str]
     lost_signals: list[str]
     forecast_change_pp: float | None
+    profit_change_pp: float | None
+    sale_rise_change_pp: float | None
     news_updated: bool
     filing_updated: bool
     last_mature: dict | None
@@ -91,6 +93,7 @@ class Picks(_Report):
     previous_date: str | None
     matched: int
     matches: list[Pick]
+    profit_reference: dict | None
     verified_accuracy: Literal[False]
 
 

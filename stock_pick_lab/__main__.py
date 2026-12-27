@@ -11,7 +11,16 @@ from .data import collect, read_bars
 from .demo import DEMO_MARKETS, write_demo
 from .economics import compare_strategies, paper_plan
 from .evidence import _day, load_evidence
-from .picks import ACCURACIES, BASES, CHANGES, DIRECTIONS, RESULTS, UPDATES, pick_stocks
+from .picks import (
+    ACCURACIES,
+    BASES,
+    CHANGES,
+    DIRECTIONS,
+    PROFIT_FILTERS,
+    RESULTS,
+    UPDATES,
+    pick_stocks,
+)
 from .replay import backtest
 from .research import Market
 from .server import serve
@@ -33,7 +42,7 @@ def parser():
     demo = commands.add_parser("demo", help="Generate synthetic daily bars")
     demo.add_argument("--output", type=Path, required=True)
     demo.add_argument("--market", choices=DEMO_MARKETS, default="india")
-    demo.add_argument("--format", choices=("csv", "evidence", "forecasts"), default="csv")
+    demo.add_argument("--format", choices=("csv", "evidence", "forecasts", "funded"), default="csv")
     importer = commands.add_parser("collect", help="Normalize local CSV exports")
     importer.add_argument("inputs", type=Path, nargs="+")
     importer.add_argument("--output", type=Path, required=True)
@@ -130,6 +139,9 @@ def parser():
             sub.add_argument("--report-days", type=int, default=120)
             sub.add_argument("--news-days", type=int, default=7)
             sub.add_argument("--min-rise-probability", type=float, help="Require a recorded score from 0 to 1")
+            sub.add_argument("--profit-filter", choices=PROFIT_FILTERS, default="any",
+                             help="Inspect separate net-profit forecasts and original funded offers")
+            sub.add_argument("--min-profit-probability", type=float, help="Minimum recorded probability of a net win")
             sub.add_argument("--reward-risk", type=float, default=2.0)
         if forecast:
             sub.add_argument("--book", required=True, type=Path, help="Private forecast directory")
@@ -137,6 +149,8 @@ def parser():
                 sub.add_argument("--model-id", required=True, help="SHA-256 of the frozen model")
                 sub.add_argument("--trained-through", type=_session_date, required=True)
                 sub.add_argument("--rise-prior", type=float, required=True)
+                sub.add_argument("--profit-reference", type=Path,
+                                 help="Freeze a separate net-profit and sale-price study from training counts")
                 sub.add_argument("--cadence", type=int, choices=(1, 5), default=5)
             else:
                 sub.add_argument("--study-id", required=True)
@@ -176,9 +190,9 @@ def parser():
 
 def run(args):
     if args.command == "demo":
-        if args.format == "forecasts":
+        if args.format in ("forecasts", "funded"):
             from .forecasts import write_forecast_demo
-            return write_forecast_demo(args.output, args.market)
+            return write_forecast_demo(args.output, args.market, funded=args.format == "funded")
         if args.format == "evidence":
             from .demo import write_evidence_demo
             return write_evidence_demo(args.output, args.market)
@@ -245,7 +259,8 @@ def run(args):
     if args.command == "prepare-forecasts":
         from .forecasts import prepare_forecasts
         return prepare_forecasts(market, args.book, args.windows, args.model_id, args.trained_through,
-                                 args.rise_prior, capital=capital, cadence=args.cadence)
+                                 args.rise_prior, capital=capital, cadence=args.cadence,
+                                 profit_reference=args.profit_reference)
     if args.command == "reserve-forecast":
         from .forecasts import reserve_forecast
         return reserve_forecast(market, args.book, args.study_id, args.snapshot, args.forecasts)
@@ -271,6 +286,7 @@ def run(args):
                            basis=args.basis, direction=args.direction, change=args.change, updated=args.updated,
                            previous_direction=args.previous_direction, compare_sessions=args.compare_sessions,
                            prior_accuracy=args.prior_accuracy, prior_result=args.prior_result,
+                           profit_filter=args.profit_filter, min_profit_probability=args.min_profit_probability,
                            report_days=args.report_days,
                            news_days=args.news_days, min_rise_probability=args.min_rise_probability,
                            reward_risk=args.reward_risk, capital=capital, cost_bps=args.cost_bps,

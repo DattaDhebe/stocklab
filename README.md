@@ -10,6 +10,8 @@ Try this with the [fictional forecast example](docs/picks.md).
 
 One worked example shows a stock that **rose as predicted and still lost money**. Ask the agent for `pick_stocks(prior_accuracy="correct", prior_result="loss")` on the [December 29 practice snapshot](docs/picks.md#learn-from-previous-calls) to inspect the simulated exit and costs.
 
+Another [fictional example](docs/profit.md#try-a-disagreement) shows a profit forecast rising while a price forecast falls. Use `pick_stocks(profit_filter="kept")` to see which original picks survived a fixed rule. Compare both accounts through the last shared close to see whether the filter helped.
+
 Stock Pick Lab reads local files. Use one exchange at a time to keep dates, quote units and costs consistent. The Python CLI works offline after installation. The optional [Model Context Protocol server](docs/agents.md) gives agents the same calculations through ten read-only tools.
 
 | Research question | Start here |
@@ -19,6 +21,7 @@ Stock Pick Lab reads local files. Use one exchange at a time to keep dates, quot
 | Is today's forecast still due? | Check the [recording deadline](docs/forecasts.md#check-the-next-deadline), capacity and dates when past calls can be evaluated. |
 | Could the position have been filled? | Check [lot sizes, limits and costs](docs/economics.md), [issuer notices](docs/notices.md) and unresolved exits. |
 | Did the model add value? | Audit [original predictions](docs/forecasts.md) against simple controls. Compare [profitable fills](docs/shortlist.md) separately from correct price calls. |
+| Would a profit filter help? | [Replay both portfolios](docs/profit.md) at normal and doubled costs. Account for missed sales and changes in position size. |
 
 ## Try a fictional market
 

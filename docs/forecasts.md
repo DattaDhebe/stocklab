@@ -11,6 +11,11 @@ experiment. The plan and economic captures must match the installed
 calculation code. A mismatch blocks reservation and review. Keep the
 external model identifier separate from this implementation identifier.
 
+If you also have probabilities for a higher sale price and a positive
+net result, [register a funded comparison](profit.md) with
+`--profit-reference` before the first signal. The examples below use
+the original direction-only format.
+
 ## Try an offline example
 
 Use a new directory. This Python example works on Windows, macOS and Linux

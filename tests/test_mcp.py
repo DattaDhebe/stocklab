@@ -44,6 +44,7 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
             "pick_stocks": {"ticker": "NSE:ALPHA", "limit": 3, "direction": "any",
                             "basis": "combined", "change": "any", "updated": "any", "previous_direction": "any",
                             "prior_accuracy": "any", "prior_result": "any",
+                            "profit_filter": "any", "min_profit_probability": None,
                             "news_days": 7, "report_days": 90, "compare_sessions": 5, "gross_move_pct": .4,
                             "min_rise_probability": 0.5, "reward_risk": 2, "cost_bps": 20, "capital": 100000},
             "analyze_stock": {"ticker": "NSE:ALPHA"},
@@ -57,6 +58,8 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
             ("paper_plan", {"ticker": "NSE:ALPHA", "gross_move_pct": -100}),
             ("screen_stocks", {"limit": 0}),
             ("pick_stocks", {"compare_sessions": True}),
+            ("pick_stocks", {"min_profit_probability": True}),
+            ("pick_stocks", {"profit_filter": "kept"}),
             ("pick_stocks", {"reward_risk": 0}),
             ("pick_stocks", {"gross_move_pct": -100}),
             ("pick_stocks", {"direction": "buy"}),
@@ -101,7 +104,7 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(decoded["data_health"]["feed_verified"])
         for name, args in valid.items():
             if name in {"compare_strategies", "paper_plan", "data_health", "explain_rejection", "pick_stocks"}:
-                flags = [x for k, v in args.items() for x in (f"--{k.replace('_', '-')}", str(v))]
+                flags = [x for k, v in args.items() if v is not None for x in (f"--{k.replace('_', '-')}", str(v))]
                 cli = [*CLI, name.replace("_", "-"), *self.snapshot, *flags]
                 raw = await asyncio.to_thread(subprocess.check_output, cli, timeout=30)
                 self.assertEqual(decoded[name], json.loads(raw))
@@ -144,6 +147,31 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(attempted.isError or attempted.structuredContent == first.structuredContent)
             again = await client.call_tool("pick_stocks", query)
             self.assertEqual(first.structuredContent, again.structuredContent)
+
+    async def test_profit_filters_compare_only_the_model_bound_at_startup(self):
+        folder = Path(self.snapshot[1]).parent / "profit"
+        demo = json.loads(await asyncio.to_thread(subprocess.check_output, [
+            *CLI, "demo", "--format", "funded", "--market", "us", "--output", str(folder)
+        ], timeout=45))
+        args = ["--as-of", "2025-12-24", "--evidence", demo["evidence"], "--selector", "full",
+                "--book", demo["book"], "--study-id", demo["study_id"]]
+        server = StdioServerParameters(command=CLI[0], args=[*CLI[1:], "serve", *args])
+        async with stdio_client(server) as streams, ClientSession(*streams) as client:
+            await client.initialize()
+            query = {"profit_filter": "kept", "min_profit_probability": .5}
+            response = await client.call_tool("pick_stocks", query)
+            self.assertFalse(response.isError)
+            cli = [*CLI, "pick-stocks", *args, "--profit-filter", "kept", "--min-profit-probability", ".5"]
+            expected = json.loads(await asyncio.to_thread(subprocess.check_output, cli, timeout=30))
+            self.assertEqual(response.structuredContent, expected)
+            self.assertGreater(expected["matched"], 0)
+            for match in expected["matches"]:
+                item = match["current"]["forecast"]
+                self.assertLessEqual(item["original_rank"], 3)
+                self.assertGreater(item["profit_probability"], expected["profit_reference"]["profit_prior"])
+                self.assertTrue(item["kept_for_funding"])
+            invalid = await client.call_tool("pick_stocks", {"profit_filter": "buy"})
+            self.assertTrue(invalid.isError)
 
     async def test_forward_is_bound_before_clients_connect(self):
         path = Path(self.snapshot[1]).with_suffix(".snapshot.json")

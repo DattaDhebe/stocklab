@@ -72,6 +72,26 @@ class Tape:
 
 
 class FillTest(unittest.TestCase):
+    def test_sale_direction_compares_split_adjusted_proceeds_without_dividends_or_charges(self):
+        tape = Tape()
+        tape.actions = [{"kind": "split", "ex_date": tape.sessions[-4], "factor": 2,
+                         "known_before_open": True}]
+        for offset in range(2, 6):
+            tape.edit(offset, open=50, low=49, high=51, close=50.1)
+        sale = tape.outcome()
+        self.assertLess(sale["exit"], sale["entry"])
+        self.assertTrue(sale["sale_above_entry"])
+        self.assertGreater(sale["gross_pnl"], 0)
+        self.assertLess(sale["net_pct"], 0)
+        tape.actions = [{"kind": "dividend", "ex_date": tape.sessions[-4], "amount": 2,
+                         "pay_date": tape.sessions[-2], "settled": True, "known_before_open": True}]
+        for offset in range(2, 6):
+            tape.edit(offset, open=98, low=97, high=101, close=99)
+        dividend = tape.outcome()
+        self.assertFalse(dividend["sale_above_entry"])
+        self.assertGreater(dividend["net_pct"], 0)
+        self.assertGreater(dividend["gross_pnl"], 0)
+
     def test_prior_entry_limit_and_same_session_sale_capacity_are_separate(self):
         for lot in (1, 10, 100):
             with self.subTest(lot=lot):
