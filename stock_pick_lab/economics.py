@@ -8,6 +8,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from decimal import Decimal, localcontext
+from fractions import Fraction
 from hashlib import sha256
 from itertools import pairwise
 from math import isfinite
@@ -235,6 +236,15 @@ def _signal_stop(market, row, day, *entries):
         return stop
     if all(row["stop"] != float(price * Decimal(".90")) for price in (_decimal(row["close"]), *entries)):
         return stop
+    exact = _original_stop(market, row, day)
+    return Decimal(exact.numerator) / exact.denominator
+
+
+def _original_stop(market, row, day):
+    """Recover the original trigger behind a displayed stop, preserving synthetic plan adapters."""
+    stop = Fraction(str(row["stop"]))
+    if not isinstance(market, Market) or row.get("status") != "WATCH":
+        return stop
     # A matching display alone cannot establish that this was a valid stop.
     # Use the adjusted window as known on the signal date, never the exit vintage.
     i = bisect_left(market.sessions, day)
@@ -242,9 +252,10 @@ def _signal_stop(market, row, day, *entries):
         return stop
     ticker = row["ticker"]
     if isinstance(market, EvidenceMarket):
-        if row.get("issuer") != market.at(i).issuers.get(ticker):
+        prefix = market.at(i)
+        if row.get("issuer") != prefix.issuers.get(ticker):
             return stop
-        series = market.signal_series(i)
+        series = prefix._protection_bars
     else:
         series = market.series
     bars = series.get(ticker, {})
@@ -252,9 +263,7 @@ def _signal_stop(market, row, day, *entries):
     if None in window or window[-1].close != row["close"]:
         return stop
     exact, _ = protection_levels(window, 3 if market.selector == "full" else 2)
-    if float(exact) != row["stop"]:
-        return stop
-    return Decimal(exact.numerator) / exact.denominator
+    return exact if float(exact) == row["stop"] else stop
 
 
 def _size(market, row, day, terms, budget, risk_limit=None):
@@ -825,7 +834,7 @@ def _simulate_fill(market, plan, signal, period, terms, *, vintage=None, notice_
             {b.date: b for b in vintage.raw_bars if b.key == key})
     result = _Fill(key, "unresolved", "missing_session", signal, qty)
     prior_capacity = plan["volume"] // 100
-    price = _decimal(plan["close"])
+    price = Fraction(str(plan["close"]))
     paid = Decimal(0)
     receipts = []
     previous = signal
@@ -841,7 +850,7 @@ def _simulate_fill(market, plan, signal, period, terms, *, vintage=None, notice_
         opening = _decimal(bar.open)
         if i == 0:
             entry = opening * (1 + terms.slip)
-            stop = _signal_stop(signal_market, plan, signal, entry)
+            stop = _original_stop(signal_market, plan, signal)
         if identity is not None:
             received = identity.received.get(key, {}).get(day)
             if _receipt_problem(identity, day, received):
@@ -869,8 +878,8 @@ def _simulate_fill(market, plan, signal, period, terms, *, vintage=None, notice_
                     result.reason = "action_timing"
                     return result
                 if action["kind"] == "split":
-                    n = _decimal(action["numerator"] if "numerator" in action else action["factor"])
-                    d = _decimal(action.get("denominator", 1))
+                    n = Fraction(str(action["numerator"] if "numerator" in action else action["factor"]))
+                    d = Fraction(str(action.get("denominator", 1)))
                     shares = qty * n / d
                     if n <= 0 or shares != int(shares) or int(shares) % plan["lot_size"]:
                         result.reason = "unsupported_split"
@@ -895,14 +904,15 @@ def _simulate_fill(market, plan, signal, period, terms, *, vintage=None, notice_
                     if i and identity is not None:
                         receipts.append(action.get("settlement_reviewed_at", action["settled_at"]))
                     # An ex-date buyer receives no distribution. Translate the opening reference.
-                    price -= amount
+                    price -= Fraction(amount)
                     paid += qty * amount * terms.scale
-                    stop -= amount
+                    stop -= Fraction(amount)
         previous = day
         if i == 0:
-            if abs(opening - price) > price * _GAP:
+            band = price * Fraction(_GAP)
+            if abs(Fraction(opening) - price) > band:
                 return _Fill(key, "unfilled", "open_gap", day, proxy_quantity=0)
-            if abs(entry - price) > price * _GAP:
+            if abs(Fraction(entry) - price) > band:
                 return _Fill(key, "unfilled", "slipped_gap", day, proxy_quantity=0)
             if opening <= stop or stop < entry * Decimal("0.90"):
                 return _Fill(key, "unfilled", "entry_risk", day, proxy_quantity=0)
@@ -961,9 +971,12 @@ def _simulate_fill(market, plan, signal, period, terms, *, vintage=None, notice_
             if notice_dates and day in notice_dates:
                 result.notice_reviewed_on = day
             continue
-        exit_price = raw * (1 - terms.slip)
+        # Check the unrounded execution against venue limits. Convert to
+        # decimal only at the invoice boundary, including recurring stops.
+        slipped = Fraction(raw) * Fraction(1 - terms.slip)
+        exit_price = Decimal(slipped.numerator) / slipped.denominator
         blocker = ("locked" if locked else "volume" if capacity < qty else
-                   "price_limit" if _limited(data, key, day, raw, exit_price) else None)
+                   "price_limit" if _limited(data, key, day, raw, slipped) else None)
         result.exit_capacity = {
             "reported_volume": bar.volume, "earlier_shares": bar.volume // 100 - capacity,
             "available_shares": capacity, "required_shares": qty, "blocked_by": blocker,
@@ -1043,6 +1056,7 @@ class _Stats:
     openings: Counter = field(default_factory=Counter)
     wins: int = 0
     abstentions: int = 0
+    unresolved_after_entry: int = 0
     positive: float = 0
     negative: float = 0
 
@@ -1063,7 +1077,10 @@ class _Stats:
                 self.openings["rejected"] += 1
             else:
                 self.openings[fill.entry_blocker or "entered"] += 1
-            unknown |= fill.status == "unresolved"
+            if fill.status == "unresolved":
+                # A nonzero order or an opening proxy alone cannot prove a purchase.
+                self.unresolved_after_entry += fill.entry is not None
+                unknown = True
             net = fill.net
             if net is not None:
                 self.wins += fill.profit > 0
@@ -1086,6 +1103,12 @@ class _Stats:
             "blocked_pct_of_passed": _pct(blocked / passed) if passed else None,
         }
 
+    def unresolved_report(self):
+        count = self.states["unresolved"]
+        return {"unresolved": count,
+                "unresolved_before_entry": count - self.unresolved_after_entry,
+                "unresolved_after_entry": self.unresolved_after_entry}
+
     def report(self):
         n = self.states["completed"]
         selected = self.states.total()
@@ -1094,7 +1117,7 @@ class _Stats:
         return {
             "selected": selected, "completed": n, "wins": self.wins,
             "unfilled": self.states["unfilled"], "skipped": self.states["skipped"],
-            "unresolved": self.states["unresolved"], "outcomes": dict(self.reasons),
+            **self.unresolved_report(), "outcomes": dict(self.reasons),
             "opening_proxy": self.opening_report(),
             "completion_pct": _pct(n / selected) if selected else None,
             "abstentions": self.abstentions,

@@ -11,6 +11,20 @@ _NAMES = {"top_3": "Top three", "eligible_pool": "Eligible pool", "benchmark": "
           "trend_3": "Trend", "random_3": "Fixed random", "cash": "Cash"}
 
 
+def _outcomes(book):
+    """Map both engines to the same stages without calling unknown entries refusals."""
+    csv = "resolved_trades" in book
+    return {
+        "selected": book["signals" if csv else "selected"],
+        "completed": book["resolved_trades" if csv else "completed"],
+        "unfilled": book["skips" if csv else "unfilled"],
+        "skipped": 0 if csv else book["skipped"],
+        "unresolved_before_entry": book["unresolved_before_entry"],
+        "unresolved_after_entry": book["unresolved_after_entry"],
+        "abstentions": book["abstentions"],
+    }
+
+
 def _scenario(report, key, capital=None):
     economic = "normal" in report
     if economic:
@@ -36,8 +50,7 @@ def _scenario(report, key, capital=None):
     top = books["top_3"]
     summary = {k: top[k] for k in ("total_return_pct", "max_drawdown_pct", "complete_windows",
                                     "hit_rate_pct", "wilson_95_pct", "wins", "unresolved")}
-    summary.update(completed=top["completed" if economic else "resolved_trades"],
-                   matched_windows=pairs.get("benchmark", {}).get("matched_windows"),
+    summary.update(_outcomes(top), matched_windows=pairs.get("benchmark", {}).get("matched_windows"),
                    mean_excess_pp=pairs.get("benchmark", {}).get("mean_excess_pp"))
     series = report["series"]
     return {"summary": summary, "books": books, "pairs": pairs,
@@ -146,6 +159,13 @@ def _comparison(data):
                   rows, "Strategy comparisons")
 
 
+def _trade_counts(data):
+    rows = (_row(_NAMES[key], _outcomes(book).values(), key == "top_3")
+            for key, book in data["books"].items() if key not in {"benchmark", "cash"})
+    return _table(["Strategy", "Selected", "Completed", "Unfilled", "Skipped",
+                   "Unknown before entry", "Unknown after entry", "Dates without picks"], rows, "Trade outcomes")
+
+
 def _windows(data):
     series = {k: v for k, v in data["returns"].items() if v is not None}
     rows = (_row(day, [percent(v * 100, signed=True) if v is not None else "Missing" for v in values])
@@ -177,6 +197,12 @@ The last column is the average top-three return minus each comparison on those d
 {summary["unresolved"]} unresolved top-three trades. {data["gaps"]} decision dates with input gaps.
 A dash means unavailable or inapplicable.</p>
 </div>
+<details open><summary>What happened to the selected orders?</summary>
+{_trade_counts(data)}
+<p>Unfilled orders were declined at the opening. Skipped orders were set aside before the opening.
+Both leave cash in the slot. Unknown outcomes before entry lack a confirmed purchase or refusal.
+Unknown outcomes after entry have a purchase but no complete sale. Both leave the window return unknown.</p>
+<p>Dates without picks count entire windows with no selection. Only completed sales enter the win rate.</p></details>
 <details><summary>Inspect each five-session window</summary>
 <p>Net changes within each window. Missing returns stay unknown.</p>{_windows(data)}</details>
 <details open><summary>Method and limitations</summary>

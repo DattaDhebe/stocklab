@@ -8,6 +8,7 @@ from decimal import Decimal, localcontext
 
 from stock_pick_lab.arithmetic import research_arithmetic
 from stock_pick_lab.economics import (
+    _cash_arithmetic,
     _common_horizon,
     _Fill,
     _Portfolio,
@@ -15,6 +16,7 @@ from stock_pick_lab.economics import (
     _WindowMark,
 )
 from stock_pick_lab.evidence import Evidence, _Manifest
+from stock_pick_lab.profit_metrics import reconcile_sales, sales_report
 from stock_pick_lab.stop_attribution import attribute_accounts
 from tests.test_evidence import fixture
 
@@ -32,7 +34,7 @@ def sale(index, symbol, net, *, gross=None, qty=10, price=101, delay=5, score=.6
     return day, issuer or symbol, fill, {"profit_probability": score, "sale_rise_probability": score}
 
 
-@research_arithmetic()
+@_cash_arithmetic()
 def book(sales, windows=2, missing_from=None):
     result = _Portfolio(100000)
     wins = count = 0
@@ -50,6 +52,21 @@ def book(sales, windows=2, missing_from=None):
 
 
 class StopAttributionTests(unittest.TestCase):
+    def test_cash_differences_survive_cancellation_across_adjusted_stop_invoices(self):
+        baseline = [sale(0, "A", "1", gross="2"), sale(1, "B", "-1", gross="0", price=99)]
+        # An exact trigger can leave substantially more decimals in the
+        # settled invoice than a display calculation can retain.
+        alternative = [sale(0, "A", "1." + "0" * 90 + "1", gross="2"), baseline[1]]
+        prior = {"profit_prior": .4, "sale_rise_prior": .55}
+        with localcontext(prec=5):
+            totals = sales_report(alternative, prior)
+            changes = reconcile_sales(baseline, alternative, prior)
+            result = attribute_accounts(book(baseline), book(alternative), baseline, alternative)
+        self.assertEqual(totals["net"], 1e-91)
+        self.assertEqual(changes["shared"]["net_effect"], 1e-91)
+        self.assertEqual(result["common_net_difference"], 1e-91)
+        self.assertEqual(result["bridge"]["shared"]["net_effect"], 1e-91)
+
     @research_arithmetic()
     def test_itemized_subunit_account_reconciliation_at_both_costs(self):
         data = fixture("XLON", "Europe/London", "GBP", unit_scale=.01, lot_size=10, count=210)

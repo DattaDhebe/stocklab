@@ -1,0 +1,169 @@
+"""Compare unlike success measures without changing the original sample."""
+
+import asyncio
+import json
+import sys
+import unittest
+from copy import deepcopy
+from importlib.util import find_spec
+
+from stock_pick_lab.horizon_replay import _Vintage
+from tests import test_horizon_replay
+
+
+class HistoricalBenchmarkTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.case = c = test_horizon_replay.HistoricalHorizonTests()
+        cls.addClassCleanup(c.doCleanups)
+        c.setUp()
+        c.create()
+        cls.full = c.replay("--funded-horizons")
+
+    def test_missing_price_is_neither_a_refusal_nor_a_zero_return(self):
+        review = _Vintage()
+        for status, reason, entry in (
+            ("unresolved", "missing_session", None),
+            ("unresolved", "actions_unknown", None),
+            ("unresolved", "missing_session", 101.0),
+            ("unfilled", "open_gap", None),
+            ("completed", "stop", 101.0),
+        ):
+            order = {"status": status, "reason": reason, "entry": entry}
+            review.include({}, {"coverage": {"complete": False, "reason": "missing_session"},
+                                "session_gaps": [{"reasons": ["missing_session"]}],
+                                "normal": order, "doubled": order})
+        report = review.report()
+        self.assertEqual(report["excluded_paths"], 5)
+        for cost in ("normal", "doubled"):
+            row = report[cost]["outcome_evidence"]
+            self.assertEqual(row["excluded"]["unresolved_before_entry"], 2)
+            self.assertEqual(row["excluded"]["unresolved_after_entry"], 1)
+            self.assertEqual(row["excluded"]["missing_opening_session"], 1)
+            self.assertEqual(row["excluded"]["before_entry_reasons"], {"missing_session": 1, "actions_unknown": 1})
+            self.assertEqual(row["excluded"]["unfilled"], 1)
+            self.assertEqual(row["excluded"]["completed"], 1)
+            self.assertEqual(row["included"]["completed"], 0)
+            self.assertIsNone(report[cost]["all"]["net_win_rate_pct"])
+
+    def test_fictional_majority_class_accuracy_does_not_imply_profitable_picks(self):
+        from stock_pick_lab.horizon_benchmark import benchmark_summary
+        brief = benchmark_summary(self.full)
+        self.assertEqual(brief, self.case.replay("--funded-horizons", "--benchmark-summary", "--detail-limit", "0"))
+        self.assertTrue(brief["synthetic"])
+        self.assertEqual(len(brief["cases"]), 4)
+        self.assertFalse(any(brief[k] for k in ("verified_accuracy", "verified_forward", "trading_authority",
+                                                 "automatic_promotion", "grading_enabled")))
+        self.assertEqual(brief["evidence_id"], self.full["evidence_id"])
+        self.assertEqual(brief["accounts"]["comparison_id"], self.full["funded"]["comparison_id"])
+        self.assertEqual(len(brief["accounts"]["cases"]), 4)
+        self.assertEqual(brief["accounts"]["cases"][0]["completed"], 3)
+        original = brief["cases"][0]["original"]
+        self.assertEqual(original["included"]["completed"], 8)
+        self.assertEqual(original["included"]["unfilled"], 4)
+        self.assertEqual(original["sales"]["wins"], 1)
+        self.assertEqual(original["sales"]["net_win_rate_pct"], 12.5)
+        self.assertEqual(original["profit"]["accuracy_pct"], 87.5)
+        self.assertEqual(original["profit"]["positive_calls"], 0)
+        self.assertEqual(original["profit"]["paired_advantage_pp"], 0)
+        self.assertEqual(original["profit"]["missed_positives"], 1)
+        self.assertIsNone(original["profit"]["precision"])
+        self.assertEqual(original["direction"]["correct"], 1)
+        self.assertEqual(original["direction"]["positive_calls"], 8)
+        self.assertEqual(original["direction"]["false_positives"], 7)
+        self.assertEqual(original["direction"]["correct_negatives"], 0)
+        self.assertEqual(original["benchmark"]["matched"], 8)
+        self.assertEqual(brief["cases"][0]["first_per_issuer"]["reservations"], 3)
+        self.assertNotIn("details", json.dumps(brief, allow_nan=False))
+        original["sales"]["wins"] = 999
+        self.assertEqual(benchmark_summary(self.full)["cases"][0]["original"]["sales"]["wins"], 1)
+
+    def test_conflicting_totals_and_grading_claims_fail_closed(self):
+        from stock_pick_lab.horizon_benchmark import benchmark_summary
+        for path in (("verified_accuracy",), ("swing", "pending"), ("positional", "latest", "excluded_paths"),
+                     ("swing", "original", "normal", "outcome_evidence", "included", "unfilled"),
+                     ("swing", "original", "normal", "all", "profit_forecast", "correct_positive_calls"),
+                     ("swing", "original", "normal", "all", "benchmark", "matched")):
+            changed = deepcopy(self.full)
+            target = changed
+            for field in path[:-1]:
+                target = target[field]
+            target[path[-1]] += 100
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                benchmark_summary(changed)
+        with self.assertRaisesRegex(ValueError, "summary"):
+            self.case.replay("--benchmark-summary", "--cash-summary")
+
+    def test_unelapsed_orders_do_not_create_a_model_score(self):
+        r = self.case.replay("--benchmark-summary", day=self.case.demo["first_signal"])
+        self.assertIsNone(r["accounts"])
+        for case in r["cases"]:
+            self.assertEqual(case["mature"], 0)
+            self.assertGreater(case["pending"], 0)
+            self.assertIsNone(case["original"]["direction"]["accuracy_pct"])
+            self.assertIsNone(case["original"]["profit"]["brier"])
+            self.assertIsNone(case["original"]["sales"]["wilson_95_pct"])
+
+    def test_missing_bars_in_real_replay_preserve_the_time_of_failure(self):
+        from stock_pick_lab.horizon_benchmark import OutcomeEvidence
+        from tests.test_horizon_sale import bar, history, run_sale
+
+        data = history()
+        counts = OutcomeEvidence()
+        for index in (400, 402):
+            broken = deepcopy(data)
+            del broken["bars"][index]
+            counts.add(run_sale(broken))
+        bar(data, 1, open=110, high=111)
+        counts.add(run_sale(data))
+        report = counts.report()
+        self.assertEqual(report["before_entry_reasons"], {"missing_session": 1})
+        self.assertEqual(report["after_entry_reasons"], {"missing_session": 1})
+        self.assertEqual((report["unfilled"], report["missing_opening_session"]), (1, 1))
+
+    def test_cash_scores_keep_their_own_labels_and_cutoff(self):
+        args = ("--two-stage-cash", "--cash-from", self.case.demo["first_signal"],
+                "--release-before", "2025-12-25")
+        cash = self.case.replay(*args, "--cash-summary")
+        brief = self.case.replay(*args, "--benchmark-summary")
+        self.assertEqual(brief["cash"]["review_id"], cash["review_id"])
+        self.assertEqual(brief["evidence_id"], cash["evidence_id"])
+        self.assertEqual(brief["cases"][0]["original"]["profit"]["scored"], 8)
+        self.assertEqual([row["scored"] for row in brief["cash"]["cases"]], [0] * 8)
+        self.assertTrue(all(row["passed"] is None for row in brief["cash"]["cases"]))
+
+    @unittest.skipUnless(find_spec("mcp"), "Install the mcp extra to test the agent connection")
+    def test_agent_summary_is_read_only_and_uses_the_startup_replay(self):
+        from mcp import ClientSession, StdioServerParameters
+        from mcp.client.stdio import stdio_client
+
+        expected = self.case.replay("--funded-horizons", "--benchmark-summary")
+        params = StdioServerParameters(command=sys.executable, args=[
+            "-B", "-m", "stock_pick_lab", "serve", "--horizon-replay", "--funded-horizons",
+            *self.case.inputs, "--as-of", self.case.demo["as_of"]])
+
+        async def check():
+            async with stdio_client(params) as streams, ClientSession(*streams) as client:
+                await client.initialize()
+                tool = next(t for t in (await client.list_tools()).tools if t.name == "review_benchmarks")
+                self.assertTrue(tool.annotations.readOnlyHint)
+                self.assertFalse(tool.annotations.openWorldHint)
+                self.assertEqual(tool.inputSchema["properties"], {})
+                self.assertIn("cases", tool.outputSchema["required"])
+                result = await client.call_tool(tool.name, {})
+                self.assertFalse(result.isError)
+                self.assertEqual(result.structuredContent, expected)
+        asyncio.run(check())
+
+    def test_dashboard_compares_the_same_predictions_at_both_costs(self):
+        path = self.case.root / "benchmarks.html"
+        brief = self.case.replay("--funded-horizons", "--benchmark-summary", "--order-dashboard", str(path))
+        html = path.read_text(encoding="utf8")
+        self.assertIn("How much did the forecast add?", html)
+        self.assertIn("Always negative", html)
+        self.assertIn("Unknown before entry", html)
+        self.assertIn("Missing opening session", html)
+        self.assertIn("1 of 8", html)
+        self.assertNotIn("costs costs", html)
+        self.assertIn("87.5", html)
+        self.assertEqual(brief["cases"][0]["original"]["profit"]["missed_positives"], 1)

@@ -12,6 +12,23 @@ stocklab dashboard --demo us --output example.stocklab.html
 
 ![Fictional top-three stock returns, eligible pool and index over 50 windows](assets/benchmark.svg)
 
+## Follow the selected orders
+
+In the development checkout, open **What happened to the selected orders?**
+under each cost schedule. Compare completed sales and confirmed refusals
+with skipped orders. A missing opening price leaves the purchase unknown.
+A missing exit after purchase leaves the final return unknown. The table
+separates both cases from dates when the screen selected nothing.
+
+The CLI and agent reports split `unresolved` into
+`unresolved_before_entry` and `unresolved_after_entry`. Both remain
+outside completed-sale win rates. The SVG description includes the
+counts for readers using assistive technology.
+
+For 15- and 90-session forecasts, open the [historical benchmark
+walkthrough](benchmarks.md) to compare the model with simple rules and
+the funded account with its index.
+
 ## Read the comparison
 
 Start with the price dates and whether the data is synthetic. Switch between **Normal costs**

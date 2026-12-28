@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections import Counter
 from datetime import date
-from decimal import Decimal
 from fractions import Fraction
 from math import inf, isfinite, nextafter
 from sys import float_info
@@ -26,6 +25,7 @@ from .research import (
     Market,
     _range_bounds,
     _scaled_ticks,
+    _signal_price,
     stop_distance,
     trend_relation,
 )
@@ -89,8 +89,8 @@ def _opinion(votes):
 
 
 def _extension(window):
-    """Compare in decimal ticks, including the decision day only in ATR14."""
-    quotes = [bar.close for bar in window]
+    """Compare in exact ticks, including the decision day only in ATR14."""
+    quotes = [_signal_price(bar, "close") for bar in window]
     quotes.extend(price for bounds in _range_bounds(window) for price in bounds)
     ticks, scale = _scaled_ticks(quotes)
     prior = Fraction(sum(ticks[:20]), 20 * scale)
@@ -110,21 +110,20 @@ def _check_extension(window, record):
     _require(type(record) is dict and record.keys() == {"prior_mean_20", "atr_14", "maximum_close", "within_limit"}
              and all(type(record[k]) is float and isfinite(record[k])
                      for k in ("prior_mean_20", "atr_14", "maximum_close")), error)
-    # The fixed research context holds exact sums of the bounded adjusted quotes.
     # Use all three true-range terms, including the overnight gap at either end.
-    closes = [Decimal(str(bar.close)) for bar in window]
-    total = Decimal(0)
+    closes = [_signal_price(bar, "close") for bar in window]
+    total = Fraction(0)
     for bar, previous in zip(window[-14:], closes[-15:-1], strict=True):
-        high, low = Decimal(str(bar.high)), Decimal(str(bar.low))
+        high, low = _signal_price(bar, "high"), _signal_price(bar, "low")
         total += max(high - low, abs(high - previous), abs(low - previous))
     mean = sum(closes[:-1]) / 20
     bound = 14 * mean + 3 * total
     shown = record["maximum_close"]
     # A valid displayed ceiling is the greatest representable decimal quote
     # at or below the exact limit. Comparing rounded mean and ATR loses ties.
-    _require(record["prior_mean_20"] == float(mean) and record["atr_14"] == float(Fraction(total) / 14)
+    _require(record["prior_mean_20"] == float(mean) and record["atr_14"] == float(total / 14)
              and record["within_limit"] is (14 * closes[-1] <= bound)
-             and 14 * Decimal(str(shown)) <= bound < 14 * Decimal(str(nextafter(shown, inf))), error)
+             and 14 * Fraction(str(shown)) <= bound < 14 * Fraction(str(nextafter(shown, inf))), error)
 
 
 def _check_extensions(market, index, rows, fresh):

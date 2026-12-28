@@ -38,7 +38,7 @@ def _summarize(stats: _Stats, pending: int) -> dict:
     return {
         "signals": total, "pending": pending, "completed": n, "wins": stats.wins,
         "skipped": stats.states["skipped"], "unfilled": stats.states["unfilled"],
-        "unresolved": stats.states["unresolved"], "outcomes": dict(stats.reasons),
+        **stats.unresolved_report(), "outcomes": dict(stats.reasons),
         "opening_proxy": stats.opening_report(),
         "completion_pct": _pct(n / total) if total else None,
         "hit_rate_pct": _pct(stats.wins / n) if n else None,

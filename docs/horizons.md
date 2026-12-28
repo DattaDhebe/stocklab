@@ -14,6 +14,15 @@ estimates for each ranked stock.
 You can [simulate historical exits](#replay-the-original-ranked-stocks)
 without changing the five-session evaluation, original ranking or accounts.
 
+## Compare forecasts with simple rules
+
+Use [the historical benchmark report](benchmarks.md) to review all
+four horizon and cost combinations together. `--benchmark-summary`
+and the read-only `review_benchmarks()` tool report observed wins,
+paired forecast scores, missing openings, excluded paths and the
+effect of later corrections. The report uses all recorded offers
+even when `--detail-limit 0` hides individual orders.
+
 ## Compare cash forecasts
 
 In the development checkout, use the [two-stage replay](two_stage_cash.md)
@@ -44,6 +53,14 @@ refused even when the screen passed. For a stop at the rounding boundary,
 the paper plan checks the original range history again. Cost reservations
 still use the recorded order price. Keep archived studies with the
 software version that produced their receipts.
+
+In the development checkout, the original prices and adjustment ratios
+also determine the true ranges used for stops, targets and the optional
+extension limit. For example, if a split leaves the exact stop just
+below 96, a low of 96 does not touch it even when the displayed stop
+rounds to 96. The simulator checks the original levels and each later
+adjustment before accepting a completed sale. A detached receipt must
+have one consistent sequence of adjustments across all ex-dates.
 
 ## Try a disagreement
 

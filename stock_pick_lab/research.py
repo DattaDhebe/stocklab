@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from bisect import bisect_left, bisect_right
 from collections import Counter
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import date
 from decimal import Decimal
 from fractions import Fraction
@@ -39,9 +39,29 @@ def _invalid_token(reason, value):
     return [reason, kind.__name__, token]
 
 
+@dataclass(frozen=True, slots=True)
+class _AdjustedBar(Bar):
+    """Retain the decision-time source quote and composed action factor for exact comparisons."""
+
+    original: Bar
+    factor: Fraction
+
+
+def _signal_price(bar, field):
+    """Compare decimals in consistent signal units even when a split ratio recurs."""
+    if isinstance(bar, _AdjustedBar):
+        price = Fraction(str(getattr(bar.original, field))) * bar.factor
+        if (bar.key != bar.original.key or bar.date != bar.original.date
+                or getattr(bar, field) != float(price)):
+            raise ValueError("Inconsistent adjusted price history")
+        return price
+    return Fraction(str(getattr(bar, field)))
+
+
 def _scaled_ticks(prices):
-    """Put the decimal quotes represented by the bars on an exact common scale."""
-    ratios = [Decimal(str(price)).as_integer_ratio() for price in prices]
+    """Put decimal and ratio-adjusted quotes on an exact common scale."""
+    ratios = [(price if isinstance(price, Fraction) else Decimal(str(price))).as_integer_ratio()
+              for price in prices]
     scale = lcm(*(d for _, d in ratios))
     return [n * (scale // d) for n, d in ratios], scale
 
@@ -73,8 +93,14 @@ def _volatility(prices):
 
 
 def _range_bounds(window):
-    for prior, bar in pairwise(window[-15:]):
-        yield max(bar.high, prior.close), min(bar.low, prior.close)
+    bars = window[-15:]
+    adjusted = any(isinstance(bar, _AdjustedBar) for bar in bars)
+    for prior, bar in pairwise(bars):
+        if adjusted:
+            close = _signal_price(prior, "close")
+            yield max(_signal_price(bar, "high"), close), min(_signal_price(bar, "low"), close)
+        else:
+            yield max(bar.high, prior.close), min(bar.low, prior.close)
 
 
 def protection_levels(window: list[Bar], multiple: int) -> tuple[Fraction, Fraction]:
@@ -83,7 +109,7 @@ def protection_levels(window: list[Bar], multiple: int) -> tuple[Fraction, Fract
         raise ValueError("Expected 15 or more bars and a positive whole ATR multiple")
     # Convert just the 14 range endpoints and the final close. Keep the
     # numerator intact until both levels are formed, even for recurring means.
-    quotes = [window[-1].close]
+    quotes = [_signal_price(window[-1], "close")]
     for bounds in _range_bounds(window):
         quotes.extend(bounds)
     ticks, scale = _scaled_ticks(quotes)
@@ -218,7 +244,8 @@ def _features(bars: list[Bar], index: list[Bar] | None, exact=None) -> dict:
         history = exact(64)
         momentum = float(history[-1] / history[0] - 1)
     mean_volume = fmean(b.volume for b in bars[-21:-1])
-    atr = fmean(high - low for high, low in _range_bounds(bars))
+    ranges = [high - low for high, low in _range_bounds(bars)]
+    atr = float(sum(ranges) / 14) if isinstance(ranges[0], Fraction) else fmean(ranges)
     relative = _relative_strength(prices[-64], last, index[0].close, index[-1].close) if index else None
     features = {
         "sma_50": fmean(prices[-50:]),

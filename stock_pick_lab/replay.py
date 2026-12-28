@@ -128,10 +128,13 @@ class _Book:
     reasons: Counter = field(default_factory=Counter)
     wins: int = 0
     resolved: int = 0
+    unresolved_after_entry: int = 0
+    abstentions: int = 0
     gains: float = 0.0
     losses: float = 0.0
 
     def add(self, outcomes: list[_Outcome], slots: int) -> None:
+        self.abstentions += not outcomes
         net = 0.0
         complete = True
         for outcome in outcomes:
@@ -139,6 +142,7 @@ class _Book:
             if outcome.reason == "open_outside_plan":
                 continue  # This slot stays in cash. No substitution lower down the ranking.
             if outcome.net is None:
+                self.unresolved_after_entry += outcome.entry is not None
                 complete = False
                 continue
             self.resolved += 1
@@ -151,10 +155,14 @@ class _Book:
     def report(self) -> dict:
         skipped = self.reasons["open_outside_plan"]
         n = self.resolved
+        unresolved = self.reasons.total() - n - skipped
         return {
             "signals": self.reasons.total(),
             "skips": skipped,
-            "unresolved": self.reasons.total() - n - skipped,
+            "abstentions": self.abstentions,
+            "unresolved": unresolved,
+            "unresolved_before_entry": unresolved - self.unresolved_after_entry,
+            "unresolved_after_entry": self.unresolved_after_entry,
             "outcomes": dict(self.reasons),
             "resolved_trades": n,
             "wins": self.wins,

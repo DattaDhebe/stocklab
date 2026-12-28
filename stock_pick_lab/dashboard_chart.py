@@ -126,7 +126,11 @@ def chart(data, context, key, *, embedded=False):
     end = "Window end " + data["dates"][-1] if data["dates"] else "No complete window"
     subtitle = f'{context["exchange"]}   /   {index}   /   {end}'
     description = (f'{label}. {subtitle}. {title}. {len(data["dates"])} five-session windows. '
-                   f'{wins} profitable out of {n} completed. Simulated results only.')
+                   f'{wins} profitable out of {n} completed. {summary["selected"]} selected, '
+                   f'{summary["unfilled"]} unfilled, {summary["skipped"]} skipped, '
+                   f'{summary["unresolved_before_entry"]} unresolved before entry, '
+                   f'{summary["unresolved_after_entry"]} unresolved after entry. '
+                   f'{summary["abstentions"]} dates without picks. Simulated results only.')
     parts = [
         ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 572" width="1120" height="572" '
          f'role="img" aria-labelledby="{key}-title {key}-desc" font-family="Segoe UI, Arial, sans-serif">'),

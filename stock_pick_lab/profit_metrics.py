@@ -8,10 +8,9 @@ from decimal import Decimal
 from math import fsum, isfinite, log
 from typing import NamedTuple
 
-from .arithmetic import research_arithmetic
 from .charges import ChargeBill
 from .data import _identity
-from .economics import _check_fill, _Fill
+from .economics import _cash_arithmetic, _check_fill, _Fill
 from .evidence import _label, _require
 from .replay import _wilson
 from .shortlist import _Directions, _probability, _ratio
@@ -175,7 +174,7 @@ def _totals(rows, *, compact=False):
 
 def sales_report(sales, reference) -> dict:
     """Compare each classifier on its own scored sales. Every sale contributes cash."""
-    with research_arithmetic():
+    with _cash_arithmetic():
         profit_prior, rise_prior = _priors(reference)
         observed = _read(sales, set())
         rows = observed.values()
@@ -247,7 +246,7 @@ def _accuracy_change(before, after, field, event):
 
 def reconcile_sales(original, filtered, reference) -> dict:
     """Attribute changes in closed cash to omitted, resized shared and additional sales."""
-    with research_arithmetic():
+    with _cash_arithmetic():
         prior, _ = _priors(reference)
         venues = set()
         before, after = _read(original, venues), _read(filtered, venues)

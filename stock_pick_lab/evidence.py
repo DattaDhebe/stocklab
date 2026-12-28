@@ -26,7 +26,14 @@ from .calendar_receipts import (
 )
 from .data import _bar, _identity
 from .demo import is_demo
-from .research import LOOKBACK, Market, _features, _rank, _relative_strength
+from .research import (
+    LOOKBACK,
+    Market,
+    _AdjustedBar,
+    _features,
+    _rank,
+    _relative_strength,
+)
 
 
 def _require(condition, message):
@@ -712,6 +719,12 @@ class Evidence:
         """Report invalid earlier decisions still inside the requested signal window."""
         return bool(self._calendar_gaps and self._calendar_gaps[-1] >= self.sessions[-lookback:][0])
 
+    @cached_property
+    def _protection_bars(self):
+        """Share the signal-time ATR window across orders without caching a later vintage."""
+        first = self.sessions[-min(15, len(self.sessions))]
+        return _series(b for b in self.bars if b.date >= first)
+
     def _resolve(self, indices):
         # Preserve receipt order for input_id. Gather every visible claim and all
         # index identities before choosing a price, even for an early session.
@@ -847,9 +860,12 @@ class Evidence:
                                                  for p in (bar.open, bar.high, bar.low, bar.close))
                     _require(minimum <= low <= high <= 10**24 and volume <= 10**30,
                              "Excessive corporate action adjustment")
-                    adjusted.append(replace(bar, open=float(opening), close=float(close),
-                                            low=float(low), high=float(high),
-                                            volume=int(volume) if volume.denominator == 1 else float(volume)))
+                    count = int(volume) if volume.denominator == 1 else float(volume)
+                    if price == 1:
+                        adjusted.append(replace(bar, volume=count))
+                    else:
+                        adjusted.append(_AdjustedBar(bar.date, bar.exchange, bar.symbol, float(opening),
+                                                     float(high), float(low), float(close), count, bar, price))
                 if (key, day) in changes:
                     p, s = changes[key, day]
                     multipliers[key] = price * p, shares * s

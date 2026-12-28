@@ -80,6 +80,8 @@ class _Position:
         self.capacity = self.volume // 100
         self.fixed_quantity = fixed_quantity
         self.stop, self.target = levels
+        self.initial_levels = levels
+        self.adjustment_trace = []
         self.shares = 0
         self.buy = self.buy_fee = self.paid = Decimal(0)
         self.sale_gross = self.sale_charges = Decimal(0)
@@ -147,6 +149,7 @@ class _Position:
             return self.end("unsupported_action")
         self.result["adjustments"].append(dict(detail, shares_after=self.shares,
                                                stop=float(self.stop), target=float(self.target)))
+        self.adjustment_trace.append(dict(self.result["adjustments"][-1]))
         return None
 
     def enter(self, bar):

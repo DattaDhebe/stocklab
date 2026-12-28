@@ -29,6 +29,11 @@ Use a separate environment and follow the [source installation
 example](../README.md#try-the-development-checkout). For v0.2.0, use
 the release links above.
 
+- [Compare forecasts with simple rules](benchmarks.md) across both
+  horizons and costs. Separate missing opening evidence from unfilled
+  orders and unsettled exits. Check [purchase-day actions](sales.md)
+  and exact stop and target comparisons through later adjustments.
+
 - [Replay forecast changes](release_review.md) against the estimates
   available at the start of the year. Inspect dates held out at the split.
 - [Compare order rankings](paired_orders.md) and check what happened to
