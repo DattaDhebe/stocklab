@@ -437,6 +437,16 @@ the [paired ranking report](paired_orders.md) to ask
 > unresolved orders and explain which differences can still be calculated.
 > Compare the original and doubled costs on the same names.
 
+For a [cash comparison using market participation](participation_cash.md),
+start the server with `--horizon-replay`, `--participation-panel`,
+`--cash-from` and `--release-before`. Ask the agent
+
+> In `replay_horizons().participation_cash`, did including market
+> participation reduce the typical forecast error per date? Compare
+> the four controls on the same original offers. Show the cash difference
+> for the two lists under both fee schedules, the completed sales,
+> missing observations and any dates held back. Explain any abstention.
+
 For the earlier account, ask
 
 > At the chosen cutoff, how many forecasts were already due and how many

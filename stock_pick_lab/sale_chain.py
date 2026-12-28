@@ -9,6 +9,7 @@ from pathlib import Path
 
 from .arithmetic import research_arithmetic
 from .demo import _END
+from .economics import _raw_quote
 from .evidence import _clock, _label, _require
 from .paper_sales import _amount, _demo_book, _income
 from .purchase_checks import purchase_issues
@@ -96,7 +97,7 @@ def _bar(market, ticker, instant, price):
     if not evidence.calendar_allows_fill(day):
         return None
     session = evidence._source.calendar[day]
-    bar = market.series.get(ticker, {}).get(day)
+    bar, _ = _raw_quote(market, ticker, day)
     if (not session.opening <= instant <= session.close or not bar or not bar.volume
             or not Decimal(str(bar.low)) <= price <= Decimal(str(bar.high))
             or instant == session.opening and price != Decimal(str(bar.open))

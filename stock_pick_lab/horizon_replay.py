@@ -446,6 +446,19 @@ def _observe(market, i, name, audit, ranked, terms, history, batches, context, i
         exits.finish(period[-1])
 
 
+def _participation_options(enabled, cash_from, release_before, pin):
+    """Check the comparison boundaries before opening a separate venue panel."""
+    if not enabled:
+        _require(cash_from is None and pin is None, "Supply --participation-panel with --cash-from or --participation-pin")
+        return
+    _require(type(cash_from) is date and type(release_before) is date,
+             "Use --participation-panel with both --cash-from and --release-before")
+    _require(cash_from < release_before, "Choose --cash-from strictly earlier than --release-before")
+    if pin is not None:
+        from .study import _hex
+        _hex(pin, 64)
+
+
 @research_arithmetic()
 def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_limit: int = 20,
                     reservation_set_id: str | None = None, funding: FundingOptions | None = None,
@@ -456,7 +469,9 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
                     gross_correction: bool = False, order_review: bool = False, account_dependence: bool = False,
                     stop_correction: bool = False, recency: bool = False, market_filter: bool = False,
                     breadth_gap: bool = False, slot_study: bool = False, profit_review: bool = False,
-                    release_before: date | None = None, rank_review: bool = False, paired_orders: bool = False) -> dict:
+                    release_before: date | None = None, rank_review: bool = False, paired_orders: bool = False,
+                    participation_panel: EvidenceMarket | None = None, cash_from: date | None = None,
+                    participation_pin: str | None = None) -> dict:
     """Check original ranked names on two historical evidence vintages. No change to forward grades."""
     _require(isinstance(market, EvidenceMarket) and isinstance(history, ForecastHistory)
              and history.horizon_models_id, "Supply a dated book with frozen horizon forecasts")
@@ -471,6 +486,9 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
              "Use --release-before with --rank-review to separate historical windows")
     _require(type(paired_orders) is bool and (not paired_orders or type(release_before) is date),
              "Use --release-before with --paired-orders to separate historical windows")
+    _require(participation_panel is None or isinstance(participation_panel, EvidenceMarket),
+             "Supply dated evidence as the participation panel")
+    _participation_options(participation_panel is not None, cash_from, release_before, participation_pin)
     _require(type(forecast_deviation) is bool, "Expected an explicit forecast deviation flag")
     _require(type(training_spacing) is bool, "Expected an explicit training spacing flag")
     _require(type(gross_correction) is bool, "Expected an explicit gross return correction flag")
@@ -778,6 +796,15 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
         report["evidence_id"] = _digest([report["evidence_id"], paired["method"], paired["review_id"]])
         report["limitations"].append(
             "Paired rankings compare isolated orders. Read the missing dates and annual support before using a mean.")
+    if participation_panel is not None:
+        from .cash_replay import compare_cash
+        cash = compare_cash(market, history, terms, participation_panel, cash_from, release_before, locked,
+                            _PERIODS, detail_limit, retry_after_receipt, participation_pin)
+        report["participation_cash"] = cash
+        report["evidence_id"] = _digest([report["evidence_id"], cash["method"], cash["review_id"]])
+        report["limitations"].append(
+            "Participation compares historical cash estimates for independent proposals. "
+            "The original ranking and funded accounts stay unchanged.")
     if orders is not None:
         orders.bind(pools, report)
     return report

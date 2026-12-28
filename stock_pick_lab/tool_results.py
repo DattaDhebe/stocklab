@@ -1303,6 +1303,35 @@ class PairedReview(RankReview):
     positional: PairedHorizon
 
 
+class CashHorizon(_Fields):
+    status: str
+    horizon_sessions: Literal[15, 90]
+    recorded_dates: int
+    training_dates: int
+    withheld_dates: int
+    released: dict
+    later: dict
+    details: list[dict]
+    details_omitted: int
+
+
+class ParticipationCash(_Fields):
+    method: Literal["participation-cash-v1"]
+    currency: str
+    cash_from: str
+    release_before: str
+    participation: dict
+    review_id: str
+    swing: CashHorizon
+    positional: CashHorizon
+    verified_accuracy: Literal[False]
+    verified_forward: Literal[False]
+    automatic_promotion: Literal[False]
+    trading_authority: Literal[False]
+    shared_capital: Literal[False]
+    limitations: list[str]
+
+
 class ProfitPeriods(_Fields):
     all: dict
     main: dict

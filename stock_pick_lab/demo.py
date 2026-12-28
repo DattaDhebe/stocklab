@@ -105,6 +105,33 @@ _MARKERS = {s for s, *_ in _SERIES + _SLOT_SERIES if s and s.startswith("SPL_")}
 _SIGNATURES = {bar for name in DEMO_MARKETS for bar in islice(_generate(name), len(_SERIES) * 5)}
 
 
+def participation_panel(market, size=100, *, include=None):
+    """Build a separate v1 panel on the exact venue calendar, without changing the stock book."""
+    source = market.evidence._source
+    sessions, bars, listings = [], [], []
+    for number in range(size):
+        listings.append({"ticker": f"{market.exchange}:P{number:04}", "issuer": f"ISSUE{number}",
+                         "from": str(market.sessions[0]), "eligible": True,
+                         "known_at": source.calendar[market.sessions[0]].opening.isoformat()})
+    for i, day in enumerate(market.sessions):
+        s = source.calendar[day]
+        session = {"date": str(day), "open": s.opening.isoformat(), "close": s.close.isoformat(),
+                   "decision": (s.configured_decision or s.decision).isoformat(),
+                   "actions_reviewed_at": s.close.isoformat()}
+        if s.history_ready_at:
+            session["history_ready_at"] = s.history_ready_at.isoformat()
+        sessions.append(session)
+        if include is not None and day not in include:
+            continue
+        for number, listing in enumerate(listings):
+            bars.append({"date": str(day), "ticker": listing["ticker"], "issuer": listing["issuer"],
+                         "open": 100, "high": 102, "low": 98, "close": 101 if number < (25 + i % 30) else 99,
+                         "received_at": session["close"], "volume": 1000})
+    return {**{key: source.profile[key] for key in ("exchange", "timezone", "calendar_id", "currency")},
+            "version": 1, "price_basis": "raw", "source_id": "practice-participation", "synthetic": True,
+            "lot_size": 1, "unit_scale": 1, "sessions": sessions, "listings": listings, "bars": bars}
+
+
 def is_demo(bars: list[Bar]) -> bool:
     """Flag demo symbols or exact early demo bars, including in mixed data."""
     return any(bar.symbol in _MARKERS or bar in _SIGNATURES for bar in bars)

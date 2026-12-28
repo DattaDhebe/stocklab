@@ -354,6 +354,9 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
         if "paired_orders" in horizon_replay:
             replay_schema = create_model("Paired" + replay_schema.__name__, __base__=replay_schema,
                                          paired_orders=(schema.PairedReview, ...))
+        if "participation_cash" in horizon_replay:
+            replay_schema = create_model("Cash" + replay_schema.__name__, __base__=replay_schema,
+                                         participation_cash=(schema.ParticipationCash, ...))
         if "market_review" in horizon_replay:
             replay_schema = create_model("Market" + replay_schema.__name__, __base__=replay_schema,
                                          market_review=(schema.MarketReview, ...))
@@ -409,6 +412,9 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
             Report actual wins and completed sales separately. Reconstructed picks are historical only.
             Use overlap to separate first offers from repeated issuers. Give qualifying dates,
             disjoint windows and the bounds on net wins. Distinguish rises from profitable sales.
+            In participation_cash compare direct and participation cash estimates at both costs.
+            Report training and withheld dates. Keep released and later results separate.
+            Each proposal has an independent budget. These estimates cannot change current picks.
             With forecast deviation enabled, compare deviation_review and both funded accounts.
             For training_spacing, inspect the first activation dates and spacing_review. Use spacing_matches
             on identical purchases and spacing_attribution for the separate effects on account cash.

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import Counter
 from datetime import date
+from decimal import Decimal
 from fractions import Fraction
 from math import inf, isfinite, nextafter
 from sys import float_info
@@ -13,7 +14,7 @@ from .arithmetic import research_arithmetic
 from .coverage import _DECISION_GAPS, decision_gap
 from .economics import _terms
 from .entry_review import filter_entries, review_entries
-from .evidence import EvidenceMarket, _clock, _require
+from .evidence import EvidenceMarket, _clock, _require, _series
 from .feedback_picks import FEEDBACK_FILTERS, FeedbackFilter, FeedbackIndex
 from .forecast_calendar import forecast_calendar, window_digest
 from .history import ForecastHistory
@@ -103,12 +104,50 @@ def _extension(window):
             "within_limit": Fraction(ticks[20], scale) <= limit}
 
 
+def _check_extension(window, record):
+    """Check the displayed bound and admission independently of the tick-based screen."""
+    error = "Inconsistent daily extension evidence"
+    _require(type(record) is dict and record.keys() == {"prior_mean_20", "atr_14", "maximum_close", "within_limit"}
+             and all(type(record[k]) is float and isfinite(record[k])
+                     for k in ("prior_mean_20", "atr_14", "maximum_close")), error)
+    # The fixed research context holds exact sums of the bounded adjusted quotes.
+    # Use all three true-range terms, including the overnight gap at either end.
+    closes = [Decimal(str(bar.close)) for bar in window]
+    total = Decimal(0)
+    for bar, previous in zip(window[-14:], closes[-15:-1], strict=True):
+        high, low = Decimal(str(bar.high)), Decimal(str(bar.low))
+        total += max(high - low, abs(high - previous), abs(low - previous))
+    mean = sum(closes[:-1]) / 20
+    bound = 14 * mean + 3 * total
+    shown = record["maximum_close"]
+    # A valid displayed ceiling is the greatest representable decimal quote
+    # at or below the exact limit. Comparing rounded mean and ATR loses ties.
+    _require(record["prior_mean_20"] == float(mean) and record["atr_14"] == float(Fraction(total) / 14)
+             and record["within_limit"] is (14 * closes[-1] <= bound)
+             and 14 * Decimal(str(shown)) <= bound < 14 * Decimal(str(nextafter(shown, inf))), error)
+
+
+def _check_extensions(market, index, rows, fresh):
+    """Reconstruct the adjusted window at each decision, even for an excluded candidate."""
+    prices = _series(market.at(index).bars) if isinstance(market, EvidenceMarket) else market.series
+    days = market.sessions[max(0, index - 20):index + 1]
+    _require(rows.keys() == fresh.keys(), "Selection changed during pick review")
+    for key, (row, signal) in fresh.items():
+        record = rows[key][1].get("extension")
+        if len(days) == 21 and row["features"] and not _BLOCKED.intersection(row["reasons"]):
+            _check_extension([prices[key][day] for day in days], record)
+        else:
+            _require(record is None, "Unexpected extension evidence for an unavailable window")
+        signal["extension"] = record
+
+
 def _filter_extension(matches):
     kept, reasons, examples = [], Counter(), []
     for item in matches:
         current = item["current"]
         check = current["extension"]
-        if check and check["within_limit"] and current["screen_status"] == "WATCH":
+        _require(check is None or type(check) is dict, "Invalid extension evidence")
+        if check and check.get("within_limit") and current["screen_status"] == "WATCH":
             kept.append(item)
             continue
         reason = ("unavailable" if not check else "screen_rejected"
@@ -119,6 +158,42 @@ def _filter_extension(matches):
                              **(check or {})})
     return kept, {"examined": len(matches), "excluded": len(matches) - len(kept),
                   "reasons": dict(reasons), "examples": examples, "trading_authority": False}
+
+
+def _check_extension_filter(examined, kept, audit, current, past):
+    """Reconcile pre-slot membership, counts and the bounded exclusion disclosure."""
+    expected, excluded, reasons = [], [], Counter()
+    for ticker in examined:
+        row, signal = current[ticker]
+        check = signal["extension"]
+        if check is None:
+            reason = "unavailable"
+        elif row["status"] != "WATCH":
+            reason = "screen_rejected"
+        elif check["within_limit"] is False:
+            reason = "above_limit"
+        else:
+            expected.append(ticker)
+            continue
+        reasons[reason] += 1
+        if len(excluded) < 5:
+            excluded.append({"ticker": ticker, "reason": reason, "close": row["close"], **(check or {})})
+    _require([m["ticker"] for m in kept] == expected and audit == {
+        "examined": len(examined), "excluded": sum(reasons.values()), "reasons": dict(reasons),
+        "examples": excluded, "trading_authority": False,
+    } and audit["trading_authority"] is False and all(
+        type(example.get("within_limit", False)) is bool for example in audit["examples"]
+    ), "Inconsistent extension exclusions")
+    for item in kept:
+        key = item["ticker"]
+        for name, table in (("current", current), ("previous", past)):
+            if name == "previous" and not examined[key]:
+                _require(item.get(name) is None, "Unexpected previous extension disclosure")
+                continue
+            view, record = item.get(name), table[key][1]["extension"]
+            _require(view is not None and "extension" in view and view["extension"] == record
+                     and (record is None or view["extension"]["within_limit"] is record["within_limit"]),
+                     "Changed extension disclosure")
 
 
 def _view(market, index, basis, history, report_days, news_days, limit_extension=False):
@@ -295,7 +370,7 @@ def _matches_prior(outcome, accuracy, result, prior_sale, sale_accuracy, profit_
             and result in ("any", normal.get("result", "unavailable")))
 
 
-def _check_publication(source, context, calendar, screens, settings, terms, cost_bps, capital):
+def _check_publication(source, context, calendar, screens, settings, terms, cost_bps, capital, limit_extension):
     """Recheck the two cross sections after sizing and grading, without reopening a file."""
     fresh = _snapshot_view(source)
     _require(fresh.context() == context, "Market inputs changed during pick review")
@@ -310,7 +385,10 @@ def _check_publication(source, context, calendar, screens, settings, terms, cost
         if index is not None:
             if cutoff is not None:
                 _require(fresh.at(index).cutoff == cutoff, "Decision time changed during pick review")
-            _require(_view(fresh, index, *settings) == (rows, gap), "Selection changed during pick review")
+            rebuilt, rebuilt_gap = _view(fresh, index, *settings)
+            if limit_extension:
+                _check_extensions(fresh, index, rows, rebuilt)
+            _require((rebuilt, rebuilt_gap) == (rows, gap), "Selection changed during pick review")
 
 
 @research_arithmetic()
@@ -404,10 +482,10 @@ def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticke
              else latest - (compare_sessions or 1))
     if prior is not None and prior < 0:
         prior = None
-    args = basis, history, report_days, news_days, limit_extension
-    past, past_gap = _view(market, prior, *args) if prior is not None else ({}, None)
+    args = basis, history, report_days, news_days
+    past, past_gap = _view(market, prior, *args, limit_extension) if prior is not None else ({}, None)
     previous_cutoff = market.at(prior).cutoff if isinstance(market, EvidenceMarket) and prior is not None else None
-    current, gap = _view(market, latest, *args)
+    current, gap = _view(market, latest, *args, limit_extension)
     _require(key is None or key in current, "Unknown stock for this snapshot. Use EXCHANGE:SYMBOL.")
     feedback = _feedback_index if feedback_filter != "any" else None
     orders = _quantity_index if order_size is not None else None
@@ -507,7 +585,9 @@ def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticke
         matches.sort(key=lambda item: item["current"]["forecast"]["model_rank"])
 
     if limit_extension:
+        examined = {m["ticker"]: m["previous"] is not None for m in matches}
         matches, extension_checks = _filter_extension(matches)
+        kept = matches
     matches, entry_checks = filter_entries(matches, require_entry_review)
 
     def levels_for(symbol, index=latest, table=current):
@@ -601,5 +681,7 @@ def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticke
             "Each affordability check uses the same unreserved capital and a hypothetical sale at the "
             "illustrative target. A display slot confers no execution authority.")
     screens = ((prior, previous_cutoff, past, past_gap), (latest, None, current, gap))
-    _check_publication(source, context, calendar, screens, args, terms, cost_bps, capital)
+    _check_publication(source, context, calendar, screens, args, terms, cost_bps, capital, limit_extension)
+    if limit_extension:
+        _check_extension_filter(examined, kept, extension_checks, current, past)
     return report

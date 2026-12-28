@@ -11,7 +11,7 @@ from . import spacing_metrics
 from .action_audit import bonus_halt, price_halt, summarize_actions
 from .arithmetic import research_arithmetic
 from .deviation_metrics import check_vote, funded_sales
-from .economics import _bar_at, _cash_arithmetic, _decimal, _mature_sessions
+from .economics import _bar_at, _cash_arithmetic, _decimal, _mature_sessions, _raw_quote
 from .evidence import _require
 from .funded_matches import check_isolated, check_offer, match_accounts
 from .gross_correction import check_estimate, match_returns
@@ -266,7 +266,7 @@ class _Pair:
         day = view.as_of
         self.through = day
         if i > self.first:
-            bar = _bar_at(view.series.get(view.benchmark, {}), view.benchmark, day)
+            bar, _ = _raw_quote(view, view.benchmark, day)
             if bar is None or not view.evidence.calendar_allows_fill(day):
                 self.index_gap = True
             else:

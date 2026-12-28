@@ -710,12 +710,13 @@ def review_forecasts(market: EvidenceMarket, book: Path, study_id: str, *,
 
 def write_forecast_demo(output: Path, venue: str, *, funded=False, joint=False, stops=False, horizons=False,
                         replay=False, interrupted=False, compress=False, market_filter=False, slot_study=False,
-                        bonus_replay=False, paired=False) -> dict:
+                        bonus_replay=False, paired=False, participation=False) -> dict:
     """Create a complete fictional book. Accept only the built-in market generator."""
     from .demo import write_evidence_demo
     from .evidence import load_evidence
     from .study import _outside_forecast_book
 
+    slot_study = slot_study or participation
     replay = replay or interrupted or market_filter or slot_study or bonus_replay or paired
     _require(not (replay and stops), "Choose one fictional study")
     horizons = horizons or replay
@@ -739,6 +740,15 @@ def write_forecast_demo(output: Path, venue: str, *, funded=False, joint=False, 
     windows = demo["windows"] if stops else 8 if paired else 6
     delay = 90 if replay else HORIZON
     base = len(days) - 2 - (windows - 1) * cadence - delay
+    cash_demo = {}
+    if participation:
+        from .demo import participation_panel
+        path = folder / "demo.participation.json"
+        # Keep the full calendar. Only the 25 prior sessions for each fictional signal need quotes.
+        required = set(days[base - 24:base + windows])
+        _save(path, participation_panel(market, include=required))
+        cash_demo = {"participation_panel": str(path), "cash_from": str(days[base + 1]),
+                     "release_before": str(days[base + 92])}
     training = market.at(base).market(selector="full")
     model = _digest(["fictional-slot-scores-v1"] if slot_study else ["fictional-alternating-scores-v1", 0.6, 0.4])
     if bonus_replay:
@@ -801,7 +811,7 @@ def write_forecast_demo(output: Path, venue: str, *, funded=False, joint=False, 
         path, receipt = _paths(book, days[i], plan)
         _, storage = _save_record(path, record, plan)
         _save(receipt, _marker(market, days, i, record, decision, storage))
-    return {"synthetic": True, "study_id": result["study_id"], "as_of": last_date,
+    return {"synthetic": True, "study_id": result["study_id"], "as_of": last_date, **cash_demo,
             **({"gap_date": demo["gap_date"]} if interrupted else {}),
             **({"release_before": str(days[base + 1 + 5 * cadence])} if paired else {}),
             **({"first_signal": str(days[base + 1]), "last_signal": str(days[base + 1 + (windows - 1) * cadence]),

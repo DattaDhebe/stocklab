@@ -85,7 +85,8 @@ def parser():
                                           "quotes", "risk", "risk-sizing", "risk-trades", "risk-volume",
                                           "risk-correlation", "risk-window", "entry-review", "sales", "forecast-sales", "sale-chain",
                                           "sale-approvals", "minute-panel", "renames", "market-replay",
-                                          "slot-replay", "bonus-replay", "paired-replay", "ranking", "trial"),
+                                          "slot-replay", "bonus-replay", "paired-replay", "participation",
+                                          "ranking", "trial"),
                       default="csv")
     minutes = commands.add_parser("audit-intraday", help="Verify a recorded setup against local minute bars")
     minutes.add_argument("--input", type=Path, required=True)
@@ -264,6 +265,13 @@ def parser():
                              help="Compare profit and direction ranks with uniform selection using --release-before")
             sub.add_argument("--paired-orders", action="store_true",
                              help="Compare price and order profit rankings on the same dates with --release-before")
+            sub.add_argument("--participation-panel", type=Path, metavar="PATH",
+                             help="Compare cash estimates using prior venue participation from local evidence JSON "
+                                  "with --cash-from and --release-before")
+            sub.add_argument("--cash-from", type=_session_date, metavar="YYYY-MM-DD",
+                             help="Start comparing cash estimates on this local date before --release-before")
+            sub.add_argument("--participation-pin", metavar="SHA256",
+                             help="Require the same participation digest as a previous comparison")
             sub.add_argument("--forecast-deviation", action="store_true",
                              help="Compare delayed forecast corrections against each estimate's training prior")
             sub.add_argument("--training-spacing", action="store_true",
@@ -452,7 +460,7 @@ def run(args):
     if args.command == "demo":
         forecast_demo = args.format in ("forecasts", "funded", "joint", "stop-controls", "horizons",
                                         "horizon-replay", "interrupted", "market-replay", "slot-replay", "bonus-replay",
-                                        "paired-replay")
+                                        "paired-replay", "participation")
         if args.compress and not forecast_demo:
             raise ValueError("Use --compress with a forecast book demo")
         if args.format == "trial":
@@ -491,6 +499,7 @@ def run(args):
                                        horizons=args.format == "horizons", replay=args.format == "horizon-replay",
                                        market_filter=args.format == "market-replay",
                                        slot_study=args.format == "slot-replay",
+                                       participation=args.format == "participation",
                                        paired=args.format == "paired-replay",
                                        bonus_replay=args.format == "bonus-replay",
                                        interrupted=args.format == "interrupted", compress=args.compress)
@@ -576,6 +585,13 @@ def run(args):
                                              "demo": None, "as_of": args.as_of or _day(demo["last_date"])}))
     if args.command == "dashboard" and args.as_of is None:
         raise ValueError("Specify --as-of for local data")
+    if args.command in {"replay-horizons", "serve"} and (
+            args.participation_panel is not None or args.cash_from is not None or args.participation_pin is not None):
+        if args.command == "serve" and not args.horizon_replay:
+            raise ValueError("Specify --horizon-replay with participation settings")
+        from .horizon_replay import _participation_options
+        _participation_options(args.participation_panel is not None, args.cash_from, args.release_before,
+                               args.participation_pin)
     if args.evidence:
         evidence = load_evidence(args.evidence, args.as_of)
         for flag, expected in (("exchange", evidence.exchange), ("benchmark", evidence.benchmark)):
@@ -740,6 +756,9 @@ def run(args):
         quantity_index = None
         if args.command == "replay-horizons" or args.command == "serve" and args.horizon_replay:
             from .horizon_replay import replay_horizons
+            panel = None
+            if args.participation_panel is not None:
+                panel = load_evidence(args.participation_panel, args.as_of).market()
             if args.command == "serve" and args.positive_feedback:
                 feedback_index = FeedbackIndex()
             if args.command == "serve" and args.quantity_model:
@@ -750,6 +769,8 @@ def run(args):
                                          positive_feedback=args.positive_feedback, _feedback_index=feedback_index,
                                          profit_review=args.profit_review, release_before=args.release_before,
                                          rank_review=args.rank_review, paired_orders=args.paired_orders,
+                                         participation_panel=panel, cash_from=args.cash_from,
+                                         participation_pin=args.participation_pin,
                                          forecast_deviation=args.forecast_deviation,
                                          training_spacing=args.training_spacing,
                                          gross_correction=args.gross_correction,

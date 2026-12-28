@@ -7,7 +7,7 @@ from itertools import pairwise
 from statistics import median
 
 from .data import _identity
-from .economics import _bar_at, _mature_sessions
+from .economics import _mature_sessions, _raw_quote
 from .evidence import EvidenceMarket, _label, _require
 
 _HORIZONS = (1, 3, 5)
@@ -45,14 +45,12 @@ def _path(view, ticker, issuer, days):
     # The first quote is a close. Its units already reflect any action on that day.
     if any(days[0] < a["ex_date"] <= days[-1] for a in evidence.actions.get(ticker, ())):
         return "corporate_action", None, None
-    bars = view.series.get(ticker, {})
-    stock = [_bar_at(bars, ticker, day) for day in days]
+    stock = [_raw_quote(view, ticker, day)[0] for day in days]
     if stock[0] is None:
         return "missing_previous_close", None, None
     if None in stock:
         return "missing_price", None, None
-    benchmark = view.series.get(view.benchmark, {})
-    index = [_bar_at(benchmark, view.benchmark, day) for day in days]
+    index = [_raw_quote(view, view.benchmark, day)[0] for day in days]
     if None in index:
         return "benchmark_unavailable", stock, None
     return None, stock, _change(index[0].close, index[-1].close)

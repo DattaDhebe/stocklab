@@ -3,6 +3,7 @@
 from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
 
+from .economics import _raw_quote
 from .entry_history import EntryHistory, _instant, session_volume
 from .evidence import _clock, _label, _require
 from .validation import _digest
@@ -42,7 +43,6 @@ def _volume_review(market, check, grants, bought, totals, readings):
     floors = {}
 
     def compare(stage, day, event, reading, required):
-        bar = market.series.get(ticker, {}).get(day)
         floor = floors.get(day)
         previous = _floor(readings[ticker, check["issuer"], day], event)
         if previous is not None:
@@ -53,7 +53,14 @@ def _volume_review(market, check, grants, bought, totals, readings):
             # turn this proposal's optional quote into a required field.
             valid = day not in floors
         else:
-            valid = reading >= max(required, floor or 0) and (bar is None or reading <= bar.volume)
+            valid = reading >= max(required, floor or 0)
+            # An earlier approval may lack a completed daily quote. If
+            # present, that quote must support the reported share count.
+            if day in market.series.get(ticker, {}):
+                bar, issue = _raw_quote(market, ticker, day)
+                if issue:
+                    return "purchase_unverified", detail
+                valid = valid and reading <= bar.volume
         return (None if valid else "purchase_volume"), detail
 
     for grant in grants:

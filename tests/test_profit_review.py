@@ -3,6 +3,7 @@
 import json
 import unittest
 from copy import deepcopy
+from dataclasses import replace
 from datetime import date
 from fractions import Fraction
 from unittest.mock import patch
@@ -82,6 +83,50 @@ class ProfitVerdictTests(unittest.TestCase):
 
 
 class ProfitPathTests(unittest.TestCase):
+    def test_damaged_auction_inputs_never_create_a_profitable_exit_or_retry(self):
+        prefix = ProfitReview._prefix
+        for offset in (2, 3):
+            data = history()
+            bar(data, 1, close=101)
+            if offset == 3:
+                bar(data, 2, volume=500)
+            for changes, reason in (
+                    ({"volume": 100000.5}, "invalid_volume"), ({"volume": True}, "invalid_volume"),
+                    ({"volume": 10**18}, "invalid_volume"), ({"open": 105}, "invalid_ohlc"),
+                    ({"open": True}, "invalid_ohlc"), ({"high": -1}, "invalid_ohlc"),
+                    ({}, "missing_price_receipt")):
+                def damaged(review, day, data=data, offset=offset, changes=changes):
+                    view = prefix(review, day)
+                    if str(day) == data["sessions"][199 + offset]["date"]:
+                        key = data["listings"][0]["ticker"]
+                        if changes:
+                            view.series[key][day] = replace(view.series[key][day], **changes)
+                        else:
+                            del view.evidence.received[key][day]
+                    return view
+
+                with self.subTest(offset=offset, changes=changes), patch.object(ProfitReview, "_prefix", damaged):
+                    report = example(data)
+                    for name in ("normal", "doubled"):
+                        detail = report["details"][0][name]
+                        self.assertIsNotNone(detail["review"])
+                        self.assertEqual(detail["book"]["reason"], reason)
+                        self.assertEqual(len(detail["attempts"]), offset - 2)
+                        self.assertIsNone(detail["book"]["net_pnl"])
+                        self.assertIsNone(detail["book"]["quantity"])
+                        metrics = report["costs"][name]["comparison"]["all"]["all"]
+                        self.assertEqual((metrics["paired"], metrics["unresolved_reviewed"]), (0, 1))
+
+    def test_fractional_split_adjusted_signal_volume_is_not_a_bad_raw_auction(self):
+        data = history()
+        action(data, 2, kind="split", numerator=1, denominator=3)
+        for n in range(2, 16):
+            bar(data, n, open=304, low=296, high=310, close=305)
+        detail = normal(data)
+        self.assertEqual(detail["review"]["date"], data["sessions"][201]["date"])
+        self.assertEqual(detail["book"]["quantity"], 33)
+        self.assertEqual(detail["book"]["reason"], "profit_open")
+
     def test_net_threshold_and_later_open_never_assume_a_close_fill(self):
         data = history()
         bar(data, 2, close=100.40)

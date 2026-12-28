@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 from .arithmetic import research_arithmetic
 from .data import _identity
 from .demo import _END, _PROFILES, _TERMS, _generate
+from .economics import _raw_quote
 from .evidence import EvidenceMarket, _clock, _label, _require
 from .provenance import implementation_pin
 from .replay import _wilson
@@ -156,9 +157,9 @@ def _inspect(market, first, last, lot, totals, link=None, chain_issue=None):
             return dict(row, status="open", reason="no_visible_exit")
         if not evidence.calendar_allows_fill(day):
             return dict(row, reason="calendar_unavailable")
-        bar = market.series.get(ticker, {}).get(day)
-        if bar is None:
-            return dict(row, reason="missing_price")
+        bar, issue = _raw_quote(market, ticker, day)
+        if issue:
+            return dict(row, reason=issue)
         if not Decimal(str(bar.low)) <= Decimal(fill["price"]) <= Decimal(str(bar.high)):
             return dict(row, reason="outside_bar")
         if totals[ticker, day] > bar.volume or fill["quantity"] % evidence.lots[ticker]:

@@ -2,6 +2,7 @@
 
 import json
 import unittest
+from dataclasses import replace
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
@@ -389,6 +390,30 @@ class SharedAccountTests(unittest.TestCase):
         self.assertTrue(result["complete"])
         self.assertIsNone(result["benchmark_return_pct"])
         self.assertIsNone(result["original"]["excess_vs_benchmark_pp"])
+
+    def test_damaged_benchmark_withholds_comparison_without_repricing_portfolios(self):
+        expected = compare(self.view, {252: [self.a]})["scenarios"]
+        prior = Evidence.market
+        for index, changes in ((253, {"open": True}), (254, {"volume": 100000.5}),
+                               (256, {"volume": 10**18}), (259, {}), (267, {"close": 1000})):
+            def damaged(evidence, *args, index=index, changes=changes, **kwargs):
+                view = prior(evidence, *args, **kwargs)
+                key, day = view.benchmark, view.as_of
+                if day == self.view.sessions[index]:
+                    if changes:
+                        view.series[key][day] = replace(view.series[key][day], **changes)
+                    else:
+                        del view.evidence.received[key][day]
+                return view
+
+            with self.subTest(index=index, changes=changes), patch.object(Evidence, "market", damaged):
+                cases = compare(market(self.data), {252: [self.a]})["scenarios"]
+                for case, before in zip(cases, expected, strict=True):
+                    self.assertTrue(case["complete"])
+                    self.assertIsNone(case["benchmark_return_pct"])
+                    for strategy in ("original", "confirmed"):
+                        self.assertEqual(case[strategy]["ending_cash"], before[strategy]["ending_cash"])
+                        self.assertIsNone(case[strategy]["excess_vs_benchmark_pp"])
 
     def test_blocked_final_sale_explains_quantity_shortfall(self):
         self.data["bars"][267 * 2]["volume"] = 500

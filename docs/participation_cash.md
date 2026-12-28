@@ -1,0 +1,113 @@
+# Does market participation improve cash estimates?
+
+A market can rise on the strength of a handful of stocks. This historical
+experiment asks whether a broader advance helps predict the money a
+proposed order would earn after costs. It tests two separate questions.
+Does the estimate get closer to the outcome? Does acting on its sign
+improve the cash result on the same original shortlist?
+
+## Try a fictional market
+
+Use the development checkout. Run this PowerShell example in a directory
+where `practice-cash` does not yet exist.
+
+```powershell
+$d = stocklab demo --market us --format participation --output practice-cash | ConvertFrom-Json
+$options = @(
+  "--evidence", $d.evidence, "--selector", "full", "--as-of", $d.as_of,
+  "--book", $d.book, "--study-id", $d.study_id,
+  "--participation-panel", $d.participation_panel,
+  "--cash-from", $d.cash_from, "--release-before", $d.release_before
+)
+$r = stocklab replay-horizons @options | ConvertFrom-Json
+$cash = $r.participation_cash
+$cash.swing.status
+$cash.swing.released.normal.top_3
+$cash.positional.withheld_dates
+```
+
+The demo covers six signal dates and 30 earlier observation dates.
+Five of the 90-session outcomes reach or cross the split. Expect
+`insufficient_evidence` and no cash predictions. The short fixture checks
+timing and accounting. It cannot validate a model.
+
+Keep the first panel digest with your study. For a repeat on the same
+dates, use `stocklab replay-horizons @options --participation-pin $cash.participation.digest`.
+A changed input stops the pinned run. The digest covers the dates used
+by the comparison. It does not certify the origin or completeness of
+a vendor feed. With the MCP extra, use
+`stocklab serve --horizon-replay @options` and read
+`replay_horizons().participation_cash`. The server reads the files at
+startup. The agent cannot pass a path or change the study.
+
+## How the comparison works
+
+```mermaid
+flowchart LR
+    P["25 prior venue sessions"] --> B["Participation change"]
+    S["Original WATCH screen"] --> Q["Size each order at the close"]
+    Q --> D["Direct cash estimate"]
+    Q --> A["Estimate with participation"]
+    B --> A
+    D --> L["Freeze two positive lists from the original three"]
+    A --> L
+    L --> O["Check next opening"]
+    O --> H["Wait 15 or 90 sessions"]
+    H --> C["Compare cash and errors at both costs"]
+```
+
+Supply a [dated venue manifest](data.md) for the participation panel.
+Its exchange, currency, time zone, calendar identifier and prior session
+clocks must agree with the order book. For each of the preceding 25
+sessions, the panel needs at least 100 eligible unique symbols with
+positive raw volume. Use original decision-time observations. Duplicate
+symbols are excluded, and a missing date cannot be carried forward.
+Use a consistent universe and record any coverage changes.
+
+For each day, calculate the fraction that closed above their own open.
+Subtract the mean of the first 20 days from the mean of the last five.
+A move from 45% to 55% gives a feature of 1. The feature is capped
+at ±4. The signal session is excluded.
+
+The direct model uses order value in units of 10,000 local currency
+units, scaled price features and five opening, price and turnover inputs.
+The second model adds one term, participation change times order value.
+Each regression gives each date equal total weight, penalizes each slope
+by 25 and leaves the intercept free. Fits are separate by holding period
+and cost schedule. A forecast requires at least 300 observations across
+120 dates spanning 1,095 days for each fit, with purchases, refusals,
+profitable sales and losses represented.
+
+- The opening control updates monthly using first-session information
+  available before the month began.
+- Cash and conditional return estimates update annually. Only orders due
+  before January 1 enter that year's fit, including early exits.
+- Dates before `--cash-from` supply training history. The `released`
+  window requires the scheduled end strictly before `--release-before`.
+  Earlier signals crossing that boundary are withheld from both scores.
+  Signals from the split onward enter `later`. A label can enter a
+  subsequent fit only after its own release.
+
+## Read both the forecast and the decision
+
+| Field | What to check |
+| --- | --- |
+| `top_3.models` | Compare `participation` against zero cash, the training mean, expected cash conditional on opening times the purchase probability, and `direct`. Lower `date_rmse` means smaller errors after giving every scored date equal weight. |
+| `full_pool` | Compare all WATCH proposals, including names outside the original three. Look for missing predictions and outcomes. |
+| `direct` and `participation` | Each list retains only positive ordinary forecasts among the original three. No replacement is allowed. Reuse each list at doubled charges, recalculating share counts. |
+| `difference.cash_per_date` | Compare cash per scheduled date, including dates with no selections. A shared unknown can cancel in this difference while both totals remain unknown. |
+| `benchmark.mean_return_pct` | The index is held for the full scheduled window. Its percentage return and standalone cash amounts have different units. |
+
+A known refusal contributes zero cash. An order without shares supplies
+no forecast. An unknown opening or missing exit supplies no cash label.
+Only completed sales enter the win rate, expectancy and profit factor.
+Read the counts and uncertainty alongside those figures.
+
+For each horizon, the in-sample check requires smaller date-weighted
+error than all four controls, positive cash, a positive cash difference
+and positive expectancy, with measurable profit factor above 1.5.
+Both periods and both costs must qualify. Ties, incomplete schedules
+and inactive comparisons cannot pass. Overlapping orders each use
+independent capital. For exposure and drawdown, use
+[funded replay](horizons.md) separately. No result changes live rankings,
+establishes forward accuracy or authorizes an order.

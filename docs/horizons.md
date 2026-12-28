@@ -14,6 +14,10 @@ estimates for each ranked stock.
 You can [simulate historical exits](#replay-the-original-ranked-stocks)
 without changing the five-session evaluation, original ranking or accounts.
 
+To study how broad market moves affect cash estimates, try the
+[participation replay](participation_cash.md). It compares the original
+offers across both holding periods and shows what was known at each cutoff.
+
 ## Try a disagreement
 
 After [installing the CLI](../README.md#try-a-fictional-market), run the

@@ -57,6 +57,21 @@ def _bar_at(bars, ticker, day):
     return None
 
 
+def _raw_quote(view: EvidenceMarket, ticker, day):
+    """Check the unadjusted observation and its receipt. Fill eligibility is separate."""
+    bar = _bar_at(view.series.get(ticker, {}), ticker, day)
+    if bar is None:
+        return None, "missing_price"
+    if not _valid_ohlc(bar):
+        return None, "invalid_ohlc"
+    if not _valid_volume(bar.volume):
+        return None, "invalid_volume"
+    received = view.evidence.received.get(ticker, {}).get(day)
+    if issue := _receipt_problem(view.evidence, day, received):
+        return None, issue
+    return bar, None
+
+
 @dataclass(frozen=True)
 class _Terms:
     bps: float | None

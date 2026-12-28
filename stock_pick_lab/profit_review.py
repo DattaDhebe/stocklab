@@ -8,7 +8,7 @@ from math import log
 from statistics import fmean
 
 from .arithmetic import research_arithmetic
-from .economics import _bar_at, _limited, _sensitivity_bill
+from .economics import _bar_at, _limited, _raw_quote, _sensitivity_bill
 from .evidence import Evidence, _require
 from .exit_hindsight import opening_history
 from .exit_learning import ExitLearning
@@ -110,6 +110,12 @@ def _trial(original, row, signal, period, terms, capital, levels, retry, read, b
                 or view.price_limits.get(ticker, {}).get(day) != original.price_limits.get(ticker, {}).get(day)):
             attempt["changed"] = True
         if attempt["review"] is not None:
+            # After an exit instruction, auctions no longer pass through
+            # lot.session. Verify each auction and retry on its own evidence.
+            bar, issue = _raw_quote(view, ticker, day)
+            if issue:
+                attempt.update(gap=issue, gap_date=str(day))
+                break
             if problem := lot.adjust(last, day):
                 attempt.update(gap=problem["reason"], gap_date=str(day))
                 break
