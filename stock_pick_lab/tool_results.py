@@ -338,6 +338,30 @@ class SizedEntryRiskObservation(SizedRiskObservation):
     entry_review: EntryReview
 
 
+class BreachMeasurement(_Fields):
+    source_id: str | None
+    reference: str
+    equity: str
+    loss: str
+    margin: str
+
+
+class FirstBreach(_Fields):
+    at: str
+    basis: Literal["opening", "paired_quotes"]
+    limit_bps: int
+    measurements: dict[str, BreachMeasurement]
+
+
+class DrawdownHistory(_Fields):
+    observations: int
+    worst_at: str | None
+    max_drawdown_pct: float | None
+    reference: str | None
+    equity: str | None
+    loss: str | None
+
+
 class PortfolioRisk(_Report):
     kind: Literal["portfolio_risk"]
     format: Literal[1, 2]
@@ -347,6 +371,8 @@ class PortfolioRisk(_Report):
     trading_authority: Literal[False]
     status: Literal["clear", "suspended", "withheld"]
     first_breaches: dict[str, str]
+    first_breach_details: dict[str, FirstBreach]
+    drawdown_history: dict[str, DrawdownHistory]
     first_incomplete_at: str | None
     reviews: list[SizedEntryRiskObservation | EntryRiskObservation
                   | CorrelationRiskObservation | VolumeRiskObservation | TradeRiskObservation | IncompleteHoldingObservation
@@ -580,6 +606,24 @@ class ForecastChange(_Fields):
     changes: dict[str, dict[str, ListingChange]]
 
 
+class AssignmentChange(_Fields):
+    previous_signal_date: str
+    missed_between: int
+    changes: dict[str, dict[str, ListingChange | None]]
+
+
+class AssignmentTotals(ListingChange):
+    recorded_dates: int
+    selected_places: int
+    known_places: int
+    unknown_places: int
+    distinct_assignments: int
+    compared_dates: int
+    compared_places: int
+    changed_dates: int
+    gap_comparisons: int
+
+
 class IssuerCounts(_Fields):
     offered: int
     completed: int
@@ -598,6 +642,7 @@ class IssuerCounts(_Fields):
 
 class ForecastSchedule(_Fields):
     listing_continuity: dict[str, dict[str, ListingTotals]] | None
+    assignment_continuity: dict[str, dict[str, AssignmentTotals]] | None
     issuer_outcomes: dict[str, dict[str, dict[str, IssuerCounts]]]
     economics_blocked_by: list[str]
     economics: dict | None
@@ -606,6 +651,7 @@ class ForecastSchedule(_Fields):
 class ForecastSelection(_Fields):
     ticker: str
     issuer: str
+    assignment_from: str | None
     probability: float
     ranks: dict[str, int]
     outcomes: dict | None
@@ -622,6 +668,7 @@ class ForecastWindow(_Fields):
     reservation_id: str | None
     shortlists: dict[str, list[str]] | None
     continuity: ForecastChange | None
+    assignment_continuity: AssignmentChange | None
     selections: list[ForecastSelection]
 
 
@@ -1043,6 +1090,13 @@ class StopDependenceReplay(StopReturnReplay):
     funded: DependenceStudy
 
 
+class ObservedDrawdown(_Fields):
+    closes: int
+    through: str | None
+    worst_date: str | None
+    max_drawdown_pct: float | None
+
+
 class MinuteAccount(_Fields):
     rule: Literal["fixed", "learned"]
     ranking: Literal["technical", "turnover"]
@@ -1054,6 +1108,7 @@ class MinuteAccount(_Fields):
     wins: int
     net_win_rate_pct: float | None
     closing_drawdown_pct: float | None
+    observed_drawdown: ObservedDrawdown
     decision_digest: str
     last_events: list[dict]
 

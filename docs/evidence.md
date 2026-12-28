@@ -265,6 +265,45 @@ after the requested date.
   evidence separately. Competing claims for one revision remain unresolved
   even if another revision is present.
 
+## Record instrument assignment changes
+
+An exchange or data provider can change the instrument mapped to a symbol
+without a change of issuer. If your export records those events, add the
+optional `assignment_starts` array to the evidence object. This example
+uses the fictional London listing above.
+
+```json
+{
+  "assignment_starts": [
+    {
+      "ticker": "XLON:007.A",
+      "issuer": "COMPANY7",
+      "from": "2025-12-24",
+      "known_at": "2025-12-24T11:45:00Z"
+    }
+  ]
+}
+```
+
+Use an exchange session in the matching listing interval for `from`,
+and the first time the assignment was known, with a UTC offset, for
+`known_at`. Include one row per new assignment, including the initial
+one when known. A ticker can have only one start on a given session.
+Leave raw provider identifiers out of the file.
+
+A decision uses the latest effective start known by its cutoff within
+the active listing interval. An earlier assignment cannot carry over to
+a new listing, even when the ticker and issuer stay the same. A later
+disclosure cannot change an earlier selection. A second listing record
+can create an identity conflict, so keep mapping events separate from
+listing records. These events cannot join price histories, repair a
+rename or establish a right to trade.
+
+The [forecast comparison](shortlist.md#compare-instrument-assignments)
+reports how often mapping changes affect the selected names. Supply this
+evidence from the start of a study. Existing reservations must replay
+with their original visible inputs.
+
 ## Attach a calendar inventory
 
 Use this optional session fragment to record which documents a local reviewer

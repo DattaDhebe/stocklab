@@ -208,6 +208,29 @@ class RiskInterfaceTests(unittest.TestCase):
                 self.assertNotIn(self.root.name, json.dumps(report, allow_nan=False))
                 self.assertEqual(original, {p: p.read_bytes() for p in paths})
 
+    def test_four_venues_preserve_the_first_paired_loss_without_reconstructing_the_open(self):
+        for venue in ("india", "japan", "uk", "us"):
+            with self.subTest(venue=venue):
+                evidence, book = _demo(self.cli, self.root, venue)
+                data = json.loads(book.read_bytes())
+                data.update(opening_equity=None, drawdown_bps=500)
+                book.write_text(json.dumps(data), encoding="utf8")
+                report = self.invoke("review-risk", *_inputs(evidence, book))
+                first, second, last = report["reviews"]
+                self.assertEqual(first["status"], "withheld")
+                self.assertEqual(report["first_breaches"], {"drawdown": second["compared_at"]})
+                self.assertEqual(last["status"], "suspended")
+                self.assertIsNone(last["primary"]["loss_from_open"])
+                self.assertIsNone(last["secondary"]["daily_margin"])
+                self.assertNotIn("proposal", last["secondary"])
+                breach = report["first_breach_details"]["drawdown"]
+                for side in ("primary", "secondary"):
+                    self.assertEqual(breach["measurements"][side]["loss"], "1000")
+                    observed = report["drawdown_history"][side]
+                    self.assertEqual(observed["max_drawdown_pct"], 5)
+                    self.assertEqual(observed["worst_at"], second["compared_at"])
+                self.assertFalse(report["trading_authority"])
+
     def test_each_original_prefix_and_full_digest_can_be_pinned_without_changes(self):
         evidence, book = _demo(self.cli, self.root, "uk")
         args = ["review-risk", *_inputs(evidence, book)]

@@ -52,6 +52,87 @@ class RiskTests(unittest.TestCase):
         self.assertFalse(result["trading_authority"])
         return result
 
+    def test_missing_opening_keeps_first_measured_drawdown_across_recovery_and_replay(self):
+        data = account(snapshot(-180, 120), snapshot(-120, 98))
+        data["opening_equity"] = None
+        before = self.review(data)
+        self.assertEqual(before["first_breaches"], {"drawdown": stamp(-115)})
+        self.assertEqual(before["first_incomplete_at"], stamp(-10800))
+        detail = before["first_breach_details"]["drawdown"]
+        self.assertEqual((detail["at"], detail["basis"], detail["limit_bps"]), (stamp(-115), "paired_quotes", 1000))
+        for side in ("primary", "secondary"):
+            self.assertEqual(detail["measurements"][side], {
+                "source_id": before["sources"][side], "equity": "1980", "reference": "2200",
+                "loss": "220", "margin": "0",
+            })
+        data["snapshots"].extend([snapshot(-60, 80), snapshot(0, 130)])
+        report = self.review(data, before["risk_id"])
+        self.assertEqual(report["first_breach_details"], before["first_breach_details"])
+        self.assertEqual(report["reviews"][:2], before["reviews"])
+        self.assertEqual(report["reviews"][0]["status"], "withheld")
+        self.assertEqual(report["status"], "suspended")
+        for row in report["reviews"]:
+            self.assertIn("opening_equity_missing", row["reasons"])
+            self.assertEqual(row["entry_check"], row["status"])
+            for side in ("primary", "secondary"):
+                self.assertIsNone(row[side]["loss_from_open"])
+                self.assertIsNone(row[side]["daily_margin"])
+                self.assertNotIn("daily_loss", row[side]["breaches"])
+                self.assertNotIn("proposal", row[side])
+        for path in report["drawdown_history"].values():
+            self.assertEqual((path["observations"], path["worst_at"]), (4, stamp(-55)))
+            self.assertEqual((path["reference"], path["equity"], path["loss"]), ("2200", "1800", "400"))
+            self.assertAlmostEqual(path["max_drawdown_pct"], 100 * 400 / 2200)
+        for change in ({"opening_equity": 2000}, {"drawdown_bps": 2000}):
+            with self.assertRaisesRegex(ValueError, "prior risk ID"):
+                self.review({**data, **change}, before["risk_id"])
+
+    def test_unknown_opening_requires_two_valid_marks_and_keeps_the_peaks_separate(self):
+        missing = snapshot(-180, 150)
+        missing["secondary"]["quotes"].clear()
+        data = account(missing, snapshot(-120, 120, 119), snapshot(-60, 98), snapshot(0, 120))
+        data["opening_equity"] = None
+        del data["proposal"]
+        report = self.review(data)
+        self.assertEqual(report["status"], "withheld")
+        self.assertIsNone(report["reviews"][0]["primary"])
+        self.assertEqual(report["first_breach_details"], {})
+        self.assertIn("loss_disagreement", report["reviews"][2]["reasons"])
+        paths = report["drawdown_history"]
+        self.assertEqual(paths["primary"]["observations"], 3)
+        self.assertEqual(paths["primary"]["reference"], "2200")
+        self.assertEqual(paths["secondary"]["reference"], "2190")
+        self.assertEqual(paths["primary"]["max_drawdown_pct"], 10)
+        data["snapshots"] = [missing]
+        empty = self.review(data)
+        self.assertIsNone(empty["drawdown_history"]["primary"]["max_drawdown_pct"])
+        self.assertFalse(empty["first_breaches"])
+
+    def test_unknown_opening_is_explicit_and_never_accepts_an_unusable_peak(self):
+        data = account(snapshot(0, 100))
+        for field, invalid in (("opening_equity", (0, False, -1, "missing")),
+                               ("prior_peak", (0, None, True, -1, "2000"))):
+            for value in invalid:
+                with self.subTest(field=field, value=value), self.assertRaises(ValueError):
+                    self.review({**data, "opening_equity": None, field: value})
+        del data["opening_equity"]
+        with self.assertRaises(ValueError):
+            self.review(data)
+
+    def test_known_open_and_daily_breaches_retain_the_original_reference(self):
+        data = account(snapshot(-60, 90), snapshot(0, 80))
+        data["prior_peak"] = 2300
+        result = self.review(data)
+        details = result["first_breach_details"]
+        self.assertEqual({k: v["at"] for k, v in details.items()}, result["first_breaches"])
+        self.assertEqual(details["drawdown"]["basis"], "opening")
+        self.assertEqual(details["drawdown"]["measurements"]["opening"], {
+            "source_id": None, "reference": "2300", "equity": "2000", "loss": "300", "margin": "-70",
+        })
+        self.assertEqual(details["daily_loss"]["limit_bps"], 500)
+        self.assertEqual(details["daily_loss"]["measurements"]["primary"]["reference"], "2000")
+        self.assertEqual(details["daily_loss"]["measurements"]["primary"]["loss"], "100")
+
     def test_reprice_every_share_once_and_preserve_both_triggers_through_recovery_and_restart(self):
         data = account(snapshot(-180, 100), snapshot(-120, 90), snapshot(-60, 80), snapshot(0, 110))
         first = self.review(dict(data, snapshots=data["snapshots"][:1]))

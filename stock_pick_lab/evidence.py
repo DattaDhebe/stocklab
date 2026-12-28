@@ -310,6 +310,7 @@ _FIELDS = {
     "sessions": ("date open close decision actions_reviewed_at actions_received_at calendar_known_at "
                  "calendar_expires_at calendar_received_at calendar_review quote_open quote_close history_ready_at"),
     "listings": "ticker issuer from through known_at eligible lot_size sector sector_index",
+    "assignment_starts": "ticker issuer from known_at",
     "sector_reviews": "ticker issuer sector sector_index received_at reviewed_at expires_at",
     "entry_reviews": ("ticker issuer from through received_at reviewed_at expires_at "
                       "source_expires_at basis_expires_at complete"),
@@ -421,6 +422,20 @@ class _Manifest:
             self.listings.append((*self._key(row), _clock(row["known_at"]), start, end,
                                   row["eligible"], _lot(row.get("lot_size", self.profile["lot_size"])),
                                   _label(row["sector"]) if "sector" in row else None, index))
+        # Changes of instrument mapping are diagnostics, never authority to join prices.
+        assignments = {}
+        if data.get("assignment_starts"):
+            intervals = defaultdict(list)
+            for ticker, issuer, _, start, end, *_ in self.listings:
+                intervals[ticker, issuer].append((start, end))
+            for row in data["assignment_starts"]:
+                ticker, issuer = self._key(row)
+                start = _day(row["from"])
+                _require(start in self.calendar and (ticker, start) not in assignments
+                         and any(a <= start <= b for a, b in intervals[ticker, issuer]),
+                         "Expected a unique assignment start on a session of the matching listing")
+                assignments[ticker, start] = (ticker, issuer, start, _clock(row["known_at"]))
+        self.assignment_starts = sorted(assignments.values())
         from .entry_review import parse_entry_reviews
         from .sectors import parse_reviews
         self.entry_reviews = parse_entry_reviews(data.get("entry_reviews", []), self._key)
@@ -602,6 +617,8 @@ class Evidence:
         self._inventory = {day: source.calendar[day].reviewed for day in self.sessions
                            if source.calendar[day].reviewed and source.calendar[day].reviewed <= self.cutoff}
         self._listings = [r for r in source.listings if r[2] <= self.cutoff and r[3] <= self.sessions[-1]]
+        self._assignment_starts = [r for r in source.assignment_starts
+                                   if r[2] <= self.sessions[-1] and r[3] <= self.cutoff]
         self.issuers, self.lots, self.sectors, self.first, self._end = {}, {}, {}, {}, {}
         self.sector_indices = {}
         for ticker, issuer, _, start, end, eligible, lot, sector, index in self._listings:
@@ -614,6 +631,13 @@ class Evidence:
             self.first[ticker], self._end[ticker] = start, end
             if not eligible or end < as_of:
                 self.blocked[ticker].append("listing_ineligible")
+        # Keep all disclosed claims in the input digest. Only the latest effective
+        # start within the current unambiguous listing can describe a selection.
+        self.assignment_from = {
+            (key, issuer): start for key, issuer, start, _ in self._assignment_starts
+            if self.issuers.get(key) == issuer and not self.blocked.get(key)
+            and self.first[key] <= start <= self._end[key]
+        }
         indices = {self.benchmark, self.market_index, *self.sector_indices.values()}
         from .sectors import visible_reviews
         states, self._sector_claims = visible_reviews(source.sector_reviews, self.cutoff, self.issuers, source=source)
@@ -828,6 +852,8 @@ class Evidence:
             fields.append({"rejected_actions": sorted(self._rejected_actions)})
         if self._sector_claims:
             fields.append({"sector_reviews": self._sector_claims})
+        if self._assignment_starts:
+            fields.append({"assignment_starts": self._assignment_starts})
         sources = self._disclosure_receipts
         if sources.documents or sources.notices:
             fields.append({"filing_documents": sources.documents, "filing_notices": sources.notices})

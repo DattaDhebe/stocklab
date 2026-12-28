@@ -667,3 +667,10 @@ change relative to the second only when both finish. Check each account's
 `complete`, `halt` and drawdown. Scenario-level `complete` and
 `last_common_close` still refer to original versus confirmed. This
 historical test never promotes a model or changes the recorded forecasts.
+
+On a funded account, `observed_drawdown` counts valued closes through
+`through` and retains the earliest `worst_date` of a positive decline.
+The first close counts even before a full exposure interval elapses.
+An account that halts keeps that history. Its full-period
+`max_drawdown_pct` remains null. Compare accounts only on a shared
+span, since their last valued dates can differ.

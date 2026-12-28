@@ -64,6 +64,49 @@ class PriorBalancesTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "prior"):
                 self.review(data, pin)
 
+    def test_complete_history_cannot_replace_a_missing_opening_after_restart(self):
+        for data in (account(snapshot(-120, 120), snapshot(-60, 98), snapshot(0, 120)),
+                     _book(_pair(-120, held=120), _pair(-60, held=98), _pair(held=120))):
+            with self.subTest(version=data["format"]):
+                data.update(opening_equity=None, prior_balances=self.history)
+                prefix = self.review(dict(data, snapshots=data["snapshots"][:2]))
+                review = self.review(data, prefix["risk_id"])
+                self.assertTrue(review["prior_verified"])
+                self.assertEqual(review["rollover"]["status"], "withheld")
+                self.assertEqual(review["rollover"]["reason"], "opening_equity_missing")
+                self.assertEqual(review["first_incomplete_at"], stamp(-10800))
+                self.assertEqual(review["first_breaches"], {"drawdown": stamp(-55)})
+                self.assertEqual(review["reviews"][:2], prefix["reviews"])
+                for row, status, loss in zip(review["reviews"], ("withheld", "suspended", "suspended"),
+                                             ("0", "220", "0"), strict=True):
+                    self.assertEqual(row["entry_check"], status)
+                    self.assertIsNone(row.get("joint_quantity"))
+                    for side in ("primary", "secondary"):
+                        self.assertEqual(row[side]["peak"], "2200")
+                        self.assertEqual(row[side]["drawdown"], loss)
+                        self.assertIsNone(row[side]["loss_from_open"])
+                        self.assertIsNone(row[side]["daily_margin"])
+                        self.assertNotIn("proposal", row[side])
+                with self.assertRaisesRegex(ValueError, "prior"):
+                    self.review(dict(data, opening_equity=2000), prefix["risk_id"])
+
+    def test_missing_opening_does_not_allow_unverified_prior_marks(self):
+        data = _book(_pair(held=80))
+        data["opening_equity"] = None
+        first, last = self.history
+        for rows in ([], [first, None], [last, first], [first, dict(last, peak=2100)],
+                     [first, dict(last, received_at=stamp(-60))]):
+            with self.subTest(rows=rows):
+                result = self.review(dict(data, prior_balances=rows))
+                self.assertEqual(result["status"], "withheld")
+                self.assertFalse(result["first_breaches"])
+                row, = result["reviews"]
+                self.assertIsNone(row["primary"])
+                self.assertIsNone(row["secondary"])
+                self.assertIsNone(row["joint_quantity"])
+                self.assertEqual(row["unresolved_holdings"], ["XNAS:007.A"])
+                self.assertIn(result["rollover"]["reason"], row["reasons"])
+
     def test_missing_repeated_or_reordered_records_withhold_through_recovery(self):
         first, last = self.history
         for rows in ([], [first], [last], [last, first], [first, first], [first, {**last, "sequence": 1}],

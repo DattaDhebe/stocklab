@@ -60,9 +60,12 @@ def _validate(data, market):
              "Use the selected session and its settlement currency")
     for key in {"daily_loss_bps", "drawdown_bps"} | caps:
         _require(type(data[key]) is int and 1 <= data[key] <= 10000, "Use limits of 1 to 10000 basis points")
-    for key in ("cash", "unpaid_income", "opening_equity", "prior_peak"):
+    for key in ("cash", "unpaid_income", "prior_peak"):
         _require(type(data[key]) in (int, Decimal) and 0 <= data[key] <= 10**30, "Invalid account balance")
-    _require(0 < data["opening_equity"] <= data["prior_peak"], "Expected a positive basis covered by prior peak")
+    opening = data["opening_equity"]
+    _require(data["prior_peak"] > 0 and (opening is None or
+             type(opening) in (int, Decimal) and 0 < opening <= data["prior_peak"]),
+             "Expected a positive peak and a positive opening basis or explicit null")
     rows = data["positions"]
     _require(isinstance(rows, list) and 1 <= len(rows) <= 1000, "Supply 1 to 1000 frozen long positions")
     _require(isinstance(data["snapshots"], list) and 1 <= len(data["snapshots"]) <= 100,
@@ -154,7 +157,8 @@ def _rollover_issue(evidence, data):
         if row["peak"] < max(peak, row["equity"]):
             return "prior_peak_reset"
         peak = row["peak"]
-    if rows[-1]["equity"] != data["opening_equity"] or peak != data["prior_peak"]:
+    if peak != data["prior_peak"] or (data["opening_equity"] is not None
+                                      and rows[-1]["equity"] != data["opening_equity"]):
         return "prior_balance_mismatch"
     return None
 
@@ -187,14 +191,16 @@ def _balance(data, prices, peak, scale, proposal_available):
         mark = {k: v for k, v in item.items() if k not in ("entry_print", "opened_at")}
         marks.append({**mark, "raw_price": _money(price), "value": _money(value)})
     peak = max(peak, total)
-    opening = Decimal(data["opening_equity"])
-    daily = total - opening * (10000 - data["daily_loss_bps"]) / 10000
+    opening = data["opening_equity"]
+    daily = None if opening is None else total - Decimal(opening) * (10000 - data["daily_loss_bps"]) / 10000
     drawdown = total - peak * (10000 - data["drawdown_bps"]) / 10000
-    breaches = [k for k, margin in (("daily_loss", daily), ("drawdown", drawdown)) if margin <= 0]
+    breaches = [k for k, margin in (("daily_loss", daily), ("drawdown", drawdown))
+                if margin is not None and margin <= 0]
     result = {"positions": marks, "equity": _money(total), "peak": _money(peak),
-              "loss_from_open": _money(max(0, opening - total)), "drawdown": _money(peak - total),
-              "daily_margin": _money(daily), "drawdown_margin": _money(drawdown), "breaches": breaches}
-    if data["format"] == 1 and proposal_available and (proposal := data.get("proposal")):
+              "loss_from_open": _money(max(0, opening - total)) if opening is not None else None,
+              "drawdown": _money(peak - total), "daily_margin": _money(daily) if daily is not None else None,
+              "drawdown_margin": _money(drawdown), "breaches": breaches}
+    if data["format"] == 1 and daily is not None and proposal_available and (proposal := data.get("proposal")):
         price = prices[proposal["ticker"]]
         units = scale * proposal["quantity"]
         cash = price * units + proposal["entry_cost"]
@@ -252,6 +258,41 @@ def _entry(data, status, balances, protected, protection):
     return outcomes.pop() if len(outcomes) == 1 else "proposal_disagreement"
 
 
+class _Drawdowns:
+    """Keep the earliest worst relative decline on each independently valued path."""
+
+    def __init__(self):
+        self.count = 0
+        self.worst = self.at = self.reference = self.equity = None
+
+    def observe(self, at, peak, equity):
+        decline = 1 - Fraction(equity) / Fraction(peak)
+        self.count += 1
+        if self.worst is None or decline > self.worst:
+            self.worst, self.at, self.reference, self.equity = decline, at, peak, equity
+
+    def report(self):
+        return {
+            "observations": self.count, "worst_at": self.at,
+            "max_drawdown_pct": float(100 * self.worst) if self.count else None,
+            "reference": _money(self.reference) if self.count else None,
+            "equity": _money(self.equity) if self.count else None,
+            "loss": _money(self.reference - self.equity) if self.count else None,
+        }
+
+
+def _breach(at, limit, measurements):
+    """Keep the amounts at the first trigger, independently of later recoveries."""
+    values = {}
+    for source, source_id, reference, equity in measurements:
+        margin = equity - reference * (10000 - limit) / 10000
+        _require(margin <= 0, "Inconsistent paper loss trigger")
+        values[source] = {"source_id": source_id, "reference": _money(reference), "equity": _money(equity),
+                          "loss": _money(reference - equity), "margin": _money(margin)}
+    return {"at": at, "limit_bps": limit, "basis": "opening" if "opening" in values else "paired_quotes",
+            "measurements": values}
+
+
 def _review(market, data, prior_risk_id):
     evidence = market.evidence
     requested = _validate(data, market)
@@ -264,19 +305,28 @@ def _review(market, data, prior_risk_id):
     threshold = _threshold(data["max_gap_pct"])
     scale = Decimal(str(evidence.unit_scale))
     first, clocks, reviews, protected = {}, {}, [], set()
-    peaks = dict.fromkeys(_SIDES, Decimal(data["prior_peak"]))
+    prior_peak = Decimal(data["prior_peak"])
+    peaks = dict.fromkeys(_SIDES, prior_peak)
+    history_by_side = {side: _Drawdowns() for side in _SIDES}
+    opening = Decimal(data["opening_equity"]) if data["opening_equity"] is not None else None
+    hold = "opening_equity_missing" if opening is None else None
     session = evidence._source.calendar[evidence.as_of]
     _require(evidence.cutoff >= session.decision, "Review the completed session at its decision or later")
     issue, rollover = None, None
     if "prior_balances" in data:
         issue = _rollover_issue(evidence, data)
         rollover = {
-            "status": "withheld" if issue else "consistent", "reason": issue,
+            "status": "withheld" if issue or hold else "consistent", "reason": issue or hold,
             "prior_session": str(evidence.sessions[-2]) if len(evidence.sessions) > 1 else None,
             "balances": len(data["prior_balances"]),
         }
-    if not issue and data["opening_equity"] * 10000 <= data["prior_peak"] * (10000 - data["drawdown_bps"]):
-        first["drawdown"] = session.opening.isoformat()
+    if not issue and opening is not None:
+        at = session.opening.isoformat()
+        for path in history_by_side.values():
+            path.observe(at, prior_peak, opening)
+        limit = data["drawdown_bps"]
+        if opening * 10000 <= prior_peak * (10000 - limit):
+            first["drawdown"] = _breach(at, limit, [("opening", None, prior_peak, opening)])
     terms = {k: v for k, v in data.items() if k != "snapshots"}
     implementation = implementation_pin()
     chain = _digest([implementation, evidence.input_id, terms])
@@ -303,7 +353,7 @@ def _review(market, data, prior_risk_id):
             absent = [k for k in _BASIS if holding[k] is None]
             if absent:
                 missing[holding["ticker"]] = absent
-    incomplete_at = session.opening.isoformat() if issue or missing else None
+    incomplete_at = session.opening.isoformat() if issue or missing or hold else None
 
     for snapshot in data["snapshots"]:
         plain, sizes, bars = trades.split(snapshot) if trades else (snapshot, {}, [])
@@ -403,18 +453,23 @@ def _review(market, data, prior_risk_id):
         balances = dict.fromkeys(_SIDES)
         if not reasons and not invalid:
             for side in _SIDES:
-                available = not proposal_reasons and not disputes
+                available = not proposal_reasons and not disputes and not hold
                 balances[side], peaks[side] = _balance(data, prices[side], peaks[side], scale, available)
+                history_by_side[side].observe(pair["compared_at"], peaks[side], Decimal(balances[side]["equity"]))
                 if fees:
                     stop_scenario(data, prices[side], balances[side], fees, lot, available)
                     protected.update(m["ticker"] for m in balances[side]["positions"] if m["stop_reached"])
             a, b = (set(balances[side]["breaches"]) for side in _SIDES)
-            for name in sorted(a & b):
-                first.setdefault(name, pair["compared_at"])
+            for name in sorted((a & b) - first.keys()):
+                measurements = [(side, label, peaks[side] if name == "drawdown" else opening,
+                                 Decimal(balances[side]["equity"])) for side, label in zip(_SIDES, labels, strict=True)]
+                first[name] = _breach(pair["compared_at"], data[name + "_bps"], measurements)
             if a != b:
                 reasons.append("loss_disagreement")
         # An older print can invalidate sizing without invalidating current marks.
         reasons.extend(disputes)
+        if hold:
+            reasons.append(hold)
         # An unknown entry or stop prevents sizing, but never hides a measured loss.
         if missing:
             reasons.insert(0, "holding_basis_missing")
@@ -443,11 +498,15 @@ def _review(market, data, prior_risk_id):
         **({"rollover": rollover} if rollover is not None else {}),
         "synthetic": data["synthetic"] or evidence.synthetic, "trading_authority": False,
         "sources": dict(zip(_SIDES, sources, strict=True)), "status": reviews[-1]["status"],
-        "first_breaches": first, "first_incomplete_at": incomplete_at, "reviews": reviews,
+        "first_breaches": {k: v["at"] for k, v in first.items()}, "first_breach_details": first,
+        "drawdown_history": {side: path.report() for side, path in history_by_side.items()},
+        "first_incomplete_at": incomplete_at, "reviews": reviews,
         "terms": json.loads(json.dumps(terms, default=_money)),
         "limitations": [
             "Retrospective checks on frozen opening balances and current-unit positions for one session.",
             "Source independence, opening balances, costs and completeness of supplied observations are unverified.",
+            "Drawdowns cover observed valuations only. Missing prices can conceal a higher peak or a worse decline.",
+            *(["Opening equity unknown. Daily loss and entry sizing are withheld until reconciliation."] if hold else []),
             ("Whole lots use the supplied venue costs and five basis points of slippage per future leg. "
              "Gaps, liquidity and other losses can exceed these estimates." if fees else
              "A stop scenario covers the proposal only. Gaps, slippage and losses on existing holdings may add risk."),

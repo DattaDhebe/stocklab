@@ -19,12 +19,14 @@ class _Membership:
         self.seen = set()
         self.counts = Counter()
 
-    def add(self, current, gap):
+    def add(self, current, gap, places):
         self.seen.update(current)
         self.counts["recorded_dates"] += 1
-        self.counts["selected_places"] += len(current)
-        previous, self.previous = self.previous, current
-        if previous is None:
+        self.counts["selected_places"] += places
+        self.counts["known_places"] += len(current)
+        # An incomplete set contributes coverage only. Never compare across it.
+        previous, self.previous = self.previous, current if len(current) == places else None
+        if previous is None or self.previous is None:
             return None
         retained = len(previous & current)
         changes = {"retained": retained, "added": len(current) - retained, "departed": len(previous) - retained}
@@ -33,15 +35,19 @@ class _Membership:
                            changed_dates=int(previous != current), gap_comparisons=int(gap > 0))
         return {**changes, "new_fraction": _fraction(changes["added"], len(current))}
 
-    def report(self):
+    def report(self, *, assignments=False):
         c = self.counts
-        return {
+        result = {
             **{k: c[k] for k in ("recorded_dates", "selected_places", "compared_dates", "compared_places",
                                  "changed_dates", "gap_comparisons", "added", "retained", "departed")},
-            "distinct_listings": len(self.seen),
-            "distinct_issuers": len({issuer for _, issuer in self.seen}),
             "new_fraction": _fraction(c["added"], c["compared_places"]),
         }
+        if assignments:
+            return {**result, "known_places": c["known_places"],
+                    "unknown_places": c["selected_places"] - c["known_places"],
+                    "distinct_assignments": len(self.seen)}
+        return {**result, "distinct_listings": len(self.seen),
+                "distinct_issuers": len({issuer for _, issuer in self.seen})}
 
 
 class ListingContinuity:
@@ -49,13 +55,17 @@ class ListingContinuity:
 
     def __init__(self, arms):
         self._books = {arm: {name: _Membership() for name in _DEPTHS} for arm in arms}
+        self._assignments = {arm: {name: _Membership() for name in _DEPTHS} for arm in self._books}
+        self._observed = False
+        self.assignment_change = None
         self._last = self._previous = self._venue = None
         self._gap = 0
 
-    def add(self, day, shortlists, watch):
+    def add(self, day, shortlists, watch, *, starts=None):
         _require(type(day) is date and (self._last is None or day > self._last),
                  "Expected increasing decision dates")
         if shortlists is None:
+            self.assignment_change = None
             self._last = day
             self._gap += 1
             return None
@@ -78,19 +88,30 @@ class ListingContinuity:
         for names in shortlists.values():
             _require(type(names) is list and len(names) <= 3 and all(type(k) is str and k in owners for k in names)
                      and len(set(names)) == len(names), "Expected distinct selections from the original screen")
-        changes = {}
+        starts = starts or {}
+        self._observed |= bool(starts)
+        changes, assignments = {}, {}
         for arm, books in self._books.items():
-            names = shortlists[arm]
-            changes[arm] = {
-                name: books[name].add({(ticker, owners[ticker]) for ticker in names[:n]}, self._gap)
-                for name, n in _DEPTHS.items()
-            }
+            changes[arm], assignments[arm] = {}, {}
+            for name, n in _DEPTHS.items():
+                selected = {(ticker, owners[ticker]) for ticker in shortlists[arm][:n]}
+                known = {(identity, starts[identity]) for identity in selected if identity in starts}
+                changes[arm][name] = books[name].add(selected, self._gap, len(selected))
+                assignments[arm][name] = self._assignments[arm][name].add(known, self._gap, len(selected))
         previous, gap = self._previous, self._gap
         self._last = self._previous = day
         self._venue, self._gap = venue, 0
         if previous is None:
             return None
-        return {"previous_signal_date": str(previous), "missed_between": gap, "changes": changes}
+        dates = {"previous_signal_date": str(previous), "missed_between": gap}
+        self.assignment_change = {**dates, "changes": assignments} if self._observed else None
+        return {**dates, "changes": changes}
+
+    def assignment_report(self):
+        if not self._observed:
+            return None
+        return {arm: {name: book.report(assignments=True) for name, book in books.items()}
+                for arm, books in self._assignments.items()}
 
     def report(self):
         if self._previous is None:

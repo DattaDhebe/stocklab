@@ -94,6 +94,8 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
             Use only for an explicitly requested paper account review. Report the first breach,
             missing evidence and carried triggers. For version 2, report missing_holding_fields
             when present, joint_quantity and each available next_lot_limits. Null means unknown.
+            Use first_breach_details for the original trigger and drawdown_history for the worst
+            observed loss on each path. With opening_equity_missing, withhold daily loss and sizing.
             Later quote changes require a fresh startup review. This tool returns the saved snapshot.
             If trade_audit is present, distinguish pending trades from conflicts with closed bars.
             Explain which price or size was disputed and keep the first loss breach visible.
@@ -190,6 +192,7 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
 
             Count open, missed and pending signals before quoting disjoint.calls. Separate direction
             from net wins. Use listing_continuity to compare the first pick and top three.
+            Check assignment_continuity separately when dated instrument mappings are available.
             Compare due_date_comparison at each fifth decision with the latest outcomes.
             Inspect outcome_revisions for missing sales and net win reversals.
             Check issuer_outcomes for concentration and the range after excluding one issuer.
@@ -244,6 +247,7 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
 
             Check refused orders, execution assumptions, training coverage and unresolved holdings.
             Distinguish standing retries from those requiring a receipt before a later opening.
+            Give the last reconciled close with observed_drawdown. Keep final results unknown after a halt.
             Report price rises separately from net wins. Do not combine overlapping scenarios.
             """
             return saved_minutes

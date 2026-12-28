@@ -94,6 +94,7 @@ class Account:
         self.halt = self.last = None
         self.suspended = False
         self.drawdown = Fraction(0)
+        self.worst_date = None
         self.exposure = self.turnover = _ZERO
         self.days = self.considered = self.reserved = self.unfilled = 0
         self.reasons = Counter()
@@ -213,7 +214,9 @@ class Account:
         # Compare exact booked marks. Rounding either the difference or the
         # ratio can put a close on the opposite side of the suspension limit.
         if self.equity < self.peak:
-            self.drawdown = max(self.drawdown, 1 - Fraction(self.equity) / Fraction(self.peak))
+            loss = 1 - Fraction(self.equity) / Fraction(self.peak)
+            if loss > self.drawdown:
+                self.drawdown, self.worst_date = loss, day
             self.suspended |= self.drawdown >= Fraction(1, 10)
         if self.last is not None:
             self.exposure += exposure / self.equity
@@ -314,6 +317,13 @@ class Account:
             "return_pct": pct, "excess_vs_benchmark_pp": (pct - benchmark_pct
                                                           if complete and benchmark_pct is not None else None),
             "max_drawdown_pct": float(100 * self.drawdown) if complete else None,
+            "observed_drawdown": {
+                # Exposure counts intervals. The first close also establishes a valuation.
+                "closes": self.days + 1 if self.last else 0,
+                "through": self.last.isoformat() if self.last else None,
+                "worst_date": self.worst_date.isoformat() if self.worst_date else None,
+                "max_drawdown_pct": float(100 * self.drawdown) if self.last else None,
+            },
             "mean_exposure_pct": float(100 * self.exposure / self.days) if complete else None,
             "turnover_pct": float(100 * self.turnover / self.initial) if complete else None,
             "ledger_id": self._digest.hexdigest(), "last_events": list(self.events),

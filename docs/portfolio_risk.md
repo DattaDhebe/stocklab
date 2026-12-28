@@ -50,6 +50,58 @@ names. The examples keep the same local totals and use the selected
 exchange's own time zone, units, currency and lot size. They provide
 software checks only. They contain no completed sales or accuracy sample.
 
+## When the opening balance is unknown
+
+You can have a reliable previous peak even when the session's opening
+balance is missing. To reproduce this case, keep the two files above
+and run this snippet in the same directory.
+
+```python
+import json
+import subprocess
+from pathlib import Path
+
+book = json.loads(Path("demo.risk.json").read_bytes())
+book.update(opening_equity=None, drawdown_bps=500)
+with Path("missing-open.json").open("x", encoding="utf8") as target:
+    json.dump(book, target)
+report = json.loads(subprocess.check_output([
+    "stocklab", "review-risk", "--evidence", "demo.evidence.json",
+    "--as-of", "2025-12-31", "--risk-book", "missing-open.json",
+]))
+print(report["first_breach_details"]["drawdown"])
+print(report["drawdown_history"]["primary"])
+```
+
+| Reading | Equity in GBP | Peak in GBP | Decline from peak | Entry check |
+| --- | ---: | ---: | ---: | --- |
+| First pair | 20,000 | 20,000 | 0% | Withheld |
+| Both reports reach the 5% limit | 19,000 | 20,000 | 5% | Suspended |
+| Recovery | 20,500 | 20,500 | 0% | Suspended |
+
+The first pair cannot establish the opening balance. Set
+`opening_equity` to JSON `null` explicitly and supply a positive
+`prior_peak`. A missing key, zero or a negative amount is invalid.
+Every review carries `opening_equity_missing`. Both `loss_from_open`
+and `daily_margin` stay null. No proposed quantity or stop budget for
+a new position is available. Version 2 can still report existing stop
+exposure when prices, holding details and costs support it.
+
+`first_breaches` gives the first time each rule triggered.
+`first_breach_details` preserves the limit in basis points and the exact
+reference, equity, loss and remaining margin for each source at that time.
+A drawdown already present at a known opening uses an `opening` measurement.
+For later observations both sources must reach the same limit together.
+An isolated trigger on one feed cannot confirm a shared breach.
+
+`drawdown_history` reports the worst percentage decline separately
+for each source. It counts a known opening and each usable paired
+valuation, retaining the earliest observation in a tie. With no
+valuation the percentage is null. Gaps can hide a deeper decline.
+A later recovery never erases a measured breach. Use the same book and
+`--prior-risk-id` to verify a saved prefix. A changed balance or limit
+requires a separate review.
+
 ## Size a new position
 
 Version 2 asks how much room remains **after the existing holdings
@@ -283,7 +335,7 @@ decimal strings so a display rounding decision cannot change a limit.
 | --- | --- |
 | `format`, `synthetic`, `session`, `currency` | Integer 1, a boolean marking fictional inputs, the exchange date and the venue's currency |
 | `cash`, `unpaid_income` | Spendable cash and a separate nonnegative receivable in settlement currency. Include income in only one balance. |
-| `opening_equity`, `prior_peak` | Positive opening basis and a high water mark at least as large. A breach already present at the open counts. |
+| `opening_equity`, `prior_peak` | Positive opening basis or explicit `null`. The peak must be positive and cover any known opening. |
 | `prior_balances` | Optional [closing history](#check-the-opening-balance) for either book format. An empty array declares missing evidence. |
 | `daily_loss_bps`, `drawdown_bps` | Integer limits from 1 to 10,000 basis points. A value of 500 means 5%. |
 | `max_gap_pct` | Maximum difference between sources in percent, from 0 to 100 |
@@ -351,7 +403,13 @@ at or after that session's close and the receipt between the observation
 and the decision, including exact ties. Supply the UTC offset on each
 timestamp. Comparisons preserve fractional seconds beyond microseconds.
 The peak must cover the equity at each close and never fall. The last
-equity and peak must exactly match `opening_equity` and `prior_peak`.
+equity and peak must exactly match a supplied opening balance and `prior_peak`.
+
+With an explicitly unknown opening, the closing history must still
+pass its sequence, clock and peak checks. A valid previous close allows
+the peak comparison. The opening remains unknown, so `rollover.status`
+stays `withheld` with reason `opening_equity_missing`. A conflicting
+history blocks both valuations.
 
 `rollover.status` is `consistent` when these checks agree. A missing,
 repeated, late or out-of-order balance, a lower peak or a different

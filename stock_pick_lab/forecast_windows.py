@@ -115,7 +115,7 @@ class WindowAudit:
                     counts["net_win_flipped"] += old is not None and new is not None and old != new
 
     def add(self, index, watch, reservation, grades, *, market, cases, mature, disjoint, still_open, continuity,
-            due_market, due_grades):
+            due_market, due_grades, starts, assignment_change):
         day, entry, end = (self.days[index + offset] for offset in (0, 1, HORIZON))
         decision = self.calendar[day].decision
         opening, maturity = self.calendar[entry].opening, self.calendar[end].decision
@@ -145,6 +145,9 @@ class WindowAudit:
                      _selections(watch, reservation, due_grades, mature, maturity, maturity,
                                  market=due_market, day=day, period=period, cases=cases))
         self._compare(selections, scheduled, disjoint)
+        for selection in selections:
+            start = starts.get((selection["ticker"], selection["issuer"]))
+            selection["assignment_from"] = str(start) if start else None
         window = {
             "signal_date": str(day), "decision_utc": _utc(decision), "complete_before_utc": _utc(deadline),
             "entry_date": str(entry), "entry_utc": _utc(opening),
@@ -154,6 +157,7 @@ class WindowAudit:
             "abstentions": len(watch) - score_count if score_count is not None else None,
             "shortlists": reservation["shortlists"] if reservation else None,
             "continuity": continuity,
+            "assignment_continuity": assignment_change,
             "selections": selections,
         }
         encoded = _encode(window)

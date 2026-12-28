@@ -24,6 +24,7 @@ For a corrected headline, compare `pick_stocks(basis="reports", compare_sessions
 ## Compare picks
 
 - Use `review_risk()` only when configured and the user explicitly requests a paper account review. Never retrieve balances for a general screen. Reply in the user's language and preserve qualified tickers, currencies and dates.
+- Report the original trigger in `first_breach_details` separately from each source's worst observed decline in `drawdown_history`. With `opening_equity_missing`, withhold daily loss and new position sizing. A rebound cannot clear a prior suspension.
 - Report damaged refusal times from `entry_history.malformed_clocks` and the cutoff in `last_consumed_at`. A later receipt alone cannot refresh a trade. Keep existing loss limits visible.
 - For a version 2 account, explain `missing_holding_fields` by ticker. Compare `mark_to_stop` with `open_risk` where available. Report `joint_quantity` and each available `next_lot_limits`. Null means unavailable. Zero means no whole lot fits. Never treat hypothetical capacity as a fill or an instruction to buy.
 - If `correlation` appears, report the prior dates, each signed coefficient and the absolute limit in `max_abs_correlation_bps`. Equality blocks either sign. Explain unknown pairs separately and preserve existing stop and loss warnings. A past correlation does not predict a return.
@@ -35,9 +36,11 @@ For a corrected headline, compare `pick_stocks(basis="reports", compare_sessions
 - For compressed forecasts report measured savings from `inventory.storage` separately from projected `stored_bytes`. Use the original `reservation_bytes` for study limits. Include receipts and future evidence in the disk budget.
 
 - When `review_forecasts()` is available, trace the original ranks in `window_audit`. Check recording status, fifth-session maturity and the disjoint sample before comparing direction with after-cost wins. Pending picks, missed dates and unsold holdings have no win label. Use the full totals even when detail is limited.
+- Compare `assignment_continuity` with listing and issuer counts when dated instrument mappings are available. Report unknown places. A change of mapping alone says nothing about the number of companies held.
 - Compare `due_date_comparison.disjoint` at the original fifth decisions with `disjoint` at review time. Read `outcome_revisions` under both costs. Flag late or withdrawn outcomes and any change in net wins. Keep a win reversal separate from a sale that first became measurable later.
 - Compare `listing_continuity` for `top_1` and `top_3` with `issuer_outcomes` under each cost. Give the distinct issuer count, the largest share of completed sales and the range after omitting one issuer. Check `economics_blocked_by` before quoting rates. Keep overlapping and disjoint samples separate.
 - In a registered study compare `due_date_comparison` with `schedule_comparison`. Explain rows that arrived after their fifth decision, including missing benchmark pairs. Use the funded report for drawdown.
+- After an account halt, report `observed_drawdown` with its last reconciled date and close count. Keep full-period drawdown and return unknown.
 - For a visual benchmark, the local CLI can produce `stocklab dashboard --demo us` on fictional data. For supplied data use the requested exchange, cutoff and benchmark. Compare normal and doubled costs and note missing windows. Never treat a historical screen as a verified forward result.
 
 Use `call_filter="called"` for the original ranked rise calls. Compare `added`, `retained` and `removed` across two records for the same issuer. Missing records cannot establish a change. Explain how the recorded rank and the latest combined direction differ.

@@ -114,6 +114,21 @@ available volume nor the ability to exit at that price.
   Idle cash has no win rate. There is no market benchmark in this
   panel. Dependence can make the intervals too narrow.
 
+### What remains measurable after a halt?
+
+Read `observed_drawdown` for each account. It counts reconciled closes
+in `closes` and ends at `through`. A date skipped for pending settlement
+and a date ending with unresolved holdings contribute no close. Starting
+cash establishes the initial peak. With no closes, the maximum percentage
+is null. `worst_date` is the first date of the deepest positive decline
+and is null if there was no decline.
+
+For example, an account starting at 100,000 and closing at 99,591.60
+has an observed decline of 0.4084%. If the next session ends with an
+unresolved holding, the observed figure remains available. Full-period
+`closing_drawdown_pct`, `return_pct` and `closing_cash` stay null.
+Prices between closes can imply larger losses.
+
 ## Ask the agent
 
 ```sh

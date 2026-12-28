@@ -79,6 +79,27 @@ if that decision falls outside the display limit. Check
 `previous_signal_date` and `missed_between`. Missing, open and first
 recorded dates have no comparison.
 
+### Compare instrument assignments
+
+With [dated assignment starts](evidence.md#record-instrument-assignment-changes),
+compare `assignment_continuity` with `listing_continuity` in each schedule.
+Each assignment is identified by venue-qualified ticker, issuer and
+effective start. The mapping comparison uses only information available
+at the original signal. Rankings, simulated sales and issuer totals stay
+the same.
+
+For example, a stock leads on two dates under the same ticker and issuer.
+If a new assignment began between the signals, the two first picks count
+as one listing, one issuer and two assignments. The second observation
+retains the listing but records one assignment departure and one addition.
+
+Read `known_places`, `unknown_places` and `distinct_assignments` for
+the selected depth. A missing start on either list withholds that
+comparison. A fully mapped first pick can still be compared when another
+name in the top three is unknown. A window shows the start in
+`selections[].assignment_from`. If no assignment history was visible
+on recorded dates, the schedule's `assignment_continuity` is null.
+
 ### Check dependence on one issuer
 
 Read `issuer_outcomes.normal.calls.top_3` alongside `doubled` on the

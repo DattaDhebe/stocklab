@@ -76,7 +76,7 @@ def _proposal(proposal, price, terms, limits, lot):
 def stop_scenario(data, prices, balance, terms, lot, available):
     """Price all current stops first. Retain missing costs as an unknown reserve."""
     holdings = balance["positions"]
-    reserve = downside = Decimal(0)
+    reserve = downside = Decimal(0) if terms.bps is not None else None
     for mark, position in zip(holdings, data["positions"], strict=True):
         mark["stop_reached"] = None if mark["stop"] is None else prices[mark["ticker"]] <= mark["stop"]
         if terms.bps is not None:
@@ -86,9 +86,10 @@ def stop_scenario(data, prices, balance, terms, lot, available):
         for key in ("stop", "entry", "entry_cost"):
             if mark[key] is not None:
                 mark[key] = money(mark[key])
-    if terms.bps is None or reserve is None:
-        loss = None if terms.bps is None or downside is None else money(downside)
-        balance.update(open_risk=None, mark_to_stop=loss, limits=None)
+    # An unknown opening prevents sizing even when every stop can be priced.
+    balance.update(open_risk=money(reserve) if reserve is not None else None,
+                   mark_to_stop=money(downside) if downside is not None else None, limits=None)
+    if reserve is None or balance["daily_margin"] is None:
         return
     equity = Decimal(balance["equity"])
     limits = {
@@ -99,8 +100,7 @@ def stop_scenario(data, prices, balance, terms, lot, available):
         "daily_loss": Decimal(balance["daily_margin"]) - downside,
         "drawdown": Decimal(balance["drawdown_margin"]) - downside,
     }
-    balance.update(open_risk=money(reserve), mark_to_stop=money(downside),
-                   limits={k: money(v) for k, v in limits.items()})
+    balance["limits"] = {k: money(v) for k, v in limits.items()}
     if available and (item := data.get("proposal")):
         balance["proposal"] = _proposal(item, prices[item["ticker"]], terms, limits, lot)
 

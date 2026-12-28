@@ -146,6 +146,41 @@ class StopBudgetTests(unittest.TestCase):
             self.assertEqual(side["proposal"]["cash_required"], "400.345")
             self.assertEqual(side["proposal"]["loss_at_stop"], "55.02")
 
+    def test_missing_opening_keeps_stop_estimates_but_cannot_size_a_proposal(self):
+        data = _book(_pair(-60), _pair(held=96))
+        data["opening_equity"] = None
+        first, stopped = self.review(data)["reviews"]
+        for row, loss in ((first, "44.98"), (stopped, "4.98")):
+            self.assertEqual(row["entry_check"], "withheld")
+            self.assertIsNone(row["joint_quantity"])
+            self.assertIn("opening_equity_missing", row["reasons"])
+            for side in ("primary", "secondary"):
+                mark = row[side]
+                self.assertEqual(mark["open_risk"], "56.98")
+                self.assertEqual(mark["mark_to_stop"], loss)
+                self.assertEqual(mark["positions"][0]["stop_reached"], row is stopped)
+                self.assertIsNone(mark["daily_margin"])
+                self.assertIsNone(mark["limits"])
+                self.assertNotIn("proposal", mark)
+        self.assertEqual(stopped["unresolved_holdings"], ["XNAS:007.A"])
+
+    def test_missing_opening_and_unknown_costs_keep_breaches_without_reserves(self):
+        self.source.pop("charges")
+        data = _book(_pair(held=80))
+        data["opening_equity"] = None
+        result = self.review(data)
+        row, = result["reviews"]
+        self.assertEqual(result["first_breaches"], {"drawdown": row["compared_at"]})
+        self.assertEqual(row["entry_check"], "suspended")
+        self.assertIsNone(row["joint_quantity"])
+        for side in ("primary", "secondary"):
+            mark = row[side]
+            self.assertEqual(mark["drawdown"], "200")
+            self.assertTrue(mark["positions"][0]["stop_reached"])
+            for key in ("daily_margin", "loss_from_open", "open_risk", "mark_to_stop", "limits"):
+                self.assertIsNone(mark[key])
+            self.assertNotIn("proposal", mark)
+
     def test_incomplete_holding_preserves_measured_suspension_after_recovery(self):
         for field in ("entry", "entry_cost", "stop"):
             with self.subTest(field=field):

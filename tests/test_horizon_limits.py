@@ -16,6 +16,17 @@ class HorizonLimitTests(unittest.TestCase):
     def setUpClass(cls):
         cls.view = market()
 
+    def test_halt_before_the_first_close_does_not_count_initial_cash_as_a_mark(self):
+        terms = _terms(self.view, None, 100000, 1)
+        book = Account(D(100000), terms, "rank", False, {}, "original", 0)
+        book.stop(self.view.as_of, "costs_unknown")
+        book.close(self.view)
+        report = book.report(self.view.as_of, None)
+        self.assertIsNone(report["max_drawdown_pct"])
+        self.assertEqual(report["observed_drawdown"], {
+            "closes": 0, "through": None, "max_drawdown_pct": None, "worst_date": None,
+        })
+
     def test_unrounded_peak_to_close_loss_controls_suspension_and_comparisons(self):
         # The account ledger includes recurring sale proceeds and proportional
         # fees. Simulate its carried cash with digits beyond the display and
@@ -88,6 +99,10 @@ class HorizonLimitTests(unittest.TestCase):
             book.reserve(today, [row], period, {})
         report = book.report(today.as_of, None)
         self.assertEqual(report["max_drawdown_pct"], 10)
+        self.assertEqual(report["observed_drawdown"], {
+            "closes": 5, "through": str(today.as_of), "worst_date": data["sessions"][201]["date"],
+            "max_drawdown_pct": 10,
+        })
         self.assertEqual(report["reasons"], {"drawdown_limit": 3})
         self.assertEqual(report["sales"]["exit_counts"], {"target_retry": 1})
         self.assertEqual(book.sales[0]["net_pnl"], D("4.898"))

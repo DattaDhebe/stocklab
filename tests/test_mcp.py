@@ -111,6 +111,9 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(tool.annotations.readOnlyHint)
             self.assertEqual(tool.inputSchema["properties"], {})
             self.assertIn('"trade_audit"', json.dumps(tool.outputSchema))
+            self.assertIn("first_breach_details", tool.outputSchema["required"])
+            self.assertIn("drawdown_history", tool.outputSchema["required"])
+            self.assertIn("opening_equity_missing", tool.description)
             result = await client.call_tool(tool.name, {})
             self.assertFalse(result.isError)
             self.assertEqual(result.structuredContent, report)
@@ -605,6 +608,8 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("window_audit", tool.outputSchema["required"])
             self.assertIn("due_date_comparison", tool.outputSchema["required"])
             self.assertIn("outcome_revisions", tool.outputSchema["required"])
+            for field in ("assignment_continuity", "assignment_from", "distinct_assignments", "unknown_places"):
+                self.assertIn(field, json.dumps(tool.outputSchema))
             self.assertIn("due_date_outcomes", json.dumps(tool.outputSchema))
             self.assertIn("due_date_comparison", tool.description)
             for field in ("continuity", "listing_continuity", "issuer_outcomes", "omit_one_win_rate_range_pct"):

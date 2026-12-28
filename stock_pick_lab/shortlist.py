@@ -286,8 +286,8 @@ class _Schedule:
         self.direction = {case: {arm: _Directions() for arm in (*_ARMS, "scored")} for case in _CASES}
         self.ledgers = {case: {arm: _Ledger() for arm in _ARMS} for case in _CASES}
 
-    def record(self, day, watch, reservation, mature, *, still_open=False):
-        change = self.membership.add(day, reservation["shortlists"] if reservation else None, watch)
+    def record(self, day, watch, reservation, mature, *, starts, still_open=False):
+        change = self.membership.add(day, reservation["shortlists"] if reservation else None, watch, starts=starts)
         size = len(watch)
         state = "mature" if mature else "pending"
         count = self.tally
@@ -395,6 +395,7 @@ class _Schedule:
         return {
             "coverage": self.coverage(), "offers": self.offers,
             "listing_continuity": continuity, "issuer_outcomes": self.issuer_report(blocked),
+            "assignment_continuity": self.membership.assignment_report(),
             "direction": {case: {k: scores.report(prior) for k, scores in arms.items()}
                           for case, arms in self.direction.items()},
             "execution_counts": {case: {k: book.counts(recorded_mature) for k, book in books.items()}
@@ -496,14 +497,15 @@ def audit_shortlists(market: EvidenceMarket, schedule: dict[date, dict | None], 
                      and reservation["shortlists"] == freeze_shortlists(watch, reservation["probabilities"]),
                      "Frozen shortlist or paired population changed")
         mature = len(period) == HORIZON
-        continuity = combined.record(day, watch, reservation, mature, still_open=day in open_dates)
+        starts = market.at(index).assignment_from
+        continuity = combined.record(day, watch, reservation, mature, starts=starts, still_open=day in open_dates)
         if len(books) == 2:
-            disjoint.record(day, watch, reservation, mature, still_open=day in open_dates)
+            disjoint.record(day, watch, reservation, mature, starts=starts, still_open=day in open_dates)
         due_books = []
         if _windows is not None:
             due_books = [due_combined, due_disjoint][:len(books)]
             for book in due_books:
-                book.record(day, watch, reservation, mature, still_open=day in open_dates)
+                book.record(day, watch, reservation, mature, starts=starts, still_open=day in open_dates)
         outcomes = due_outcomes = None
         due_market = market
         if reservation is not None and mature:
@@ -519,6 +521,7 @@ def audit_shortlists(market: EvidenceMarket, schedule: dict[date, dict | None], 
                                                 books + due_books)
         if _windows is not None:
             _windows.add(index, watch, reservation, outcomes, market=market, cases=cases,
+                         starts=starts, assignment_change=combined.membership.assignment_change,
                          due_market=due_market, due_grades=due_outcomes,
                          mature=mature, disjoint=len(books) == 2,
                          still_open=day in open_dates, continuity=continuity)

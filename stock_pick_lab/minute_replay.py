@@ -115,6 +115,8 @@ class _Book:
     def __init__(self, capital, limit):
         self.initial = self.cash = self.peak = capital
         self.drawdown = Fraction(0)
+        self.closes = 0
+        self.last_close = self.worst_date = None
         self.sales = []
         self.events = deque(maxlen=limit)
         self.counts = Counter()
@@ -155,7 +157,11 @@ class _Book:
         _require(self.cash + sum(s.net for s in day.sales) == day.cash, "Unreconciled intraday cash")
         self.cash = day.cash
         self.peak = max(self.peak, self.cash)
-        self.drawdown = max(self.drawdown, Fraction(self.peak - self.cash, self.peak))
+        self.closes += 1
+        self.last_close = session.date
+        loss = Fraction(self.peak - self.cash, self.peak)
+        if loss > self.drawdown:
+            self.drawdown, self.worst_date = loss, session.date
 
     def report(self):
         n = len(self.sales)
@@ -179,6 +185,10 @@ class _Book:
             "closing_cash": self.cash / _SCALE if not self.halt else None,
             "return_pct": 100 * net / self.initial if not self.halt else None,
             "closing_drawdown_pct": float(100 * self.drawdown) if not self.halt else None,
+            "observed_drawdown": {
+                "closes": self.closes, "through": self.last_close, "worst_date": self.worst_date,
+                "max_drawdown_pct": float(100 * self.drawdown) if self.closes else None,
+            },
             "decision_digest": self.digest.hexdigest(), "last_events": list(self.events),
         }
 

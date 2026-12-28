@@ -105,6 +105,16 @@ class SharedAccountTests(unittest.TestCase):
         for case in compare(view, batches, recover_sales=True)["scenarios"]:
             self.assertIsNone(case["difference"])
             self.assertEqual(case["last_common_close"]["date"], self.data["sessions"][253]["date"])
+            last = case["last_common_close"]
+            self.assertGreater(last["original"]["max_drawdown_pct"], 0)
+            self.assertIsNone(case["original"]["max_drawdown_pct"])
+            self.assertEqual(case["original"]["observed_drawdown"], {
+                "closes": 2, "through": last["date"], "worst_date": last["date"],
+                "max_drawdown_pct": last["original"]["max_drawdown_pct"],
+            })
+            self.assertEqual(case["confirmed"]["observed_drawdown"], {
+                "closes": 16, "through": case["due"], "worst_date": None, "max_drawdown_pct": 0,
+            })
             self.assertEqual(case["refit_last_common_close"]["date"], case["due"])
             self.assertEqual(case["refit_vs_confirmed"]["net_change"], 0)
             self.assertIsNone(case["refit"]["sales"]["net_win_rate_pct"])

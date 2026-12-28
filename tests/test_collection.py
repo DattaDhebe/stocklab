@@ -31,6 +31,32 @@ class CollectionTests(unittest.TestCase):
         self.batch.write_text(json.dumps(source), encoding="utf-8")
         return extend_evidence(self.base, self.batch, self.dest)
 
+    def test_assignment_corrections_preserve_earlier_evidence_and_retries(self):
+        source = fixture("XTKS", "Asia/Tokyo", "JPY")
+        sessions = source["sessions"]
+        prior = self.prepare(source)
+        day = date.fromisoformat(prior["sessions"][-1]["date"])
+        before = load_evidence(self.base, day).input_id
+        listing = source["listings"][0]
+        row = {"ticker": listing["ticker"], "issuer": listing["issuer"],
+               "from": sessions[-2]["date"], "known_at": sessions[-2]["decision"]}
+        source["assignment_starts"] = [row]
+        with self.assertRaisesRegex(ValueError, "earlier decision"):
+            self.append(source)
+        self.assertFalse(self.dest.exists())
+        row["known_at"] = sessions[-1]["open"]
+        report = self.append(source)
+        self.assertEqual(report["groups"]["assignment_starts"]["new"], 1)
+        self.assertEqual(load_evidence(self.dest, day).input_id, before)
+        current = load_evidence(self.dest, date.fromisoformat(sessions[-1]["date"]))
+        self.assertEqual(current.assignment_from, {(listing["ticker"], listing["issuer"]): day})
+        saved = self.dest.read_bytes()
+        row["known_at"] = datetime.fromisoformat(row["known_at"]).astimezone(UTC).isoformat()
+        self.batch.write_text(json.dumps(source), encoding="utf8")
+        retry = extend_evidence(self.dest, self.batch, self.dest)
+        self.assertEqual(retry["groups"]["assignment_starts"], {"received": 1, "repeated": 1, "new": 0})
+        self.assertEqual(self.dest.read_bytes(), saved)
+
     def test_overlap_retry_and_original_decision_unchanged(self):
         for profile in [("XNAS", "America/New_York", "USD"), ("XTKS", "Asia/Tokyo", "JPY"),
                         ("XLON", "Europe/London", "GBP"), ("NSE", "Asia/Kolkata", "INR")]:

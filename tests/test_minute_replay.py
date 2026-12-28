@@ -48,6 +48,11 @@ class SummaryTests(unittest.TestCase):
         self.assertEqual(control["wins"], 1)
         self.assertEqual(control["closing_cash"], report["initial_cash"] + control["net_on_sales"])
         self.assertGreater(control["closing_drawdown_pct"], 0)
+        # The final session leaves cash unchanged. Keep the first date of the tied low.
+        self.assertEqual(control["observed_drawdown"], {
+            "closes": 3, "through": report["last_date"], "max_drawdown_pct": control["closing_drawdown_pct"],
+            "worst_date": data["sessions"][241]["start"][:10],
+        })
         self.assertLess(report["accounts"][2]["net_on_sales"], control["net_on_sales"])
         self.assertTrue(control["decision_digest"])
         self.assertGreater(control["completed"], 0)
@@ -131,7 +136,39 @@ class SummaryTests(unittest.TestCase):
         self.assertIsNone(learned["closing_cash"])
         self.assertIsNone(learned["net_win_rate_pct"])
         self.assertIsNone(learned["closing_drawdown_pct"])
+        self.assertEqual(learned["observed_drawdown"], {
+            "closes": 0, "through": None, "max_drawdown_pct": None, "worst_date": None,
+        })
         self.assertEqual(learned["training"]["unresolved"]["tickers"], [ticker])
+
+    def test_pending_settlement_does_not_supply_a_closing_valuation(self):
+        data = demo_panel("india")
+        ticker = data["listings"][0]["ticker"]
+        session = data["sessions"][241]
+        session["observations"][ticker][116][-1] = 86_400_000_000
+        settings = {"policy": "delayed", "ranking": "technical", "stress": 1}
+        fixed, _ = _pair(parse_panel(data), settings, 0)
+        self.assertEqual(fixed["pending_cash_dates"], 1)
+        self.assertEqual(fixed["observed_drawdown"], {
+            "closes": 2, "through": session["start"][:10], "worst_date": session["start"][:10],
+            "max_drawdown_pct": fixed["closing_drawdown_pct"],
+        })
+
+    def test_first_close_loss_survives_a_later_unresolved_position(self):
+        data = demo_panel("us")
+        ticker = data["listings"][0]["ticker"]
+        first, second = data["sessions"][240:242]
+        first["observations"][ticker][116:] = [row[:] for row in second["observations"][ticker][116:]]
+        for bar in second["observations"][ticker][112:]:
+            bar[4:6] = [0, None]
+        report = replay_intraday(data, detail_limit=0)
+        fixed = report["accounts"][0]
+        self.assertEqual((fixed["completed"], fixed["net_on_sales"]), (1, -408.4))
+        self.assertIsNone(fixed["closing_drawdown_pct"])
+        self.assertEqual(fixed["observed_drawdown"], {
+            "closes": 1, "through": report["test_start"], "worst_date": report["test_start"],
+            "max_drawdown_pct": 0.4084,
+        })
 
     def test_later_halt_keeps_previous_sale_but_withholds_final_account_performance(self):
         data = demo_panel("us")
@@ -148,6 +185,9 @@ class SummaryTests(unittest.TestCase):
                          if event["kind"] == "sell" and event["status"] == "filled"]
                 self.assertEqual(sold["date"], report["test_start"])
                 self.assertGreater(fixed["net_on_sales"], 0)
+                self.assertEqual(fixed["observed_drawdown"], {
+                    "closes": 1, "through": report["test_start"], "max_drawdown_pct": 0, "worst_date": None,
+                })
                 self.assertFalse(fixed["complete"])
                 self.assertEqual(fixed["unresolved"], {"date": data["sessions"][241]["start"][:10],
                                                        "reason": "open_position", "tickers": [ticker]})
