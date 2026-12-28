@@ -14,9 +14,19 @@ estimates for each ranked stock.
 You can [simulate historical exits](#replay-the-original-ranked-stocks)
 without changing the five-session evaluation, original ranking or accounts.
 
-To study how broad market moves affect cash estimates, try the
-[participation replay](participation_cash.md). It compares the original
-offers across both holding periods and shows what was known at each cutoff.
+## Compare cash forecasts
+
+In the development checkout, use the [two-stage replay](two_stage_cash.md)
+to separate opening probability from net cash on completed sales. Use the
+[participation replay](participation_cash.md) to test an additional market
+input. Both preserve the original proposals, compare 15 and 90 sessions
+and repeat at doubled costs. Choose one comparison per run.
+
+The [order dashboard](order_review.md) shows the paired cash change next
+to forecast error. The eight cases in `--cash-summary` use the same
+cutoffs. If a signal predates the split but its scheduled end reaches or
+crosses it, both evaluation periods exclude it. The extra `signal_only`
+view in the two-stage report illustrates the effect of that exclusion.
 
 ## When displayed prices tie
 

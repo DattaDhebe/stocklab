@@ -437,6 +437,29 @@ the [paired ranking report](paired_orders.md) to ask
 > unresolved orders and explain which differences can still be calculated.
 > Compare the original and doubled costs on the same names.
 
+### Review cash forecasts
+
+The development checkout offers two historical comparisons. Pick one at
+server startup. Both require `--horizon-replay`, a dated forecast book,
+`--cash-from` and `--release-before`. The client sends no paths or dates
+to either tool. The [two-stage example](two_stage_cash.md#run-the-six-date-example)
+creates a complete set of startup arguments in PowerShell.
+
+| Question | Add at startup | Inspect in `replay_horizons()` |
+| --- | --- | --- |
+| Did separating fills from sales improve the forecast? | `--two-stage-cash` | `two_stage_cash` |
+| Did a broad advance help? | `--participation-panel PATH` | `participation_cash` |
+
+Ask for `review_cash_forecasts()` first. It returns the same eight cases
+as `--cash-summary`. Match `review_id` before opening the full report.
+In the two-stage example, try this prompt.
+
+> How many 90-session signals had finished by the cutoff? Explain why
+> the signal-only count differs. For each cost schedule, separate missing
+> forecasts from missing exits. If scores exist, show which changes came
+> from completed sales and which came from unfilled orders. Did the
+> positive list earn more cash? Treat a missing result as unknown.
+
 For a [cash comparison using market participation](participation_cash.md),
 start the server with `--horizon-replay`, `--participation-panel`,
 `--cash-from` and `--release-before`. Use `review_cash_forecasts()`

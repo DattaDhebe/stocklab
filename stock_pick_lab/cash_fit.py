@@ -100,28 +100,65 @@ class Ridge:
 
 
 class CashFit:
-    """Each instance belongs to one horizon and one charge schedule."""
+    """Each instance belongs to one horizon and one charge schedule.
 
-    def __init__(self):
+    For two-stage comparisons, advance the opening owner with begin(day)
+    first. Other horizons reuse that day's monthly fit and stage only their
+    own full-window cash labels. Project a date's orders before recording
+    the outcomes for that date.
+    """
+
+    def __init__(self, challenger="participation", *, opening_from=None):
+        _require(type(challenger) is str and challenger in ("participation", "two_stage"),
+                 "Unknown challenger for cash forecasts")
+        _require(opening_from is None or challenger == "two_stage" and isinstance(opening_from, CashFit)
+                 and opening_from.challenger == challenger, "Expected a shared two-stage opening model")
+        self.challenger = challenger
+        self._opening_from = opening_from
         self.day = self._release = None
         self._opens, self._sales = deque(), deque()
-        self.opening, self.gross = Ridge(6), Ridge(6)
-        self.direct, self.participation = Ridge(12), Ridge(13)
+        self.opening = opening_from.opening if opening_from is not None else Ridge(6)
+        self.gross, self.direct = Ridge(6), Ridge(12)
+        if challenger == "two_stage":
+            self.net_if_purchased = Ridge(12)
+        else:
+            self.participation = Ridge(13)
         self._classes = set()
         self._wins = self._losses = self._refused = 0
+        self._monthly_latest = self._annual_latest = None
+        self._purchases = 0
+
+    def _owner(self, day):
+        other = self._opening_from
+        if other is None:
+            return self
+        _require(other.day == day and other.challenger == self.challenger,
+                 "Advance the shared opening fit to the same decision date first")
+        return other._owner(day)
 
     def begin(self, day):
         _require(type(day) is date and (self.day is None or day > self.day), "Expected ordered cash signals")
+        self._owner(day)
         self.day = day
         month = day.replace(day=1)
         while self._opens and self._opens[0][0] < month:
-            _, signal, rows = self._opens.popleft()
+            entry, signal, rows = self._opens.popleft()
             self.opening.add(signal, rows)
             self._classes.update(y for _, y in rows)
+            if rows:
+                self._monthly_latest = entry
+                self._purchases += sum(y == 1 for _, y in rows)
         while self._sales and self._sales[0][0] < month.replace(month=1):
-            _, signal, rows = self._sales.popleft()
+            due, signal, rows = self._sales.popleft()
+            if rows:
+                self._annual_latest = due
             self.direct.add(signal, [(x.direct, y) for x, y, _ in rows])
-            self.participation.add(signal, [(x.augmented, y) for x, y, _ in rows])
+            if self.challenger == "two_stage":
+                # A gross return identifies a completed sale, including a
+                # zero-net sale. Direct cash also includes refused orders.
+                self.net_if_purchased.add(signal, [(x.direct, y) for x, y, g in rows if g is not None])
+            else:
+                self.participation.add(signal, [(x.augmented, y) for x, y, _ in rows])
             self.gross.add(signal, [(x.price, g) for x, _, g in rows if g is not None])
             for _, y, g in rows:
                 self._refused += g is None
@@ -133,6 +170,7 @@ class CashFit:
         _require(self.day is not None and type(entry) is date and type(due) is date and self.day < entry < due
                  and (self._release is None or (entry > self._release[0] and due > self._release[1])),
                  "Invalid next opening or scheduled cash release")
+        self._owner(self.day)
         openings, sales = [], []
         for x, bought, net, gross in rows:
             _require(isinstance(x, Inputs) and (bought is None or type(bought) is int and bought in (0, 1))
@@ -141,32 +179,55 @@ class CashFit:
                      "Inconsistent purchase or cash label")
             # A later revision can disagree with the first decision. The two
             # targets retain their own vintages and never repair one another.
-            if bought is not None:
+            if bought is not None and self._opening_from is None:
                 openings.append((x.opening, Decimal(bought)))
             if net is not None:
                 sales.append((x, net, gross))
-        self._opens.append((entry, self.day, openings))
+        if self._opening_from is None:
+            self._opens.append((entry, self.day, openings))
         self._sales.append((due, self.day, sales))
         self._release = entry, due
 
     def support(self):
-        opening, cash, sales = self.opening.support(), self.direct.support(), self.gross.support()
-        return {"opening": opening, "cash": cash, "sales": sales,
-                "annual_cutoff": str(self.day.replace(month=1, day=1)), "monthly_cutoff": str(self.day.replace(day=1)),
-                "refusals": self._refused, "wins": self._wins, "losses": self._losses,
-                "ready": all(r["sufficient"] for r in (opening, cash, sales)) and len(self._classes) == 2
-                         and min(self._wins, self._losses, self._refused) > 0}
+        _require(self.day is not None, "Begin the cash decision before checking support")
+        owner = self._owner(self.day)
+        opening, cash, sales = owner.opening.support(), self.direct.support(), self.gross.support()
+        ready = (all(r["sufficient"] for r in (opening, cash, sales)) and len(owner._classes) == 2
+                 and min(self._wins, self._losses, self._refused) > 0)
+        result = {
+            "opening": opening, "cash": cash, "sales": sales,
+            "annual_cutoff": str(self.day.replace(month=1, day=1)), "monthly_cutoff": str(self.day.replace(day=1)),
+            "refusals": self._refused, "wins": self._wins, "losses": self._losses, "ready": ready,
+        }
+        if self.challenger == "two_stage":
+            net = self.net_if_purchased.support()
+            result.update(net_if_purchased=net, ready=ready and net["sufficient"],
+                          purchases=owner._purchases, non_purchases=opening["observations"] - owner._purchases,
+                          break_even_sales=net["observations"] - self._wins - self._losses,
+                          annual_latest_release=str(self._annual_latest) if self._annual_latest else None,
+                          monthly_latest_release=str(owner._monthly_latest) if owner._monthly_latest else None)
+        return result
 
     def predict(self, x, close, quantity, terms):
+        return self.project(x, close, quantity, terms)[0]
+
+    def project(self, x, close, quantity, terms):
+        """Return cash forecasts and, for two-stage orders, the two fitted components."""
         _require(self.day is not None and _finite(close) and close > 0 and type(quantity) is int and quantity > 0
                  and isinstance(x, Inputs) and x.size == close * quantity * terms.scale / 10000,
                  "Cash forecast requires the original sized order")
         if not self.support()["ready"]:
-            return None
+            return None, None
         purchase = min(_ONE, max(_ZERO, self.opening.predict(x.opening)))
         # Conditional gross growth excludes modeled slippage. Invoice both
         # sides at the current number of shares, including fixed ticket fees.
         sale = close * max(_ZERO, _ONE + self.gross.predict(x.price))
         _, loss = _reservation_cost(terms, close * (_ONE + terms.slip), quantity, sale)
-        return {"zero": _ZERO, "mean": self.direct.mean, "conditional": -purchase * loss,
-                "direct": self.direct.predict(x.direct), "participation": self.participation.predict(x.augmented)}
+        scores = {"zero": _ZERO, "mean": self.direct.mean, "conditional": -purchase * loss,
+                  "direct": self.direct.predict(x.direct)}
+        if self.challenger == "two_stage":
+            net = self.net_if_purchased.predict(x.direct)
+            scores["two_stage"] = purchase * net
+            return scores, {"purchase_probability": purchase, "net_if_purchased": net}
+        scores["participation"] = self.participation.predict(x.augmented)
+        return scores, None

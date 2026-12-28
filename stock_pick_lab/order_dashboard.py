@@ -1661,7 +1661,7 @@ border-bottom:1px solid #c4d4e8;padding:8px 0}
 """
 
 
-def _cash_row(period, cost, window):
+def _cash_row(period, cost, window, challenger):
     case = window[cost]
     top, delta, checks = case["top_3"], case["difference"], case["checks"]
     scheduled = _count(window["scheduled_dates"])
@@ -1673,7 +1673,9 @@ def _cash_row(period, cost, window):
             or sum(_count(n) for n in window["states"].values()) != scheduled):
         raise ValueError("Inconsistent cash comparison dates")
     lower = checks["lower_date_rmse"]["direct"]
-    direct, candidate = (top["models"][key]["date_rmse"] for key in ("direct", "participation"))
+    if top["models"].keys() != {"zero", "mean", "conditional", "direct", challenger}:
+        raise ValueError("Unexpected models in cash comparison")
+    direct, candidate = (top["models"][key]["date_rmse"] for key in ("direct", challenger))
     cash = delta["cash_per_date"]
     amount = _number(cash, signed=True)
     if (any((v is None) != (not scored) or v is not None and
@@ -1708,10 +1710,25 @@ def _cash_row(period, cost, window):
 <td>{error}</td><td>{amount}</td><td>{status}</td></tr>"""
 
 
-def _cash_chart(review, currency):
+def _cash_chart(report, currency, challenger):
+    review = report[f"{challenger}_cash"]
+    two_stage = challenger == "two_stage"
+    panel = "two-stage-cash" if two_stage else "participation-cash"
+    label = "Two-stage" if two_stage else "Participation"
+    if ("participation" in review) == two_stage:
+        raise ValueError("Unexpected panel for the requested cash comparison")
+    if two_stage:
+        synthetic = report["context"]["data_kind"] == "synthetic_or_mixed"
+        badge = "Synthetic inputs"
+        title = "Does a two-stage model improve cash estimates?"
+        model = "the two-stage model (blue). It multiplies purchase probability by estimated net cash if purchased."
+    else:
+        synthetic = review["participation"]["synthetic"]
+        badge = "Synthetic panel"
+        title = "Does participation improve cash estimates?"
+        model = "the model with prior participation (blue)."
     start, before = review["cash_from"], review["release_before"]
-    synthetic = review["participation"]["synthetic"]
-    if (review["method"] != "participation-cash-v1" or review["currency"] != currency
+    if (review["method"] != panel + "-v1" or review["currency"] != currency
             or not re.fullmatch("[A-Z]{3}", currency) or start >= before or type(synthetic) is not bool
             or any(str(date.fromisoformat(d)) != d for d in (start, before))
             or any(review[key] is not False for key in ("verified_accuracy", "verified_forward",
@@ -1721,26 +1738,27 @@ def _cash_chart(review, currency):
     for name, length in (("swing", 15), ("positional", 90)):
         horizon = review[name]
         pairs = [(p, c) for p in ("released", "later") for c in ("normal", "doubled")]
-        rows = "".join(_cash_row(p, c, horizon[p]) for p, c in pairs)
+        rows = "".join(_cash_row(p, c, horizon[p], challenger) for p, c in pairs)
         flags = [horizon[p][c]["passed"] for p, c in pairs]
         status = "failed" if False in flags else "insufficient_evidence" if None in flags else "met_in_sample"
         if horizon["status"] != status or _count(horizon["horizon_sessions"]) != length:
             raise ValueError("Inconsistent cash horizon")
         cards.append(f"""<div class="stop-card"><div class="line"><h3>{_name(name)}</h3>
 <span class="pill">{_name(status)}</span></div>
-<table><caption class="sr">{_name(name)} · Participation versus direct forecasts in {currency}</caption>
+<table><caption class="sr">{_name(name)} · {label} versus direct forecasts in {currency}</caption>
 <thead><tr><th scope="col">Signal dates</th><th scope="col">Date RMSE</th>
 <th scope="col">Paired cash<br>per date</th><th scope="col">Checks</th></tr></thead>
 <tbody>{rows}</tbody></table></div>""")
-    return f"""<section class="participation-cash"><div class="line"><h2>Does participation improve cash estimates?</h2>
-<span class="pill">Standalone historical orders · {currency}{' · Synthetic panel' if synthetic else ''}</span></div>
+    html = f"""<section class="{panel}"><div class="line"><h2>{title}</h2>
+<span class="pill">Standalone historical orders · {currency}{' · ' + badge if synthetic else ''}</span></div>
 <p>Signals from {start}. Released windows end before {before}. Later signals start at that boundary.</p>
 <p>Each row compares the original top three on its own scale. Bars show date-weighted root mean squared error
-for the direct model (grey) and the model with prior participation (blue).
-Paired cash is participation minus direct per date after costs.</p>
+for the direct model (grey) and {model}
+Paired cash is {label.lower()} minus direct per date after costs.</p>
 <div class="stop-grid">{''.join(cards)}</div>
 <p class="hint">Checks use unrounded values and additional controls. Lower error can coincide with lower cash.
 Orders can overlap. These separate budgets cannot establish funded returns or future accuracy.</p></section>"""
+    return html, _CASH_STYLE.replace(".participation-cash", "." + panel)
 
 
 def _page(report):
@@ -1801,11 +1819,14 @@ def _page(report):
     if report.get("breadth_review") is not None:
         panels += _breadth_comparison(report)
         style += _BREADTH_STYLE
-    if report.get("participation_cash") is not None:
-        panels += _cash_chart(report["participation_cash"], currency)
-        style += _CASH_STYLE
-    if any(report.get(key) is not None for key in ("stop_review", "recency_review", "breadth_review",
-                                                   "participation_cash")):
+    challengers = [name for name in ("participation", "two_stage") if report.get(f"{name}_cash") is not None]
+    if len(challengers) > 1:
+        raise ValueError("Supply one standalone cash comparison per dashboard")
+    if challengers:
+        chart, cash_style = _cash_chart(report, currency, challengers[0])
+        panels += chart
+        style += cash_style
+    if challengers or any(report.get(key) is not None for key in ("stop_review", "recency_review", "breadth_review")):
         style += _STOP_STYLE
     if report.get("paired_orders") is not None:
         from .paired_dashboard import PAIRED_STYLE, render_paired_orders

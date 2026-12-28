@@ -10,7 +10,7 @@ from typing import NamedTuple
 
 from .data import _identity
 from .demo import _PROFILES, _TERMS
-from .evidence import _day, _label, _lot, _require
+from .evidence import _day, _label, _lot, _on_local_day, _require
 from .intraday import _COUNT, _MINUTE, _Bar, _block, _boundary, _setup, _ticks, _zone
 
 _FIELDS = {"format", "exchange", "currency", "timezone", "synthetic", "capital", "cost_bps",
@@ -156,7 +156,7 @@ def _read_sessions(data, issuers, zone):
         length = (end - start) // _MINUTE
         day = start.astimezone(zone).date()
         _require(_COUNT + 5 <= length <= 1440 and not length % 5
-                 and day == (end - _MINUTE).astimezone(zone).date()
+                 and _on_local_day(start, end - timedelta(microseconds=1), day, zone)
                  and (previous is None or previous < day), "Require ordered, distinct five-minute segments")
         previous = day
         observations = session["observations"]

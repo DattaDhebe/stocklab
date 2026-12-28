@@ -5,6 +5,12 @@ exchange events, local receipts and report times separately. The result
 is a diagnostic at a recorded instant. It never replaces daily prices,
 ranks stocks or authorizes an order.
 
+In the development checkout, the entire quote window must stay on one
+exchange-local session date. A clock rollback near midnight can briefly
+return to the previous date even if both endpoints show today's date.
+StockLab rejects that window. An ordinary crossing of UTC midnight is
+valid when the local trading date stays the same.
+
 ## Try a price discrepancy
 
 After [installing the CLI](../README.md#try-a-fictional-market), run

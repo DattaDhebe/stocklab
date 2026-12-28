@@ -12,9 +12,9 @@ from .horizon_account_metrics import _amount, _value
 from .replay import _pct, _wilson
 from .validation import paired_uncertainty
 
-_LISTS = ("direct", "participation")
-_MODELS = ("zero", "mean", "conditional", *_LISTS)
+_CONTROLS = ("zero", "mean", "conditional", "direct")
 _STATES = ("unallocated", "unfilled", "unresolved", "completed")
+_SCORED = ("completed", "unfilled")
 
 
 class _Order(NamedTuple):
@@ -25,10 +25,11 @@ class _Order(NamedTuple):
     selected: dict | None
 
 
-def _orders(rows):
+def _orders(rows, challenger):
     """Validate a complete date before updating either the pool or the lists."""
     _require(type(rows) is list, "Supply a list of dated orders")
     tickers, ranks = set(), set()
+    models, lists = {*_CONTROLS, challenger}, {"direct", challenger}
     for row in rows:
         _require(isinstance(row, dict) and row.keys() >= {
             "ticker", "rank", "quantity", "status", "net", "forecasts", "selected"
@@ -50,12 +51,12 @@ def _orders(rows):
             _require(row["net"] is None, "Only completed sales carry cash amounts")
         scores, selected = row["forecasts"], row["selected"]
         if scores is not None:
-            _require(count and isinstance(scores, dict) and scores.keys() == set(_MODELS),
+            _require(count and isinstance(scores, dict) and scores.keys() == models,
                      "Incomplete or unsized cash forecasts")
             scores = {name: _amount(value) for name, value in scores.items()}
             _require(scores["zero"] == 0, "Invalid zero cash control")
         if selected is not None:
-            _require(isinstance(selected, dict) and selected.keys() == set(_LISTS)
+            _require(isinstance(selected, dict) and selected.keys() == lists
                      and all(type(flag) is bool for flag in selected.values())
                      and (rank is not None or not any(selected.values())), "Invalid frozen cash shortlist")
         yield _Order(rank, status, cash, scores, selected)
@@ -70,14 +71,17 @@ def _rmse(squared, n):
 
 
 class _Scores:
-    def __init__(self):
+    def __init__(self, challenger):
+        self.challenger = challenger
         self.counts = Counter()
         self.bias = Counter()
         self.squared = Counter()
         self.date_mse = Counter()
+        self.scored = Counter()
+        self.contributions = Counter()
 
     def add(self, orders):
-        n, squares = 0, Counter()
+        n, squares, change = 0, Counter(), Counter()
         for order in orders:
             self.counts["orders"] += 1
             self.counts[order.status] += 1
@@ -89,26 +93,43 @@ class _Scores:
             if order.forecasts is None or order.cash is None:
                 continue
             n += 1
+            self.scored[order.status] += 1
             for name, forecast in order.forecasts.items():
                 error = forecast - order.cash
+                squared = error * error
                 self.bias[name] += error
-                squares[name] += error * error
+                squares[name] += squared
+                if name == self.challenger:
+                    change[order.status] += squared
+                elif name == "direct":
+                    change[order.status] -= squared
         if n:
             self.counts["scored"] += n
             self.counts["scored_dates"] += 1
+            # Use all scored orders that day, including the other disposition.
+            for state, difference in change.items():
+                self.contributions[state] += difference / n
             for name, squared in squares.items():
                 self.squared[name] += squared
                 self.date_mse[name] += squared / n
 
     def report(self):
         n, dates = self.counts["scored"], self.counts["scored_dates"]
+        parts = {k: self.contributions[k] for k in _SCORED}
+        total = self.date_mse[self.challenger] - self.date_mse["direct"]
+        _require(sum(parts.values()) == total and sum(self.scored[k] for k in _SCORED) == n
+                 and all(0 <= self.scored[k] <= self.counts[k] for k in _SCORED),
+                 "Inconsistent paired cash error contributions")
+        change = {k: _value(value / dates) if dates else None for k, value in {**parts, "total": total}.items()}
+        change["scored"] = {k: self.scored[k] for k in _SCORED}
         keys = ("orders", "positive_quantity", *_STATES, "missing_forecast", "missing_outcome",
                 "scored", "scored_dates")
         return {**{key: self.counts[key] for key in keys},
+                "mse_change": change,
                 "models": {name: {"date_rmse": _rmse(self.date_mse[name], dates),
                                   "order_rmse": _rmse(self.squared[name], n),
                                   "bias": _value(self.bias[name] / n) if n else None}
-                           for name in _MODELS}}
+                           for name in (*_CONTROLS, self.challenger)}}
 
 
 class _List:
@@ -155,12 +176,13 @@ class _List:
 
 
 class _Changes:
-    """Explain the difference using only original offers whose selection changed."""
+    """Partition original selections and reconcile each list before rounding."""
 
-    def __init__(self):
+    def __init__(self, challenger):
+        self.challenger = challenger
         self.counts = Counter()
-        self.states = {"added": Counter(), "removed": Counter()}
-        self.cash = {"added": Fraction(), "removed": Fraction()}
+        self.states = {k: Counter() for k in ("added", "removed", "shared")}
+        self.cash = {k: Fraction() for k in self.states}
 
     def add(self, orders):
         difference, changed, known = Fraction(), False, True
@@ -169,20 +191,21 @@ class _Changes:
                 self.counts["unknown_selection"] += 1
                 known = False
                 continue
-            sign = row.selected["participation"] - row.selected["direct"]
+            sign = row.selected[self.challenger] - row.selected["direct"]
+            if not sign and not row.selected["direct"]:
+                self.counts["neither"] += 1
+                continue
+            side = "added" if sign > 0 else "removed" if sign < 0 else "shared"
+            self.states[side][row.status] += 1
+            if row.cash is not None:
+                self.cash[side] += row.cash
             if not sign:
                 # A shared unknown cancels in this difference only.
-                shared = row.selected["direct"]
-                self.counts["both" if shared else "neither"] += 1
-                self.counts["shared_unresolved"] += shared and row.cash is None
                 continue
             changed = True
-            side = "added" if sign > 0 else "removed"
-            self.states[side][row.status] += 1
             if row.cash is None:
                 known = False
             else:
-                self.cash[side] += row.cash
                 difference += sign * row.cash
         self.counts["changed_dates"] += changed
         if not known:
@@ -193,10 +216,27 @@ class _Changes:
             self.counts[key] += 1
         return difference
 
+    def reconcile(self, lists, orders, differences):
+        shared = self.states["shared"]
+        unknown = self.counts["unknown_selection"]
+        _require(sum(bucket.total() for bucket in self.states.values()) + unknown + self.counts["neither"] == orders,
+                 "Cash selection groups do not cover the shortlist")
+        for name, side in (("direct", "removed"), (self.challenger, "added")):
+            arm, changed = lists[name], self.states[side]
+            _require(arm.counts["selected"] == shared.total() + changed.total()
+                     and arm.counts["unknown_selection"] == unknown
+                     and all(arm.counts[k] == shared[k] + changed[k] for k in _STATES)
+                     and arm.profits - arm.losses == self.cash["shared"] + self.cash[side],
+                     "Cash selections differ from their shared and changed orders")
+        _require(self.counts["unknown_cash_dates"] == differences.count(None)
+                 and (None in differences or sum(differences) == self.cash["added"] - self.cash["removed"]),
+                 "Inconsistent paired cash differences")
+
     def report(self, incomplete):
-        keys = ("both", "neither", "unknown_selection", "changed_dates", "better_dates", "worse_dates",
+        keys = ("neither", "unknown_selection", "changed_dates", "better_dates", "worse_dates",
                 "unchanged_cash_dates", "unknown_cash_dates")
         result = {k: self.counts[k] for k in keys}
+        result["both"] = self.states["shared"].total()
         for side, counts in self.states.items():
             available = not (incomplete or result["unknown_selection"] or counts["unresolved"])
             result[side] = {**{k: counts[k] for k in _STATES}, "orders": counts.total(),
@@ -208,19 +248,22 @@ class _Changes:
 class CashMetrics:
     """Compare one mature cross section at a time. Orders can overlap across dates."""
 
-    def __init__(self):
+    def __init__(self, challenger: str = "participation"):
+        _require(type(challenger) is str and challenger in ("participation", "two_stage"),
+                 "Expected a participation or two-stage cash comparison")
+        self._challenger = challenger
         self.first = self.last = None
-        self._pool, self._top = _Scores(), _Scores()
-        self._lists = {name: _List() for name in _LISTS}
+        self._pool, self._top = _Scores(challenger), _Scores(challenger)
+        self._lists = {name: _List() for name in ("direct", challenger)}
         self._index = Fraction()
         self._available = 0
-        self._changes = _Changes()
+        self._changes = _Changes(challenger)
         self._differences = []
 
     def add(self, day: date, rows: list[dict], benchmark: float | None) -> None:
         """Retain the normal-cost selections even when evaluating stressed cash."""
         _require(type(day) is date and (self.last is None or day > self.last), "Expected ordered cash dates")
-        orders = list(_orders(rows))
+        orders = list(_orders(rows, self._challenger))
         if benchmark is not None:
             _require(type(benchmark) in (int, float), "Expected a fractional benchmark return")
             _value(benchmark)
@@ -239,7 +282,7 @@ class CashMetrics:
         """Compute the decision and its explanation from the same unrounded amounts."""
         _require(type(incomplete) is bool, "Expected a cash coverage flag")
         counts = self._top.counts
-        model = self._lists["participation"]
+        model = self._lists[self._challenger]
         missing = []
         if incomplete:
             missing.append("incomplete_schedule")
@@ -256,8 +299,7 @@ class CashMetrics:
         if not model.losses:
             missing.append("undefined_profit_factor")
         mse = self._top.date_mse
-        lower = {k: mse["participation"] < mse[k] if counts["scored"] else None
-                 for k in _MODELS if k != "participation"}
+        lower = {k: mse[self._challenger] < mse[k] if counts["scored"] else None for k in _CONTROLS}
         paired = self._differences and not incomplete and None not in self._differences
         return {"missing": missing, "lower_date_rmse": lower,
                 "positive_difference": sum(self._differences) > 0 if paired else None,
@@ -275,6 +317,7 @@ class CashMetrics:
                                 "observed_positive_expectancy", "observed_profit_factor_above_1_5"))
 
     def report(self, incomplete: bool = False) -> dict:
+        self._changes.reconcile(self._lists, self._top.counts["orders"], self._differences)
         passed = self.passed(incomplete)
         dates = len(self._differences)
         differences = [None if x is None else _value(x) for x in self._differences]
@@ -287,7 +330,7 @@ class CashMetrics:
             "top_3": self._top.report(), "full_pool": self._pool.report(),
             **{name: arm.report(dates, incomplete) for name, arm in self._lists.items()},
             "changes": self._changes.report(incomplete or not dates),
-            "difference": {"shared_unresolved": self._changes.counts["shared_unresolved"], "matched_dates": matched,
+            "difference": {"shared_unresolved": self._changes.states["shared"]["unresolved"], "matched_dates": matched,
                            "net_cash": _value(net) if net is not None else None,
                            "cash_per_date": _value(net / dates) if net is not None else None,
                            "uncertainty": None if incomplete else paired_uncertainty(differences, [0.] * dates)},

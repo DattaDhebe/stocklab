@@ -446,13 +446,16 @@ def _observe(market, i, name, audit, ranked, terms, history, batches, context, i
         exits.finish(period[-1])
 
 
-def _participation_options(enabled, cash_from, release_before, pin):
+def _participation_options(enabled, cash_from, release_before, pin, two_stage_cash=False):
     """Check the comparison boundaries before opening a separate venue panel."""
-    if not enabled:
-        _require(cash_from is None and pin is None, "Supply --participation-panel with --cash-from or --participation-pin")
+    _require(type(two_stage_cash) is bool, "Expected an explicit two-stage cash flag")
+    _require(not two_stage_cash or (not enabled and pin is None),
+             "Use --two-stage-cash separately from --participation-panel and --participation-pin")
+    if not enabled and not two_stage_cash:
+        _require(cash_from is None and pin is None, "Supply --participation-panel or --two-stage-cash for cash review")
         return
     _require(type(cash_from) is date and type(release_before) is date,
-             "Use --participation-panel with both --cash-from and --release-before")
+             "Use --participation-panel or --two-stage-cash with both --cash-from and --release-before")
     _require(cash_from < release_before, "Choose --cash-from strictly earlier than --release-before")
     if pin is not None:
         from .study import _hex
@@ -471,7 +474,7 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
                     breadth_gap: bool = False, slot_study: bool = False, profit_review: bool = False,
                     release_before: date | None = None, rank_review: bool = False, paired_orders: bool = False,
                     participation_panel: EvidenceMarket | None = None, cash_from: date | None = None,
-                    participation_pin: str | None = None) -> dict:
+                    participation_pin: str | None = None, two_stage_cash: bool = False) -> dict:
     """Check original ranked names on two historical evidence vintages. No change to forward grades."""
     _require(isinstance(market, EvidenceMarket) and isinstance(history, ForecastHistory)
              and history.horizon_models_id, "Supply a dated book with frozen horizon forecasts")
@@ -488,7 +491,7 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
              "Use --release-before with --paired-orders to separate historical windows")
     _require(participation_panel is None or isinstance(participation_panel, EvidenceMarket),
              "Supply dated evidence as the participation panel")
-    _participation_options(participation_panel is not None, cash_from, release_before, participation_pin)
+    _participation_options(participation_panel is not None, cash_from, release_before, participation_pin, two_stage_cash)
     _require(type(forecast_deviation) is bool, "Expected an explicit forecast deviation flag")
     _require(type(training_spacing) is bool, "Expected an explicit training spacing flag")
     _require(type(gross_correction) is bool, "Expected an explicit gross return correction flag")
@@ -796,14 +799,15 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
         report["evidence_id"] = _digest([report["evidence_id"], paired["method"], paired["review_id"]])
         report["limitations"].append(
             "Paired rankings compare isolated orders. Read the missing dates and annual support before using a mean.")
-    if participation_panel is not None:
+    if participation_panel is not None or two_stage_cash:
         from .cash_replay import compare_cash
+        challenger = "two_stage" if two_stage_cash else "participation"
         cash = compare_cash(market, history, terms, participation_panel, cash_from, release_before, locked,
-                            _PERIODS, detail_limit, retry_after_receipt, participation_pin)
-        report["participation_cash"] = cash
+                            _PERIODS, detail_limit, retry_after_receipt, participation_pin, challenger=challenger)
+        report[challenger + "_cash"] = cash
         report["evidence_id"] = _digest([report["evidence_id"], cash["method"], cash["review_id"]])
         report["limitations"].append(
-            "Participation compares historical cash estimates for independent proposals. "
+            "The cash review compares historical estimates for independent proposals. "
             "The original ranking and funded accounts stay unchanged.")
     if orders is not None:
         orders.bind(pools, report)

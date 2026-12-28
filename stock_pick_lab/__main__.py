@@ -268,6 +268,9 @@ def parser():
             sub.add_argument("--participation-panel", type=Path, metavar="PATH",
                              help="Compare cash estimates using prior venue participation from local evidence JSON "
                                   "with --cash-from and --release-before")
+            sub.add_argument("--two-stage-cash", action="store_true",
+                             help="Compare direct cash with purchase probability times net cash on completed sales "
+                                  "using --cash-from and --release-before")
             sub.add_argument("--cash-from", type=_session_date, metavar="YYYY-MM-DD",
                              help="Start comparing cash estimates on this local date before --release-before")
             sub.add_argument("--participation-pin", metavar="SHA256",
@@ -290,7 +293,7 @@ def parser():
                              help="With --funded-horizons, replay without each issuer and signal quarter")
             if name == "replay-horizons":
                 sub.add_argument("--cash-summary", action="store_true",
-                                 help="Show the eight historical cash comparisons from --participation-panel")
+                                 help="Show the eight historical cases for --participation-panel or --two-stage-cash")
                 sub.add_argument("--order-dashboard", type=Path, metavar="FILE.html",
                                  help="Save a new offline funded comparison and include the order review")
             sub.add_argument("--quantity-model", action="store_true",
@@ -587,15 +590,17 @@ def run(args):
                                              "demo": None, "as_of": args.as_of or _day(demo["last_date"])}))
     if args.command == "dashboard" and args.as_of is None:
         raise ValueError("Specify --as-of for local data")
-    if args.command == "replay-horizons" and args.cash_summary and args.participation_panel is None:
-        raise ValueError("Use --cash-summary with --participation-panel")
+    if (args.command == "replay-horizons" and args.cash_summary
+            and args.participation_panel is None and not args.two_stage_cash):
+        raise ValueError("Use --cash-summary with --participation-panel or --two-stage-cash")
     if args.command in {"replay-horizons", "serve"} and (
-            args.participation_panel is not None or args.cash_from is not None or args.participation_pin is not None):
+            args.two_stage_cash or args.participation_panel is not None
+            or args.cash_from is not None or args.participation_pin is not None):
         if args.command == "serve" and not args.horizon_replay:
-            raise ValueError("Specify --horizon-replay with participation settings")
+            raise ValueError("Specify --horizon-replay with cash comparison settings")
         from .horizon_replay import _participation_options
         _participation_options(args.participation_panel is not None, args.cash_from, args.release_before,
-                               args.participation_pin)
+                               args.participation_pin, args.two_stage_cash)
     if args.evidence:
         evidence = load_evidence(args.evidence, args.as_of)
         for flag, expected in (("exchange", evidence.exchange), ("benchmark", evidence.benchmark)):
@@ -774,7 +779,7 @@ def run(args):
                                          profit_review=args.profit_review, release_before=args.release_before,
                                          rank_review=args.rank_review, paired_orders=args.paired_orders,
                                          participation_panel=panel, cash_from=args.cash_from,
-                                         participation_pin=args.participation_pin,
+                                         participation_pin=args.participation_pin, two_stage_cash=args.two_stage_cash,
                                          forecast_deviation=args.forecast_deviation,
                                          training_spacing=args.training_spacing,
                                          gross_correction=args.gross_correction,

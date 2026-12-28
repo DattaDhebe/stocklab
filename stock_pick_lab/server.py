@@ -357,6 +357,9 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
         if "participation_cash" in horizon_replay:
             replay_schema = create_model("Cash" + replay_schema.__name__, __base__=replay_schema,
                                          participation_cash=(schema.ParticipationCash, ...))
+        if "two_stage_cash" in horizon_replay:
+            replay_schema = create_model("TwoStage" + replay_schema.__name__, __base__=replay_schema,
+                                         two_stage_cash=(schema.TwoStageCash, ...))
         if "market_review" in horizon_replay:
             replay_schema = create_model("Market" + replay_schema.__name__, __base__=replay_schema,
                                          market_review=(schema.MarketReview, ...))
@@ -373,16 +376,17 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
                                          funded=(funded, ...), slot_review=(schema.SlotReview, ...))
         saved_replay = replay_schema.model_validate(horizon_replay)
 
-        if "participation_cash" in horizon_replay:
+        if "participation_cash" in horizon_replay or "two_stage_cash" in horizon_replay:
             from .cash_replay import cash_summary
-            saved_cash = schema.CashSummary.model_validate(cash_summary(horizon_replay))
+            cash_schema = schema.TwoStageSummary if "two_stage_cash" in horizon_replay else schema.CashSummary
+            saved_cash = cash_schema.model_validate(cash_summary(horizon_replay))
 
             @server.tool(annotations=readonly)
-            def review_cash_forecasts() -> schema.CashSummary:
+            def review_cash_forecasts() -> cash_schema:
                 """Compare historical cash forecast error and results of positive selections.
 
                 Inspect both periods at each cost. Read checks.missing before interpreting a pass.
-                Compare added and removed orders with the paired cash difference. Observed sales
+                Compare shared, added and removed orders with the paired cash difference. Observed sales
                 omit missing exits. No funded returns, verified accuracy or current recommendations.
                 """
                 return saved_cash
@@ -427,6 +431,8 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
             Use overlap to separate first offers from repeated issuers. Give qualifying dates,
             disjoint windows and the bounds on net wins. Distinguish rises from profitable sales.
             In participation_cash compare direct and participation cash estimates at both costs.
+            In two_stage_cash compare direct cash with purchase probability times conditional net cash.
+            Keep signal_only out of the checks because those signals can cross the release boundary.
             Report training and withheld dates. Keep released and later results separate.
             Each proposal has an independent budget. These estimates cannot change current picks.
             With forecast deviation enabled, compare deviation_review and both funded accounts.

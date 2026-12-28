@@ -5,6 +5,12 @@ one exchange. Use it to reconstruct all eligible setups on the same clock,
 including periods when no stock qualified. To check just one recorded
 attempt or refusal, see [Audit a recorded minute setup](intraday.md).
 
+In the development checkout, every instant from the opening up to the
+exclusive end of a minute session must belong to its exchange-local date.
+The final interval may end exactly at midnight. A delayed receipt may
+arrive on the next date. If a clock rollback briefly takes trading back
+to the previous date, the panel fails validation.
+
 ## Try the fictional panel
 
 ```sh

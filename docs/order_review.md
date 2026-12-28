@@ -7,6 +7,18 @@ benchmark and see whether a revised return estimate changed the outcome.
 
 ## Open the order dashboard
 
+In the development checkout, add a [two-stage cash
+comparison](two_stage_cash.md#run-the-six-date-example) or a
+[participation comparison](participation_cash.md#compare-the-decisions)
+to a funded replay. Each walkthrough creates a local HTML file. The
+cash panel compares standalone orders at both fee schedules. The other
+account charts still use the original simulated portfolio.
+
+Read each row on its own scale. Grey shows the direct estimate and blue
+shows the alternative. Shorter bars indicate smaller date-weighted error.
+The cash difference is the alternative list minus the direct list per
+date. Missing bars with zero scored orders mean no comparison was possible.
+
 To see how moving the ranking step changes the three selections,
 try the [full screen example](rank_review.md) with the same dashboard.
 

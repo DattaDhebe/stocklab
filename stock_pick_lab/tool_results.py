@@ -1318,21 +1318,35 @@ class CashHorizon(CashWindow):
     details_omitted: int
 
 
-class ParticipationCash(_Fields):
-    method: Literal["participation-cash-v1"]
+class CashReview(_Fields):
     currency: str
     cash_from: str
     release_before: str
-    participation: dict
+    control_id: str
     review_id: str
-    swing: CashHorizon
-    positional: CashHorizon
     verified_accuracy: Literal[False]
     verified_forward: Literal[False]
     automatic_promotion: Literal[False]
     trading_authority: Literal[False]
     shared_capital: Literal[False]
     limitations: list[str]
+
+
+class ParticipationCash(CashReview):
+    method: Literal["participation-cash-v1"]
+    participation: dict
+    swing: CashHorizon
+    positional: CashHorizon
+
+
+class TwoStageHorizon(CashHorizon):
+    signal_only: dict
+
+
+class TwoStageCash(CashReview):
+    method: Literal["two-stage-cash-v1"]
+    swing: TwoStageHorizon
+    positional: TwoStageHorizon
 
 
 class CashChecks(_Fields):
@@ -1368,6 +1382,7 @@ class CashCase(_Fields):
     missing_forecast: int
     missing_outcome: int
     date_rmse: dict[str, float | None]
+    mse_change: dict
     changes: dict
     observed_sales: dict[str, ObservedCashSales]
     lists: dict
@@ -1377,7 +1392,7 @@ class CashCase(_Fields):
     passed: bool | None
 
 
-class CashSummary(_Report):
+class CashBrief(_Report):
     kind: Literal["historical_cash_summary"]
     study_id: str
     evidence_id: str
@@ -1386,10 +1401,8 @@ class CashSummary(_Report):
     costs: dict
     capital_per_listing: float
     synthetic: bool
-    panel_digest: str
-    panel_dates: int
+    control_id: str
     retry_after_receipt: bool
-    method: Literal["participation-cash-v1"]
     currency: str
     cash_from: str
     release_before: str
@@ -1403,6 +1416,16 @@ class CashSummary(_Report):
     trading_authority: Literal[False]
     shared_capital: Literal[False]
     limitations: list[str]
+
+
+class CashSummary(CashBrief):
+    method: Literal["participation-cash-v1"]
+    panel_digest: str
+    panel_dates: int
+
+
+class TwoStageSummary(CashBrief):
+    method: Literal["two-stage-cash-v1"]
 
 
 class ProfitPeriods(_Fields):

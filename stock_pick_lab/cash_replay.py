@@ -1,4 +1,4 @@
-"""Historical comparison of sized order cash with and without venue participation."""
+"""Compare historical cash forecasts on the same sized order proposals."""
 
 from collections import Counter, deque
 from copy import deepcopy
@@ -20,7 +20,7 @@ from .provenance import implementation_pin
 from .screen_forecasts import _screen_at
 from .validation import _digest
 
-_METHOD = "participation-cash-v1"
+_METHODS = {"participation": "participation-cash-v1", "two_stage": "two-stage-cash-v1"}
 _PERIODS = ("released", "later")
 
 
@@ -118,68 +118,81 @@ def _outcome(terminal, row, day, period, model, plan, retry):
 
 def _project(prepared, fits, terms, value):
     projections = []
+    models = ("direct", fits["normal"].challenger)
     for row, rank, features, sizes in prepared:
         close = _decimal(row["close"])
-        forecasts, inputs = {}, {}
+        forecasts, components, inputs = {}, {}, {}
         for cost, plan in sizes.items():
             n = plan["quantity"]
-            forecasts[cost] = None
+            forecasts[cost] = components[cost] = None
             if n:
                 x = inputs[cost] = Inputs(*features, close * n * terms[cost].scale / 10000, value)
-                forecasts[cost] = fits[cost].predict(x, close, n, terms[cost])
+                forecasts[cost], components[cost] = fits[cost].project(x, close, n, terms[cost])
         normal = forecasts["normal"]
         if rank is None or not sizes["normal"]["quantity"]:
-            selected = {"direct": False, "participation": False}
+            selected = dict.fromkeys(models, False)
         elif normal is None:
             selected = None
         else:
-            selected = {k: normal[k] > 0 for k in ("direct", "participation")}
-        projections.append((row, rank, sizes, inputs, forecasts, selected))
+            selected = {k: normal[k] > 0 for k in models}
+        projections.append((row, rank, sizes, inputs, components, forecasts, selected))
     return projections
 
 
-def _settle(projections, first, terminal, day, period, fits, terms, retry, metrics):
-    details = []
+def _settle(projections, first, terminal, day, period, fits, terms, retry, books, openings):
+    details, controls = [], []
     labels = {key: [] for key in terms}
     orders = {key: [] for key in terms}
-    for row, rank, sizes, inputs, forecasts, selected in projections:
+    for row, rank, sizes, inputs, components, forecasts, selected in projections:
         detail = {"ticker": row["ticker"], "issuer": row["issuer"], "rank": rank, "selected": selected}
         for cost, model in terms.items():
             plan = sizes[cost]
             state, reason, net, gross = _outcome(terminal, row, day, period, model, plan, retry)
             bought = None
             if cost in inputs and first is not None:
-                bought = _bought(first, row, day, period[0], model, plan)
+                key = row["ticker"], cost
+                if key not in openings:
+                    openings[key] = _bought(first, row, day, period[0], model, plan)
+                bought = openings[key]
                 cash = Decimal(0) if state == "unfilled" else net
                 labels[cost].append((inputs[cost], bought, cash, gross))
             orders[cost].append({"ticker": row["ticker"], "rank": rank, "quantity": plan["quantity"],
                                  "status": state, "net": net, "forecasts": forecasts[cost], "selected": selected})
             scores = forecasts[cost]
+            common = [str(scores[k]) for k in ("zero", "mean", "conditional", "direct")] if scores else None
+            controls.append([row["ticker"], cost, bought, state, reason, str(net), str(gross), common])
+            parts = components[cost]
             detail[cost] = {"quantity": plan["quantity"], "status": state, "reason": reason,
                             "purchased_at_first_close": bought,
                             "net_cash": float(net) if net is not None else 0 if state == "unfilled" else None,
                             "forecasts": {k: float(v) for k, v in scores.items()} if scores else None,
-                            "values_id": _digest([str(net), str(gross), str(scores)])}
+                            "values_id": _digest([str(net), str(gross), str(scores), str(parts)])}
+            if fits[cost].challenger == "two_stage":
+                detail[cost]["components"] = {k: float(v) for k, v in parts.items()} if parts else None
         details.append(detail)
     for cost, model in terms.items():
         if first is not None:
             fits[cost].record(period[0], period[-1], labels[cost])
-        if terminal is not None and metrics:
+        if terminal is not None and books:
             benchmark = model.benchmark_return(terminal, period) if terminal.benchmark else None
-            metrics[cost].add(day, orders[cost], benchmark)
-    return details
+            for metrics in books:
+                metrics[cost].add(day, orders[cost], benchmark)
+    return details, _digest(controls)
 
 
 class _Study:
-    def __init__(self, length, terms, limit):
+    def __init__(self, length, terms, limit, challenger, opening_from=None):
         self.length = length
-        self.fits = {cost: CashFit() for cost in terms}
-        self.metrics = {p: {cost: CashMetrics() for cost in terms} for p in _PERIODS}
+        self.fits = {cost: CashFit(challenger, opening_from=opening_from[cost] if opening_from else None)
+                     for cost in terms}
+        self.metrics = {p: {cost: CashMetrics(challenger) for cost in terms} for p in _PERIODS}
+        self.sensitivity = {cost: CashMetrics(challenger) for cost in terms} if challenger == "two_stage" else None
         self.counts = {p: Counter() for p in (*_PERIODS, "training", "withheld")}
         self.receipts = []
+        self.controls = []
         self.details = deque(maxlen=limit)
 
-    def process(self, market, calendar, i, mature, start, split, value, state, prepared, first, terms, retry):
+    def process(self, market, calendar, i, mature, start, split, value, state, prepared, first, terms, retry, openings):
         day, end = calendar[i], i + self.length
         due = calendar[end] if end < len(calendar) else None
         key = ("training" if day < start else "later" if day >= split else
@@ -188,6 +201,7 @@ class _Study:
             state = "outside_calendar" if due is None else "pending" if end >= mature else "mature"
         self.counts[key][state] += 1
         detail = {"signal_date": str(day), "end_date": str(due) if due else None, "period": key, "status": state}
+        control = None
         if prepared is not None:
             for fit in self.fits.values():
                 fit.begin(day)
@@ -195,9 +209,13 @@ class _Study:
             projected = _project(prepared, self.fits, terms, value)
             terminal = _view(market, due) if state == "mature" else None
             period = calendar[i + 1:end + 1]
-            detail["orders"] = _settle(projected, first if due else None, terminal, day, period,
-                                       self.fits, terms, retry, self.metrics.get(key))
+            books = [self.metrics[key]] if key in self.metrics else []
+            if self.sensitivity and key in ("released", "withheld"):
+                books.append(self.sensitivity)
+            detail["orders"], control = _settle(projected, first if due else None, terminal, day, period,
+                                                 self.fits, terms, retry, books, openings)
             self.details.append(detail)
+        self.controls.append([i, state, control])
         self.receipts.append(_digest(detail))
 
     def report(self, recorded):
@@ -208,19 +226,35 @@ class _Study:
             scores = {cost: book.report(incomplete) for cost, book in metrics.items()}
             results.extend(case["passed"] for case in scores.values())
             periods[period] = {"scheduled_dates": counts.total(), "states": dict(counts), **scores}
+        # Include crossing signals solely to diagnose sensitivity to the cutoff.
+        # Never add them to the decision checks or refit on a different clock.
+        if self.sensitivity:
+            counts = self.counts["released"] + self.counts["withheld"]
+            diagnostic = periods["signal_only"] = {"scheduled_dates": counts.total(), "states": dict(counts)}
+            for cost, book in self.sensitivity.items():
+                top = book.report(counts.total() != counts["mature"])["top_3"]
+                diagnostic[cost] = _errors(top)
         status = "failed" if False in results else "insufficient_evidence" if None in results else "met_in_sample"
         return {**periods, "status": status, "horizon_sessions": self.length, "recorded_dates": recorded,
                 "training_dates": self.counts["training"].total(), "withheld_dates": self.counts["withheld"].total(),
                 "details_omitted": recorded - len(self.details), "details": list(self.details)}
 
 
-def compare_cash(market, history, terms, panel, start, split, calendar, lengths, limit, retry, pin):
+def compare_cash(market, history, terms, panel, start, split, calendar, lengths, limit, retry, pin, *,
+                 challenger="participation"):
     """Forecast all sized WATCH orders and compare positive subsets of the original three."""
     _require(all(t.bps is not None for t in terms.values()), "Cash comparison requires known trading costs")
-    features, evidence = participation(market, panel, history._schedule)
-    _require(pin is None or pin == evidence["digest"], "Changed participation evidence digest")
+    two_stage = challenger == "two_stage"
+    if two_stage:
+        _require(panel is None and pin is None, "Unexpected participation inputs for two-stage comparison")
+        features, evidence = dict.fromkeys(history._schedule, Decimal(0)), None
+    else:
+        features, evidence = participation(market, panel, history._schedule)
+        _require(pin is None or pin == evidence["digest"], "Changed participation evidence digest")
     signals = {i: _freeze(market, history, i, terms)[1] for i in history._schedule if i in history._records}
-    studies = {k: _Study(length, terms, limit) for k, length in lengths.items()}
+    swing = _Study(lengths["swing"], terms, limit, challenger)
+    longer = _Study(lengths["positional"], terms, limit, challenger, swing.fits if two_stage else None)
+    studies = {"swing": swing, "positional": longer}
     mature = len(_mature_sessions(market))
     for i in history.planned_indexes:
         state = prepared = first = None
@@ -231,13 +265,16 @@ def compare_cash(market, history, terms, panel, start, split, calendar, lengths,
                 first = _view(market, calendar[i + 1])
         else:
             state = "future" if i not in features else "open" if str(calendar[i]) in history.open_dates else "missing"
+        openings = {}
         for study in studies.values():
-            study.process(market, calendar, i, mature, start, split, features.get(i), state, prepared, first, terms, retry)
-    _require(participation(market, panel, history._schedule) == (features, evidence),
-             "Participation evidence changed during replay")
+            study.process(market, calendar, i, mature, start, split, features.get(i), state, prepared, first,
+                          terms, retry, openings)
+    if not two_stage:
+        _require(participation(market, panel, history._schedule) == (features, evidence),
+                 "Participation evidence changed during replay")
     report = {
-        "method": _METHOD, "currency": market.evidence.currency, "cash_from": str(start), "release_before": str(split),
-        "participation": evidence, "verified_accuracy": False, "verified_forward": False,
+        "method": _METHODS[challenger], "currency": market.evidence.currency, "cash_from": str(start),
+        "release_before": str(split), "verified_accuracy": False, "verified_forward": False,
         "automatic_promotion": False, "trading_authority": False, "shared_capital": False,
         "limitations": [
             "Historical standalone orders can overlap. Cash totals are not funded account returns or drawdowns.",
@@ -249,30 +286,43 @@ def compare_cash(market, history, terms, panel, start, split, calendar, lengths,
             "A historical improvement still needs independent validation. No forecasts change live picks.",
         ],
     }
+    if two_stage:
+        report["limitations"].append(
+            "Signal-only errors can include outcomes beyond the split. They cannot satisfy the historical checks.")
+    else:
+        report["participation"] = evidence
     receipts = []
     for name, study in studies.items():
         item = report[name] = study.report(len(signals))
         receipts.append([name, _digest(study.receipts), item["released"], item["later"]])
-    report["review_id"] = _digest([_METHOD, implementation_pin(), history.study_id, history.horizon_models_id,
-                                   str(start), str(split), retry, evidence["digest"], sorted(signals.items()),
-                                   {k: v.report() for k, v in terms.items()}, receipts])
+    report["control_id"] = _digest([implementation_pin(), history.study_id, history.horizon_models_id,
+                                    retry, sorted(signals.items()), {k: v.report() for k, v in terms.items()},
+                                    [[name, study.length, study.controls] for name, study in studies.items()]])
+    report["review_id"] = _digest([report["method"], report["control_id"], str(start), str(split),
+                                   evidence["digest"] if evidence else None, receipts])
     return report
 
 
-def _summary_case(name, period, cost, window):
+def _errors(top):
+    return {
+        **{key: top[key] for key in ("positive_quantity", "scored", "scored_dates", "missing_forecast",
+                                     "missing_outcome", "mse_change")},
+        "date_rmse": {k: v["date_rmse"] for k, v in top["models"].items()},
+    }
+
+
+def _summary_case(name, period, cost, window, challenger):
     scores = window[cost]
     top = scores["top_3"]
     return {
         "horizon": name, "period": period, "cost": cost, "scheduled_dates": window["scheduled_dates"],
         "states": window["states"], "mature_dates": scores["dates"], "incomplete": scores["incomplete"],
-        **{key: top[key] for key in ("positive_quantity", "scored", "scored_dates", "missing_forecast",
-                                     "missing_outcome")},
-        "date_rmse": {k: v["date_rmse"] for k, v in top["models"].items()},
+        **_errors(top),
         "changes": scores["changes"],
-        "observed_sales": {k: scores[k]["observed_sales"] for k in ("direct", "participation")},
+        "observed_sales": {k: scores[k]["observed_sales"] for k in ("direct", challenger)},
         "lists": {k: {f: scores[k][f] for f in ("selected", "active_dates", "unknown_selection", "unresolved",
                                                   "unfilled", "unallocated", "net_cash", "cash_per_date")}
-                  for k in ("direct", "participation")},
+                  for k in ("direct", challenger)},
         "difference": scores["difference"], "benchmark": scores["benchmark"],
         "checks": scores["checks"], "passed": scores["passed"],
     }
@@ -281,27 +331,33 @@ def _summary_case(name, period, cost, window):
 def cash_summary(replay):
     """Bound agent output to eight cases from an already computed historical replay."""
     _require(isinstance(replay, dict) and replay.get("kind") == "historical_horizon_replay"
-             and "participation_cash" in replay, "Supply a historical participation comparison")
-    review = replay["participation_cash"]
-    panel = review["participation"]
+             and ("participation_cash" in replay) != ("two_stage_cash" in replay),
+             "Supply one historical participation or two-stage comparison")
+    challenger = "two_stage" if "two_stage_cash" in replay else "participation"
+    review = replay[challenger + "_cash"]
+    _require(review["method"] == _METHODS[challenger], "Cash method mismatch")
     summary = {
         "kind": "historical_cash_summary", "study_id": replay["study_id"], "evidence_id": replay["evidence_id"],
         "implementation": replay["implementation"], "context": replay["context"],
         "reservation_set_id": replay["reservation_set_id"], "costs": replay["costs"],
         "capital_per_listing": replay["capital_per_listing"],
-        "synthetic": panel["synthetic"] or replay["context"]["data_kind"] == "synthetic_or_mixed",
-        "panel_digest": panel["digest"], "panel_dates": panel["covered_dates"],
+        "synthetic": replay["context"]["data_kind"] == "synthetic_or_mixed",
+        "control_id": review["control_id"],
         "retry_after_receipt": replay.get("retry_after_receipt", False),
         "verified_accuracy": False, "verified_forward": False, "automatic_promotion": False,
         "trading_authority": False, "shared_capital": False,
         **{k: review[k] for k in ("review_id", "method", "currency", "cash_from", "release_before", "limitations")},
         "cases": [],
     }
+    if challenger == "participation":
+        panel = review["participation"]
+        summary.update(panel_digest=panel["digest"], panel_dates=panel["covered_dates"],
+                       synthetic=panel["synthetic"] or summary["synthetic"])
     for name in ("swing", "positional"):
         section = review[name]
         summary[name] = {key: section[key] for key in ("status", "horizon_sessions", "training_dates",
                                                        "withheld_dates", "recorded_dates")}
         for period in _PERIODS:
             for cost in ("normal", "doubled"):
-                summary["cases"].append(_summary_case(name, period, cost, section[period]))
+                summary["cases"].append(_summary_case(name, period, cost, section[period], challenger))
     return deepcopy(summary)

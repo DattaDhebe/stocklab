@@ -209,6 +209,21 @@ class _Session:
                 "configured_decision_utc": self.configured_decision.isoformat()}
 
 
+def _on_local_day(start, end, day, zone):
+    """Check a closed UTC interval, including dates hidden by a clock rollback."""
+    first, last = start.astimezone(zone), end.astimezone(zone)
+    if first.date() != day or last.date() != day:
+        return False
+    if first.utcoffset() <= last.utcoffset():
+        return True
+    # A backward shift can repeat midnight. Check the last instant before
+    # the second start of this day and the first possible start of tomorrow.
+    midnight = first.replace(hour=0, minute=0, second=0, microsecond=0, tzinfo=UTC)
+    before = midnight - last.utcoffset() - timedelta(microseconds=1)
+    after = midnight - first.utcoffset() + timedelta(days=1)
+    return all(t.astimezone(zone).date() == day for t in (before, after) if start <= t <= end)
+
+
 def _calendar(sessions, zone):
     calendar = {}
     releases, sources, sizes = {}, {}, {}
@@ -218,7 +233,7 @@ def _calendar(sessions, zone):
         fields = ("open", "close", "decision")
         clocks = [_clock(row[key], zone=zone) for key in fields]
         opening, close, decision = clocks
-        _require(all(t.astimezone(zone).date() == day for t in clocks)
+        _require(_on_local_day(opening, decision, day, zone) and close.astimezone(zone).date() == day
                  and opening < close <= decision and (not previous or previous < opening),
                  "Invalid session order or exchange-local date")
         review = _clock(row["actions_reviewed_at"]) if "actions_reviewed_at" in row else None
@@ -255,15 +270,16 @@ def _calendar(sessions, zone):
             _require(start is not None and "quote_open" in row and "quote_close" in row,
                      "Supply paired quote hours with a dated calendar review")
             quote_open, quote_close = (_clock(row[k], zone=zone) for k in ("quote_open", "quote_close"))
-            _require(quote_open < quote_close and
-                     all(t.astimezone(zone).date() == day for t in (quote_open, quote_close)),
+            _require(quote_open < quote_close and _on_local_day(quote_open, quote_close, day, zone),
                      "Use increasing quote hours on the exchange-local session date")
         # A predeclared delivery floor is independent of actual bar receipts.
         # Keep the original decision too, so an existing plan cannot be retimed.
         ready = configured = None
         if "history_ready_at" in row:
             ready = _clock(row["history_ready_at"], zone=zone)
-            _require(ready.astimezone(zone).date() == day, "Expected daily history time on the session date")
+            _require(ready.astimezone(zone).date() == day and
+                     (ready <= decision or _on_local_day(decision, ready, day, zone)),
+                     "Expected daily history time on the session date")
             configured, decision = decision, max(decision, ready)
         calendar[day] = _Session(opening, close, decision, review, start, end, received, inventory, digest, documents,
                                  quote_open, quote_close, ready, configured)

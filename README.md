@@ -14,8 +14,6 @@ Do the three highest-ranked stocks still beat the full group when trading costs 
 
 **[Get StockLab v0.2.0](https://github.com/DattaDhebe/stocklab/releases/tag/v0.2.0)** · [What's new and how to upgrade](docs/releases.md). To try it without Python, extract the offline ZIP and open `index.html`.
 
-The year-start forecast comparison and damaged quote recovery are in development. To try them from this checkout, run `python -m pip install ".[mcp]"` in a separate environment. Keep older studies with their original installation.
-
 In a Python 3.11+ virtual environment, install StockLab and generate a dashboard with fictional US prices.
 
 ```sh
@@ -28,6 +26,28 @@ Open **stocklab.html** in your browser. Switch to **Doubled costs** and check wh
 ### How it works
 
 ![Dated inputs flow through validation and ranking. StockLab freezes predictions before simulating entries and exits. Completed results inform later experiments. Missing outcomes stay ungraded.](docs/assets/how-stocklab-works.svg)
+
+### Try the development checkout
+
+**Can a more accurate cash forecast lead to worse picks?** The order dashboard puts forecast error beside the cash earned by the stocks each method kept. Compare 15 and 90 sessions, earlier and later dates, and normal and doubled costs. The [two-stage walkthrough](docs/two_stage_cash.md) separates the chance of buying from the cash earned after buying. The [participation study](docs/participation_cash.md) tests whether a broad market advance changes the result.
+
+These experiments require the **0.3.0.dev0 source checkout**. The v0.2.0 wheel and offline challenge above cover the published release. Keep each existing study with its original installation. From this checkout in a separate Python 3.11+ virtual environment, run the following in PowerShell with a fresh output directory.
+
+```powershell
+python -m pip install ".[mcp]"
+$d = stocklab demo --market us --format slot-replay --output practice-orders | ConvertFrom-Json
+$options = @(
+  "--evidence", $d.evidence, "--selector", "full", "--as-of", $d.as_of,
+  "--book", $d.book, "--study-id", $d.study_id,
+  "--two-stage-cash", "--cash-from", $d.first_signal, "--release-before", "2025-12-25"
+)
+$brief = stocklab replay-horizons @options --funded-horizons --order-dashboard practice-orders/orders.html --cash-summary | ConvertFrom-Json
+$brief.cases | Format-Table horizon, period, cost, scored, missing_forecast, passed
+```
+
+Open **practice-orders/orders.html**. Expect eight cases and **insufficient evidence**. The six fictional dates demonstrate the cutoff rules. They cannot train a model or establish accuracy. With the same options, start `stocklab serve --horizon-replay @options` through your [MCP client](docs/agents.md#review-cash-forecasts) and ask for `review_cash_forecasts()`.
+
+Other development guides cover [forecasts frozen at the start of the year](docs/release_review.md), [recovering damaged observations](docs/recovery.md), [how price ties affect trends and stops](docs/horizons.md#when-displayed-prices-tie) and [quote windows during clock changes](docs/quotes.md).
 
 ### Ask an agent
 

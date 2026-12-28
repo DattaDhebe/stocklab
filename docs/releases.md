@@ -22,6 +22,25 @@ For agent support, download the wheel, then run `python -m pip install "./stock_
 - [Check the evidence](https://github.com/DattaDhebe/stocklab/blob/v0.2.0/docs/sales.md). Follow a purchase back to the forecast, review corporate actions and inspect incomplete price or exit records. An unresolved sale remains visible.
 - [Review risk](https://github.com/DattaDhebe/stocklab/blob/v0.2.0/docs/portfolio_risk.md). See how a proposed holding moved with existing positions and whether enough prior returns were available to compare them.
 
+## Development checkout after v0.2.0
+
+The following guides describe the unreleased `0.3.0.dev0` checkout.
+Use a separate environment and follow the [source installation
+example](../README.md#try-the-development-checkout). For v0.2.0, use
+the release links above.
+
+- [Replay forecast changes](release_review.md) against the estimates
+  available at the start of the year. Inspect dates held out at the split.
+- [Compare order rankings](paired_orders.md) and check what happened to
+  the stocks that moved in or out of the top three.
+- [Separate opening probability from net proceeds](two_stage_cash.md)
+  or [test market participation](participation_cash.md). The CLI,
+  [read-only agent tools](agents.md#review-cash-forecasts) and order
+  dashboard report the same historical comparisons.
+- Check [trend and stop boundaries](horizons.md#when-displayed-prices-tie),
+  [quote hours](quotes.md) and [minute sessions](minute_data.md) when
+  adjusted prices tie or a clock change crosses a local date.
+
 ## Upgrading
 
 Keep each existing study with its original wheel, dependencies, inputs and receipts. Start a separate book for the new version. Use [verify-release](https://github.com/DattaDhebe/stocklab/blob/v0.2.0/docs/snapshots.md) to match a saved record to the implementation used to produce it. Both `stocklab` and `stock-pick-lab` remain available.

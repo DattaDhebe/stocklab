@@ -6,6 +6,12 @@ proposed order would earn after costs. It tests two separate questions.
 Does the estimate get closer to the outcome? Does acting on its sign
 improve the cash result on the same original shortlist?
 
+To try a comparison using only the order book and its dated evidence,
+use the [two-stage cash example](two_stage_cash.md). It estimates the
+chance of buying separately from the cash result after purchase. Run
+the two experiments separately and compare `control_id` to check that
+the underlying proposals, outcomes and control estimates match.
+
 ## Try a fictional market
 
 Use the development checkout. Run this PowerShell example in a directory
@@ -68,7 +74,7 @@ to the full report before combining results.
    separately. One order can lack both.
 2. Inspect `checks.lower_date_rmse.direct`. A true value means lower
    error on paired observations. Comparisons use unrounded values.
-3. Read `changes.added` and `changes.removed`. If including market
+3. Read `changes.shared`, `changes.added` and `changes.removed`. If including market
    participation adds a loss of 1 and drops a gain of 1, the cash
    difference is −2 even if the average forecast error improves.
    `better_dates`, `worse_dates` and `unchanged_cash_dates` compare
@@ -78,6 +84,19 @@ to the full report before combining results.
    describe completed sales only. `lists` preserves missing exits and
    leaves affected totals blank. A shared unknown may cancel in
    `difference` without completing either list.
+
+### Explain a change in error
+
+The brief report gives `mse_change` for the original three. In the full
+report check this field in both `top_3` and `full_pool`. It measures the
+change in **mean squared error**, in squared currency units, relative to
+`direct`. Negative values favor the participation model.
+
+The `completed` and `unfilled` contributions sum to `total` before rounding.
+Both divide by all paired orders on each date and then average over
+the same scored dates. This lets you see whether forecasting a refusal
+as close to zero accounted for the improvement. Read `scored` for the
+two sample sizes. These contributions cannot be added to an RMSE.
 
 ## How the comparison works
 
