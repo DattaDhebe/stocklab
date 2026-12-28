@@ -258,7 +258,7 @@ def review_sales(market: EvidenceMarket, path: Path, *, detail_limit: int = 20, 
                 for first, last, lot in lots]
         for row in rows:
             if row["id"] in purchases:
-                row["purchase_volume"] = purchases[row["id"]]
+                row.update(purchases[row["id"]])
             _check_grade(row)
         summaries = {name: _summary(rows, name) for name in ("price", "economic")}
     return {

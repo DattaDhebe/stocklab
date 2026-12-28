@@ -250,6 +250,13 @@ no arguments. Use `--sales-limit 0` for totals or request up to 100 lots
 distributions before comparing price and economic results. Selected
 receipts alone cannot measure how well the agent picked stocks.
 
+For [purchase disputes](sale_chain.md#trace-a-release-across-receipts), try this prompt.
+
+> Check all visible purchase receipts. Was a proposal closed before
+> the reported purchase? Separate those cases from conflicting
+> approvals. Give the counts of graded sales, unavailable lots,
+> open holdings and net wins. Keep private approval IDs out of the reply.
+
 For [sales linked to original forecasts](sales.md#trace-a-purchase-to-the-original-forecast),
 also supply `--book`, `--study-id` and the original selector. Ask the agent
 to show the calls with no matching lot, disputed receipts and after-fee

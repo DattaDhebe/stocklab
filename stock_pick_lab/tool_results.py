@@ -606,6 +606,14 @@ class PaperDecisions(_Fields):
     forecast_digest: str
 
 
+class DisputedPurchase(_Fields):
+    id: str
+    ticker: str
+    status: Literal["unavailable"]
+    sale_labels: None
+    purchase_conflict: Literal["proposal_closed", "decision_mismatch"]
+
+
 class PaperSales(_Report):
     kind: Literal["paper_sales_review"]
     version: Literal[1, 2, 3]
@@ -616,7 +624,7 @@ class PaperSales(_Report):
     states: dict
     price: SaleSummary
     economic: SaleSummary
-    details: list[dict]
+    details: list[DisputedPurchase | dict]
     details_omitted: int
     verified_accuracy: Literal[False]
     verified_forward: Literal[False]

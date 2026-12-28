@@ -70,6 +70,7 @@ Try asking the agent to look for **contradictory signals** before summarizing a 
 | Which picks fit my budget? | [Compare whole lots before filling the shortlist](docs/picks.md#check-which-picks-fit-a-budget). See why the second stock can take the first slot. |
 | Did a better forecast earn more after costs? | [Compare three return estimates](docs/stop_correction.md) on the same sales, then check the effect on cash and drawdown. |
 | Did a higher sale price cover costs? | [Review simulated sales](docs/sales.md) after fees. Compare the result with settled income and reconcile previous receipts. |
+| Was that winning paper trade ever approved? | [Trace a release across receipts](docs/sale_chain.md#trace-a-release-across-receipts) and see how it changes the sample behind the win rate. |
 | Can I trust a reported sale? | [Match positions, executions and signed returns](docs/sale_chain.md). Keep disputed and missing receipts visible. |
 | Did earlier positive calls help? | [Compare the next forecast with and without feedback](docs/feedback_review.md). Trace the same purchases through [shared accounts](docs/funded_matches.md) and stress the costs. |
 | Did a higher accuracy hide missed rises? | [Read both sides of the forecast](docs/shortlist.md#check-both-classes). [Test a probability correction](docs/forecast_deviation.md) on the same sales, then check the effect of changing purchases. |

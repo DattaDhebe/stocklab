@@ -239,3 +239,102 @@ class PurchaseChecksTests(unittest.TestCase):
         self.assertEqual(report["reasons"], {"purchase_ambiguous": 2})
         self.assertEqual(report["price"]["without_result"], 2)
         self.assertEqual(report["economic"]["completed"], 0)
+
+    def test_cross_receipt_terminal_event_only_disputes_its_own_purchase(self):
+        prior = self.earlier_sale()
+        grant = prior["entry_history"]["steps"][0]
+        bought = self.case.book["lots"][-1]["entry"]["filled_at"]
+        for kind, seconds, copies in (("rejection", -1, ("steps",)), ("cancellation", 0, ("decisions",)),
+                                      ("release", -1, ("steps", "decisions"))):
+            later = deepcopy(self.check)
+            for source in copies:
+                later["entry_history"][source].append(dict(grant, id="closed", kind=kind,
+                                                           observed_at=stamp(bought, seconds=seconds)))
+            for checks in ([prior, later], [later, prior]):
+                with self.subTest(kind=kind, first=checks[0]["lot_id"]):
+                    self.case.book["purchase_checks"] = checks
+                    report = self.case.audit()
+                    rows = {row["id"]: row for row in report["details"]}
+                    self.assertEqual(rows["prior"]["reason"], "purchase_unverified")
+                    self.assertEqual(rows["prior"]["purchase_conflict"], "proposal_closed")
+                    self.assertEqual(report["chain"]["purchase_conflicts"], {"proposal_closed": 1})
+                    self.assertIsNone(rows["prior"]["sale_labels"])
+                    self.assertEqual(rows["one"]["status"], "completed")
+                    self.assertEqual(report["chain"]["matched_sales"], 1)
+                    self.assertEqual([report[k]["wins"] for k in ("price", "economic")], [1, 1])
+
+    def test_cross_receipt_later_approval_cannot_reopen_a_closed_proposal(self):
+        prior = self.earlier_sale()
+        old_event = prior["entry_history"]["steps"][0]
+        prior["entry_history"]["steps"].append(dict(old_event, kind="release", id="closed",
+                                                     proposal_id=self.check["entry_history"]["proposal_id"]))
+        for checks in ([prior, self.check], [self.check, prior]):
+            with self.subTest(first=checks[0]["lot_id"]):
+                self.case.book["purchase_checks"] = checks
+                report = self.case.audit()
+                rows = {row["id"]: row for row in report["details"]}
+                self.assertEqual(rows["prior"]["status"], "completed")
+                self.assertEqual(rows["one"]["reason"], "purchase_unverified")
+                self.assertIsNone(rows["one"]["sale_labels"])
+
+    def test_cross_receipt_unrelated_failed_or_post_purchase_release_keeps_both_sales(self):
+        prior = self.earlier_sale()
+        bought = self.case.book["lots"][-1]["entry"]["filled_at"]
+        grant = prior["entry_history"]["steps"][0]
+        release = dict(grant, id="release", kind="release")
+        for event in (dict(release, proposal_id="another"), dict(release, accepted=False),
+                      dict(release, observed_at=bought.replace("+00:00", ".000000001Z"))):
+            with self.subTest(event=event):
+                later = deepcopy(self.check)
+                for source in ("steps", "decisions"):
+                    later["entry_history"][source].append(deepcopy(event))
+                self.case.book["purchase_checks"] = [later, prior]
+                report = self.case.audit()
+                self.assertEqual(report["states"], {"completed": 2})
+                self.assertEqual(report["economic"]["wins"], 2)
+
+    def test_cross_receipt_rejection_has_no_effect_until_the_carrier_is_visible(self):
+        prior = self.earlier_sale()
+        # Close the first lot a full session before the other purchase arrives.
+        case = self.case
+        bought = stamp(case.days[2]["open"], minutes=2)
+        case.entry["filled_at"] = case.hold["entry_at"] = bought
+        case.entry["received_at"] = case.hold["opened_at"] = case.fill["opened_at"] = stamp(bought, seconds=1)
+        self.check.update(purchase(case.lot))
+        earlier = case.audit(1)
+        self.assertEqual(earlier["states"], {"completed": 1})
+        grant = prior["entry_history"]["steps"][0]
+        self.check["entry_history"]["decisions"].append(dict(grant, id="closed", kind="rejection"))
+        self.assertEqual(case.audit(1), earlier)
+        self.assertEqual(case.audit(limit=0)["reasons"], {"purchase_unverified": 1})
+
+    def test_cross_receipt_approval_must_match_the_original_and_cannot_supply_a_missing_copy(self):
+        prior = self.earlier_sale()
+        grant = prior["entry_history"]["steps"][0]
+        extra = self.check["entry_history"]["steps"]
+        extra.append(dict(grant, observed_at=grant["observed_at"].replace("+00:00", "Z")))
+        self.assertEqual(self.case.audit()["states"], {"completed": 2})
+        for change in ({"id": "different"}, {"accepted": False}, {"issuer": "OTHER"},
+                       {"observed_at": stamp(grant["observed_at"], seconds=1)}):
+            with self.subTest(change=change):
+                extra[-1] = grant | change
+                report = self.case.audit(limit=0)
+                self.assertEqual(report["chain"]["purchase_conflicts"], {"decision_mismatch": 1})
+                self.assertEqual(report["price"]["completed"], 1)
+                self.assertNotIn("proposal-B", json.dumps(report))
+        extra[-1] = deepcopy(grant)
+        prior["entry_history"]["steps"].clear()
+        self.assertEqual(self.case.audit()["reasons"], {"purchase_unverified": 1})
+
+    def test_cross_receipt_open_lot_and_duplicate_receipts_do_not_hide_a_closure(self):
+        prior = self.earlier_sale()
+        self.case.book["lots"][-1]["exit"] = None
+        grant = prior["entry_history"]["steps"][0]
+        copy = deepcopy(self.check)
+        copy["entry_history"]["decisions"].append(dict(grant, kind="expiry", id="ended"))
+        for checks in ([prior, self.check, copy], [copy, self.check, prior]):
+            self.case.book["purchase_checks"] = checks
+            report = self.case.audit()
+            self.assertEqual(report["reasons"], {"purchase_ambiguous": 1, "purchase_unverified": 1})
+            self.assertEqual(report["chain"]["conflicted_open_lots"], 1)
+            self.assertIsNone(report["economic"]["win_rate_pct"])

@@ -67,7 +67,7 @@ def _volume_review(market, check, grants, bought, totals):
     return compare("purchase", day, reading, shares[bisect_right(clocks, bought)])
 
 
-def _check(market, lot, row, totals):
+def _check(market, lot, row, totals, copies):
     entry = lot["entry"]
     instant = _instant(entry["filled_at"])
     bought = instant[0]
@@ -77,14 +77,19 @@ def _check(market, lot, row, totals):
             or _instant(row["received_at"]) != _instant(entry["received_at"])):
         return "purchase_unverified", None
     history = EntryHistory(row, bought, sizing=True)
-    if (history.terminal or any(history.counts[k] for k in ("conflicts", "step_only", "decision_only"))
+    owner = row["entry_history"]["proposal_id"]
+    conflict = history.purchase_conflict(row, bought, copies.get(owner, ()))
+    if conflict:
+        return "purchase_unverified", {"purchase_conflict": conflict}
+    if (any(history.counts[k] for k in ("conflicts", "step_only", "decision_only"))
             or history.through and history.through >= instant):
         return "purchase_unverified", None
     grants = sorted(history.grants.values(), key=lambda item: item.clocks["observed_at"])
     if (not grants or history.grants.get(_label(row["approval_id"])) is not grants[-1]
             or len({g.clocks["observed_at"] for g in grants}) != len(grants)):
         return "purchase_unverified", None
-    return _volume_review(market, row, grants, bought, totals)
+    reason, detail = _volume_review(market, row, grants, bought, totals)
+    return reason, {"purchase_volume": detail} if detail else None
 
 
 def _keys(row):
@@ -96,11 +101,28 @@ def _keys(row):
         yield "proposal", history["proposal_id"]
 
 
+def _index_copies(row, copies):
+    """Keep cross-references even if the enclosing receipt turns out to be duplicated."""
+    history = row.get("entry_history")
+    if not isinstance(history, dict):
+        return
+    for source in ("steps", "decisions"):
+        events = history.get(source)
+        if not isinstance(events, list):
+            continue
+        for event in events:
+            if isinstance(event, dict):
+                owner = event.get("proposal_id")
+                if isinstance(owner, str) and owner != history.get("proposal_id"):
+                    copies[owner].append((source, event))
+
+
 def purchase_issues(market, source, lots):
     """An explicitly supplied inventory must cover each visible lot once."""
     if "purchase_checks" not in source:
         return {}, {}
     checks, visible, counts = {}, [], Counter()
+    copies = defaultdict(list)
     for row in source["purchase_checks"]:
         _require(type(row) is dict, "Expected a purchase receipt")
         if _instant(row.get("received_at")) > (market.evidence.cutoff, ""):
@@ -108,6 +130,7 @@ def purchase_issues(market, source, lots):
         _require(isinstance(row.get("lot_id"), str), "Expected a purchase lot identifier")
         checks[_label(row["lot_id"])] = row
         counts.update(_keys(row))
+        _index_copies(row, copies)
         visible.append(_digest(row))
     source["purchase_checks"] = sorted(visible)
     totals = _fill_totals(lots)
@@ -121,7 +144,7 @@ def purchase_issues(market, source, lots):
             issues[code] = "purchase_ambiguous"
         else:
             try:
-                reason, detail = _check(market, lot, row, totals)
+                reason, detail = _check(market, lot, row, totals, copies)
                 if detail:
                     details[code] = detail
             except (ValueError, KeyError, TypeError, OverflowError):

@@ -2,6 +2,7 @@
 
 import json
 from collections import Counter
+from datetime import timedelta
 from decimal import Decimal, localcontext
 from fractions import Fraction
 from pathlib import Path
@@ -191,7 +192,9 @@ def reconcile_chain(market, source, lots):
                 reason = "invalid_chain"
             if reason:
                 issues[code] = reason
+    disputes = Counter(item["purchase_conflict"] for item in details.values() if "purchase_conflict" in item)
     return issues | conflicts, details, {
+        **({"purchase_conflicts": dict(disputes)} if disputes else {}),
         "visible_positions": len(source["positions"]), "visible_executions": len(source["executions"]),
         "unmatched_positions": extra_holds, "unmatched_executions": extra_fills,
         "checked_sales": len(closed), "matched_sales": len(closed) - len(issues), "disputed_sales": len(issues),
@@ -199,9 +202,29 @@ def reconcile_chain(market, source, lots):
     }
 
 
+def _demo_checks(lots):
+    checks = []
+    for i, lot in enumerate(lots):
+        entry = lot["entry"]
+        earlier = (_clock(entry["filled_at"]) - timedelta(minutes=2)).isoformat()
+        grant = {"id": f"grant-{i}", "proposal_id": f"demo-proposal-{i}", "kind": "approval",
+                 "ticker": lot["ticker"], "issuer": lot["issuer"], "observed_at": earlier, "accepted": True}
+        history = {"proposal_id": grant["proposal_id"], "recovered_at": entry["filled_at"],
+                   "last_consumed_at": None, "steps": [grant], "decisions": [grant]}
+        checks.append({"lot_id": lot["id"], "entry_id": entry["id"], "ticker": lot["ticker"],
+                       "issuer": lot["issuer"], "received_at": entry["received_at"], "quantity": entry["quantity"],
+                       "session_volume": None, "approval_id": grant["id"], "entry_history": history})
+    # The open lot retains a decision about the apparently profitable lot.
+    earlier = _clock(lots[1]["entry"]["filled_at"]) - timedelta(minutes=1)
+    release = dict(checks[1]["entry_history"]["steps"][0], id="returned", kind="release",
+                   observed_at=earlier.isoformat())
+    checks[3]["entry_history"]["decisions"].append(release)
+    return checks
+
+
 @research_arithmetic()
-def write_chain_demo(output: Path, venue: str) -> dict:
-    """Create a local paper ledger with one deliberately disputed return."""
+def write_chain_demo(output: Path, venue: str, *, approvals=False) -> dict:
+    """Create a fictional paper ledger with disputed evidence."""
     data = _demo_book(venue, disputed=True)
     data.update(format=3, positions=[], executions=[])
     for i, lot in enumerate(data["lots"]):
@@ -224,7 +247,10 @@ def write_chain_demo(output: Path, venue: str) -> dict:
             net, pct, _ = _price_claims(entry, sale, Decimal(str(data["unit_scale"])))
         sale.update(execution_id=execution["id"], reported_price_pnl=_plain(net),
                     reported_price_return_pct=_plain(pct) if i != 4 else "0" if pct else "1")
+    if approvals:
+        data["purchase_checks"] = _demo_checks(data["lots"])
     with output.open("x", encoding="utf-8", newline="\n") as stream:
         json.dump(data, stream, indent=2)
         stream.write("\n")
-    return {"format": "sale-chain", "market": venue, "synthetic": True, "as_of": str(_END), "output": str(output)}
+    return {"format": "sale-approvals" if approvals else "sale-chain", "market": venue,
+            "synthetic": True, "as_of": str(_END), "output": str(output)}

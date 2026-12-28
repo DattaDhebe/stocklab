@@ -318,6 +318,33 @@ class SaleChainTests(unittest.TestCase):
                     self.assertIsNone(report[basis]["win_rate_pct"])
                 self.assertEqual(original, {p: p.read_bytes() for p in original})
 
+    def test_retained_release_removes_the_disputed_win_in_every_market(self):
+        cli = parser()
+        for venue in ("us", "uk", "japan", "india"):
+            with self.subTest(venue=venue):
+                panel, path = self.root / (venue + ".prices"), self.root / (venue + ".json")
+                write_evidence_demo(panel, venue)
+                demo = run(cli.parse_args(["demo", "--market", venue, "--format", "sale-approvals",
+                                           "--output", str(path)]))
+                self.assertEqual(demo["format"], "sale-approvals")
+                args = ["review-sales", "--evidence", str(panel), "--as-of", demo["as_of"], "--paper-sales", str(path)]
+                original = path.read_bytes()
+                result = run(cli.parse_args(args))
+                self.assertEqual(original, path.read_bytes())
+                self.assertEqual(result["chain"]["purchase_conflicts"], {"proposal_closed": 1})
+                self.assertEqual(result["states"], {"completed": 2, "open": 1, "unavailable": 2})
+                self.assertEqual(result["reasons"]["purchase_unverified"], 1)
+                self.assertEqual(result["economic"]["wins"], 0)
+                self.assertEqual(result["economic"]["losses"], 1)
+                self.assertEqual(result["economic"]["breakeven"], 1)
+                self.assertEqual(result["price"]["completed"], 2)
+                summary = run(cli.parse_args([*args, "--sales-limit", "0"]))
+                self.assertEqual(result["review_id"], summary["review_id"])
+                self.assertEqual(result["chain"], summary["chain"])
+                self.assertNotIn("demo-proposal", json.dumps(result))
+                self.assertFalse(result["verified_accuracy"])
+                self.assertTrue(result["synthetic"])
+
     def test_international_demo_with_and_without_volume(self):
         for venue in ("us", "uk", "japan", "india"):
             path, panel = self.root / venue, self.root / (venue + ".prices")

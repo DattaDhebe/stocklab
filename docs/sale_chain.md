@@ -132,6 +132,51 @@ disputed approval or the final purchase. Compare `reported` with both
 falls below an earlier total of 100. A `null` floor means no earlier
 reading established a minimum for that session.
 
+### Trace a release across receipts
+
+Use the fictional UK market from the first example. This second book
+adds purchase approvals to the same five lots.
+
+```sh
+stocklab demo --market uk --format sale-approvals --output approvals.json
+stocklab review-sales --evidence market.json --as-of 2025-12-31 --paper-sales approvals.json
+```
+
+The apparent winner has two matching approval records. A minute before
+the purchase, the proposal was released. The open lot's receipt retained
+that release. StockLab follows the proposal ID across the visible book.
+
+```mermaid
+flowchart LR
+    A[Approval] --> B[Release before purchase]
+    B --> C[Reported purchase]
+    D[Open lot receipt] -->|Retains the release| B
+    C --> E[Withhold price and profit grades]
+    D --> F[Open lot stays open]
+```
+
+| Fictional book | Graded sales | Net wins | Flat | Net losses | Unavailable | Open |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `sale-chain` | 3 | 1 | 1 | 1 | 1 | 1 |
+| `sale-approvals` | 2 | 0 | 1 | 1 | 2 | 1 |
+
+Look for `purchase_unverified` and read `details[].purchase_conflict`.
+The counts in `chain.purchase_conflicts` appear when conflicts exist,
+including with `--sales-limit 0`.
+
+- `proposal_closed` means that either list records an accepted rejection,
+  cancellation, release, expiry, supersession or prior fill by purchase
+  time. A later approval cannot reopen that proposal.
+- `decision_mismatch` means that a retained decision about the proposal
+  disagrees with its history or the history omits a relevant record.
+  Another receipt cannot supply a missing approval.
+
+Only receipts visible by the review cutoff contribute evidence. An
+event in a different receipt observed after the purchase cannot cancel
+it retroactively. An unsuccessful attempt with a separate ID leaves
+the proposal open. The example demonstrates record consistency and
+provides no evidence of stock-picking accuracy.
+
 ## Follow the clocks
 
 Supply timestamps with seconds and a UTC offset. Equivalent instants

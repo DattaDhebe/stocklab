@@ -97,6 +97,7 @@ class EntryHistory:
         recovery = _instant(data["recovered_at"], cutoff)
         marker = data["last_consumed_at"]
         steps, decisions = (_records(data[k], proposal, key, cutoff, sizing) for k in ("steps", "decisions"))
+        self._records = {"steps": steps, "decisions": decisions}
         conflicts = 0
         self.approvals = []
         self.grants = {}
@@ -127,6 +128,29 @@ class EntryHistory:
             self.through = max(events)
             floor, remainder = self.through
             self.last = canonical(PreciseReceipt(floor, remainder) if remainder else floor)
+
+    def purchase_conflict(self, proposal, bought, copies):
+        """Other visible receipts can contradict a purchase, never supply its approval."""
+        if self.terminal:
+            return "proposal_closed"
+        owner = proposal["entry_history"]["proposal_id"]
+        mismatch = False
+        for source, event in copies:
+            try:
+                if _instant(event["observed_at"]) > (bought, ""):
+                    continue
+                claim = _records([event], proposal, owner, bought, True)[event["id"]]
+                if claim.kind in _TERMINAL and claim.accepted:
+                    return "proposal_closed"
+                original = self._records[source].get(event["id"])
+                # A failed attempt with a distinct ID does not change the proposal.
+                if original is None and claim.accepted is False:
+                    continue
+                if claim != original:
+                    mismatch = True
+            except (ValueError, KeyError, TypeError, OverflowError):
+                mismatch = True
+        return "decision_mismatch" if mismatch else None
 
     def check(self, row):
         # Missing quotes and missing trade instants already block ordinary

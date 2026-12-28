@@ -208,6 +208,8 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
             For version 3 inspect chain for unmatched positions, executions and return conflicts.
             Report purchase disputes as unresolved for both outcomes. For purchase_volume,
             distinguish the earlier floor, required shares and reported cumulative reading.
+            Check chain.purchase_conflicts even with no details. A closure in another
+            receipt affects the named proposal. Distinguish it from a decision mismatch.
             Compare the original forecast with the sale after fees. These selected
             sales cannot establish forecast accuracy or authorize a trade.
             """

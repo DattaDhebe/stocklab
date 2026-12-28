@@ -83,7 +83,8 @@ def parser():
                                           "stops", "stop-controls", "horizons", "horizon-replay", "interrupted",
                                           "quotes", "risk", "risk-sizing", "risk-trades", "risk-volume",
                                           "risk-correlation", "entry-review", "sales", "forecast-sales", "sale-chain",
-                                          "minute-panel", "renames", "market-replay", "slot-replay", "bonus-replay"),
+                                          "sale-approvals", "minute-panel", "renames", "market-replay",
+                                          "slot-replay", "bonus-replay"),
                       default="csv")
     minutes = commands.add_parser("audit-intraday", help="Verify a recorded setup against local minute bars")
     minutes.add_argument("--input", type=Path, required=True)
@@ -419,9 +420,9 @@ def run(args):
         if args.format == "sales":
             from .paper_sales import write_sales_demo
             return write_sales_demo(args.output, args.market)
-        if args.format == "sale-chain":
+        if args.format in ("sale-chain", "sale-approvals"):
             from .sale_chain import write_chain_demo
-            return write_chain_demo(args.output, args.market)
+            return write_chain_demo(args.output, args.market, approvals=args.format == "sale-approvals")
         if args.format == "stops":
             from .stop_demo import write_stop_demo
             return write_stop_demo(args.output, args.market)
