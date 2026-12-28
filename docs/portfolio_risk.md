@@ -351,6 +351,14 @@ against the previous completed session using only reviews and announcements
 visible at `compared_at`. The check expires no later than the current close.
 At the close it cannot roll the proposal into tomorrow.
 
+If the calendar specifies [quote hours](evidence.md#set-the-quote-hours-for-an-individual-session),
+the comparison must fall inside that interval. Both price events must
+also be inside it. A late receipt cannot make a pre-opening price usable.
+Look for `quote_not_open` or `no_quote_window` in the review and
+`primary_event_before_quote_open` or `secondary_event_before_quote_open`
+in the proposal reasons. Existing positions retain their own stop and
+valuation checks throughout the supplied session.
+
 Inspect `reviews[].entry_review` and `proposal_reasons`. A blocked or
 unavailable review withholds the new quantity. Holding marks, stops and
 loss limits still run. A clear account can have an unavailable proposal.

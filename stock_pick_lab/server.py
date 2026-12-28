@@ -369,7 +369,8 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
         Use updated for events since the comparison date. Only recorded forecasts have probabilities.
         Use call_filter for original rise calls or stocks added, retained or removed between recorded dates.
         Use rsi_trend for five-session changes in 14-change RSI. The filter adds no vote or probability.
-        Use require_entry_review for next-session corporate action coverage before assigning slots.
+        Use require_entry_review to check next-session actions and a usable time window before assigning slots.
+        The interval starts at opens_at and ends just before expires_at. A current review may expire before open.
         Check entry_checks for exclusions. Covered names still require separate risk and price checks.
         Use affordable_first to check individual lot, cost and net target constraints before assigning
         contested slots. Report original ranks and reasons. The reference close cannot establish a fill.

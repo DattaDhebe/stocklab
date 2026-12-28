@@ -606,13 +606,43 @@ claim for the inclusive date interval. StockLab cannot verify that claim.
    entry check even if another deadline is earlier. Later ex-dates,
    later announcements and dividend settlement details stay outside
    this check. The result expires at the earliest of the session close,
-   the calendar expiry and the three receipt expiries. Expiry is exclusive.
+   the calendar expiry and the three receipt expiries. This is the
+   evidence deadline, `coverage_expires_at`.
 4. Compare `review_id` for changes in the applicable records. These checks
    have their own identifier so adding an advance review leaves historical
    bar adjustments and recorded forecasts unchanged. An implementation
    update still requires the usual replay compatibility checks.
 
-See the [working example](picks.md#check-the-next-session).
+### Set the quote hours for an individual session
+
+The optional `quote_open` and `quote_close` clocks belong together on a
+session with a dated calendar review. Use UTC or a valid local offset.
+Both must fall on the same exchange-local date in increasing order.
+This fictional session has shorter quote hours than its daily bar.
+
+```json
+{
+  "date": "2025-12-31",
+  "open": "2025-12-31T09:15:00+05:30",
+  "close": "2025-12-31T15:30:00+05:30",
+  "decision": "2025-12-31T15:35:00+05:30",
+  "calendar_known_at": "2025-12-29T09:15:00+05:30",
+  "calendar_expires_at": "2025-12-31T16:00:00+05:30",
+  "quote_open": "2025-12-31T09:25:00+05:30",
+  "quote_close": "2025-12-31T15:15:00+05:30"
+}
+```
+
+The check uses the overlap between those hours and the session, capped by
+the evidence deadline. Without the pair, the supplied opening and close
+bound quote support. StockLab has no built-in exchange hours for this check.
+Use the dated hours of the particular market and data service. A single
+interval cannot represent a lunch break or guarantee quote availability.
+
+The opening is inclusive and expiry is exclusive. If the earliest possible
+quote arrives at or after expiry, `no_quote_window` withholds the proposal
+and preserves the evidence deadline. The check never carries a signal
+forward to a later session. See the [working example](picks.md#check-the-next-session).
 
 ## Preserve payment and action receipts
 

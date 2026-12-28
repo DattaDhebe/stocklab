@@ -322,6 +322,7 @@ def _review(market, data, prior_risk_id):
         proposal_reasons = proposal_issues.copy()
         diagnostics = {}
         receipt = [chain, snapshot]
+        quote_open = None
         if require_review:
             # A later review cannot supply coverage for an earlier proposal.
             entry_review = review_entries(evidence, cutoff=compared, tickers=[proposal_ticker])[proposal_ticker]
@@ -329,6 +330,8 @@ def _review(market, data, prior_risk_id):
             receipt.append(entry_review["review_id"])
             if entry_review["status"] != "covered":
                 proposal_reasons.append(f"{proposal_ticker}/entry_review_{entry_review['status']}")
+            else:
+                quote_open = _clock(entry_review["opens_at"])
         disputes, invalid = [], set()
         if trades:
             diagnostics["trade_audit"], disputes, invalid = trades.check(pair, sizes, bars)
@@ -341,6 +344,11 @@ def _review(market, data, prior_risk_id):
                         unavailable = {**row, "status": "withheld"}
                         row["protection"] = _Protection(market, compared).audit(unavailable, levels[ticker])
         prices, protection = _observations(pair, requested, clocks, holdings, reasons, proposal_reasons)
+        if quote_open is not None:
+            # A later receipt cannot move a quote event into the proposal window.
+            for side in _SIDES:
+                if proposal_ticker in prices[side] and clocks[proposal_ticker, side] < quote_open:
+                    proposal_reasons.append(f"{proposal_ticker}/{side}_event_before_quote_open")
         if history is not None or selections or volume:
             row = next(row for row in pair["rows"] if row["ticker"] == proposal_ticker)
             if volume:

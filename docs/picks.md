@@ -32,6 +32,13 @@ The first screen has four matches. Adding the filter leaves one.
 | `NSE:SPL_FLAT` | The review expired at the decision time | Unavailable |
 | `NSE:SPL_THIN` | No review was supplied | Unavailable |
 
+For `NSE:ALPHA`, the dashboard shows a quote window from 03:55 UTC
+to just before 09:45 UTC. The evidence lasts until 10:00 UTC.
+Those extra 15 minutes cannot support a new paper entry. If the
+evidence instead expires at 03:55 UTC, the opening instant is already
+too late. The check returns `no_quote_window` and the strict shortlist
+is empty. See [dated quote hours](evidence.md#set-the-quote-hours-for-an-individual-session).
+
 Try `--market us`, `uk` or `japan` in a fresh file to compare local clocks
 and lot sizes. The watchlist can differ across venues.
 

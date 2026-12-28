@@ -76,6 +76,28 @@ class CollectionTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             extend_evidence(self.dest, self.batch, self.dest)
 
+    def test_quote_support_uses_exact_instants_for_retries_and_amendments(self):
+        from tests.test_entry_reviews import review, shift, tape
+
+        source = tape("XTKS", "Asia/Tokyo", "JPY", 1, 100)
+        review(source, index=-3)
+        session = source["sessions"][-2]
+        session.update(quote_open=session["open"], quote_close=session["close"])
+        self.prepare(source)
+        original = self.base.read_bytes()
+        for field in ("quote_open", "quote_close"):
+            session[field] = shift(session[field])
+        result = self.append(source)
+        self.assertEqual(result["groups"]["sessions"]["new"], 1)
+        self.assertEqual(result["groups"]["entry_reviews"]["repeated"], 1)
+        self.assertEqual(extend_evidence(self.dest, self.batch, self.dest)["added"], 0)
+        saved = json.loads(self.dest.read_bytes())["sessions"][-2]
+        self.assertEqual(saved, json.loads(original)["sessions"][-1])
+        session["quote_open"] = shift(session["open"], microseconds=1)
+        with self.assertRaisesRegex(ValueError, "Conflicting sessions"):
+            self.append(source)
+        self.assertEqual(original, self.base.read_bytes())
+
     def test_equivalent_receipts_are_retries_and_never_rewrite_old_rows(self):
         source = fixture("NSE", "Asia/Kolkata", "INR", count=4)
         first = source["sessions"][0]

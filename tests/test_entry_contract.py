@@ -13,12 +13,30 @@ from tests.test_entry_reviews import market, review, tape
 
 
 class EntryContractTests(unittest.TestCase):
+    def test_venue_quote_hours_require_a_reviewed_local_interval(self):
+        data = tape()
+        session = data["sessions"][-1]
+        session.update(quote_open=session["open"], quote_close=session["close"])
+        _Manifest(data)
+        for change in ({"quote_close": session["open"]}, {"quote_open": session["decision"]},
+                       {"quote_open": data["sessions"][-2]["close"]}, {"quote_open": 0},
+                       {"quote_close": session["date"] + "T17:00:00+01:00"}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                _Manifest({**data, "sessions": [*data["sessions"][:-1], {**session, **change}]})
+        for missing in ({"quote_open"}, {"quote_close"}, {"calendar_known_at", "calendar_expires_at"}):
+            incomplete = {k: v for k, v in session.items() if k not in missing}
+            with self.subTest(missing=missing), self.assertRaises(ValueError):
+                _Manifest({**data, "sessions": [*data["sessions"][:-1], incomplete]})
+
     def test_demo_has_visible_block_missing_expiry_and_coverage_before_sizing(self):
         with TemporaryDirectory() as folder:
             path = Path(folder) / "actions.json"
             command = parser()
             info = run(command.parse_args(["demo", "--format", "entry-review", "--output", str(path)]))
             self.assertTrue(info["synthetic"])
+            source = _Manifest(json.loads(path.read_bytes()))
+            current = source.calendar[max(source.calendar)]
+            self.assertTrue(current.valid_at(current.decision))
             common = ["pick-stocks", "--evidence", str(path), "--as-of", info["as_of"],
                       "--affordable-first", "--limit", "8"]
             report = run(command.parse_args(common))
@@ -29,6 +47,10 @@ class EntryContractTests(unittest.TestCase):
             self.assertEqual(strict["affordability"]["reviewed"], strict["matched"])
             self.assertEqual(strict["direction_counts"], report["direction_counts"])
             self.assertEqual(strict["entry_checks"]["excluded"], 3)
+            window = strict["matches"][0]["current"]["entry_review"]
+            self.assertEqual(window["opens_at"], "2025-12-31T03:55:00+00:00")
+            self.assertEqual(window["expires_at"], "2025-12-31T09:45:00+00:00")
+            self.assertEqual(window["coverage_expires_at"], "2025-12-31T10:00:00+00:00")
             self.assertTrue(strict["matches"])
             self.assertTrue(all(item["current"]["entry_review"]["status"] == "covered"
                                 for item in strict["matches"]))

@@ -337,6 +337,9 @@ to compare `pick_stocks()` with `pick_stocks(require_entry_review=True)`
 on the same dated inputs. Report the local session date, known actions,
 expiry and exclusion counts. Keep the price direction and original
 forecasts separate. Check the paper book's proposal flag independently.
+For covered entries show the UTC interval from `opens_at` to just before
+`expires_at`. The inventory deadline `coverage_expires_at` can be later.
+An empty interval rules out a new proposal even if the review is current.
 
 For a [budget review](picks.md#check-which-picks-fit-a-budget), ask
 for `pick_stocks(affordable_first=True, capital=1700, limit=1, basis="technical", direction="rise")`.

@@ -57,7 +57,8 @@ def _session(evidence, cutoff, intraday):
     session = source.calendar[day]
     if session.calendar_start is None or session.calendar_start > cutoff:
         return prior, None, (), "calendar_unavailable"
-    terms = (session.opening, session.close, session.calendar_start, session.calendar_end,
+    terms = (session.opening, session.close, session.quote_open, session.quote_close,
+             session.calendar_start, session.calendar_end,
              canonical(session.calendar_received) if session.calendar_received else None, session.review_digest)
     issue = None
     if prior is None or (day - prior).days > 7:
@@ -91,7 +92,20 @@ def _coverage(day, cutoff, listings, receipts, session):
         return "review_expired", None
     if not row.complete or not row.start <= day <= row.through:
         return "review_incomplete", None
-    return "covered", expiry.isoformat()
+    return "covered", expiry
+
+
+def _window(session, cutoff, intraday, deadline):
+    """Intersect supported quotes with this one session and the evidence lifetime."""
+    opening = max(session.opening, session.quote_open or session.opening)
+    end = min(deadline, session.quote_close or session.close)
+    if max(opening, cutoff) >= end:
+        return "no_quote_window", None, None
+    # A daily screen may look ahead to a scheduled opening. A pair of
+    # quotes must already be in the supported interval at comparison.
+    if intraday and cutoff < opening:
+        return "quote_not_open", None, None
+    return "covered", opening.isoformat(), end.isoformat()
 
 
 def _encode(row):
@@ -124,21 +138,26 @@ def review_entries(evidence, *, cutoff=None, tickers=None):
                 actions[ticker].append(dict(kind=event["kind"], issuer=issuer, ex_date=str(day),
                                             known_at=event["known_at"].isoformat(), **terms))
 
-    context = ["entry-review-v1", source.profile["source_id"], source.exchange, source.zone.key,
+    context = ["entry-review-v2", source.profile["source_id"], source.exchange, source.zone.key,
                source.profile["calendar_id"], when.isoformat(), str(prior), str(day), _encode(calendar)]
     result = {}
     for name in names:
         events = sorted(actions[name], key=_digest)
         records = reviews[name]
-        reason, expiry = issue, None
+        reason = issue
+        opening = expiry = deadline = None
         if events:
             reason = "action_announced"
         elif not issue:
-            reason, expiry = _coverage(day, when, listings[name], records, source.calendar[day])
+            session = source.calendar[day]
+            reason, deadline = _coverage(day, when, listings[name], records, session)
+            if deadline is not None:
+                reason, opening, expiry = _window(session, when, intraday, deadline)
         status = "blocked" if events else "covered" if expiry else "unavailable"
         proof = [context, name, reason, events, sorted(_encode(r) for r in records),
                  [sorted(_encode(r) for r in group) for group in listings[name]]]
         result[name] = {"status": status, "reason": reason, "session": day.isoformat() if day else None,
+                        "opens_at": opening, "coverage_expires_at": deadline.isoformat() if deadline else None,
                         "expires_at": expiry, "actions": events, "review_id": _digest(proof)}
     return result
 

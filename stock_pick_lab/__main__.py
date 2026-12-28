@@ -293,7 +293,7 @@ def parser():
             sub.add_argument("--rsi-trend", choices=RSI_TRENDS, default="any",
                              help="Filter on the five-session change in 14-change RSI without changing forecasts")
             sub.add_argument("--require-entry-review", action="store_true",
-                             help="Require dated action coverage through the next session before assigning slots")
+                             help="Require next-session action coverage and time for a quote before expiry")
             sub.add_argument("--affordable-first", action="store_true",
                              help="Check individual lot size and net target before assigning contested shortlist slots")
             sub.add_argument("--keep-slot", dest="keep_slots", action="append", metavar="REF",

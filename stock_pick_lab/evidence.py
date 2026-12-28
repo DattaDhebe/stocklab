@@ -174,6 +174,8 @@ class _Session:
     actions_received: datetime | None
     review_digest: str | None = None
     calendar_documents: tuple[tuple[str, str, int], ...] = ()
+    quote_open: datetime | None = None
+    quote_close: datetime | None = None
 
     def valid_at(self, clock):
         return self.calendar_start is None or self.calendar_start <= clock < self.calendar_end
@@ -227,7 +229,16 @@ def _calendar(sessions, zone):
                     _require(sources.setdefault(source, checksum) == checksum
                              and sizes.setdefault(checksum, length) == length,
                              "Conflicting calendar source or document size across reviews")
-        calendar[day] = _Session(opening, close, decision, review, start, end, received, inventory, digest, documents)
+        quote_open = quote_close = None
+        if "quote_open" in row or "quote_close" in row:
+            _require(start is not None and "quote_open" in row and "quote_close" in row,
+                     "Supply paired quote hours with a dated calendar review")
+            quote_open, quote_close = (_clock(row[k], zone=zone) for k in ("quote_open", "quote_close"))
+            _require(quote_open < quote_close and
+                     all(t.astimezone(zone).date() == day for t in (quote_open, quote_close)),
+                     "Use increasing quote hours on the exchange-local session date")
+        calendar[day] = _Session(opening, close, decision, review, start, end, received, inventory, digest, documents,
+                                 quote_open, quote_close)
         previous = decision
     return calendar
 
@@ -280,7 +291,7 @@ _AMOUNTS = ("revenue", "net_profit", "operating_cash_flow", "total_debt",
             "cash_and_equivalents", "total_equity")
 _FIELDS = {
     "sessions": ("date open close decision actions_reviewed_at actions_received_at calendar_known_at "
-                 "calendar_expires_at calendar_received_at calendar_review"),
+                 "calendar_expires_at calendar_received_at calendar_review quote_open quote_close"),
     "listings": "ticker issuer from through known_at eligible lot_size sector sector_index",
     "sector_reviews": "ticker issuer sector sector_index received_at reviewed_at expires_at",
     "entry_reviews": ("ticker issuer from through received_at reviewed_at expires_at "

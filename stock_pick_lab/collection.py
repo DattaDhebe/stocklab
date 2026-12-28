@@ -77,7 +77,8 @@ def _claim(group, row):
             normalized[key] = canonical(parse_receipt(value))
         elif group == "sessions" and key == "calendar_review":
             normalized[key] = parse_inventory(value).digest
-        elif key.endswith("_at") or (group == "sessions" and key in {"open", "close", "decision"}):
+        elif key.endswith("_at") or (group == "sessions" and
+                                     key in {"open", "close", "decision", "quote_open", "quote_close"}):
             normalized[key] = _clock(value).isoformat()
     return _canonical(normalized)
 

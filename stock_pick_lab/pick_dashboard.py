@@ -70,6 +70,7 @@ _REASONS = {
     "not_matched": "No match", "entry_risk": "Entry risk too high",
     "action_announced": "Corporate action announced", "review_missing": "Missing review",
     "session_missing": "Next session unknown", "dated_evidence_required": "Dated evidence required",
+    "no_quote_window": "No time for a quote before the deadline",
 }
 
 _ENTRY_CSS = """
@@ -196,9 +197,34 @@ def _coverage(checks, matches, matched):
 <p>Calendar and corporate action checks are separate from the price forecast.</p>{details}</section>"""
 
 
+def _instant(value):
+    # Compare normalized UTC timestamps at full precision, including fractional seconds.
+    return canonical(parse_receipt(value)).removesuffix("+00:00")
+
+
 def _utc(value):
-    clock = canonical(parse_receipt(value)).removesuffix("+00:00").replace("T", " ")
+    clock = _instant(value).replace("T", " ")
     return clock.removesuffix(":00") + " UTC"
+
+
+def _entry_note(review):
+    expiry, deadline = review["expires_at"], review.get("coverage_expires_at")
+    if expiry is not None:
+        if deadline is not None and _instant(expiry) > _instant(deadline):
+            raise ValueError("Quote window exceeds review coverage")
+        end = f"Expires {_utc(expiry)} (exclusive)"
+        if "opens_at" not in review:  # Older reports only supplied the expiry.
+            return end
+        opening = review["opens_at"]
+        if _instant(opening) >= _instant(expiry):
+            raise ValueError("Expected a positive quote window")
+        return f"Opens {_utc(opening)}<br>{end}"
+    if review.get("opens_at") is not None:
+        raise ValueError("Unexpected quote opening without coverage")
+    reason = _label(review["reason"])
+    if review["reason"] == "no_quote_window":
+        return f"{reason}<br>Evidence deadline {_utc(deadline)}"
+    return reason
 
 
 def _entry(label, view):
@@ -216,7 +242,7 @@ def _entry(label, view):
             or status != "unavailable" and not session or any(a["ex_date"] != session for a in actions)):
         raise ValueError("Inconsistent next-session status")
     day = date.fromisoformat(session).isoformat() if session else "Next session unknown"
-    note = f"Expires {_utc(expiry)}" if expiry is not None else _label(reason)
+    note = _entry_note(review)
     details = "".join(f'<p><b>{_label(a["kind"])}</b> · Ex-date {day}'
                       f' · Known {_utc(a["known_at"])}</p>' for a in actions)
     return f"""<div><div class="line">{title}<span class="tag {style}">{status.capitalize()}</span></div>

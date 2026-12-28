@@ -135,6 +135,71 @@ class RiskEntryReviewTests(unittest.TestCase):
         self.assertEqual(closed["entry_review"]["reason"], "session_closed")
         self.assertIsNone(closed["joint_quantity"])
 
+    def test_quote_window_is_optional_and_ends_before_the_session_close(self):
+        self.today.update(quote_open=stamp(-60), quote_close=stamp(-25))
+        offsets = (-66, -60, -31, -30, -5)
+        for data in (account(*(snapshot(i, 100) for i in offsets)), _book(*(_pair(i) for i in offsets))):
+            with self.subTest(version=data["format"]):
+                data["snapshots"][2]["compared_at"] = stamp(-26, 999999)
+                self.coverage(data)
+                baseline = self.review(data)["reviews"]
+                self.assertTrue(all(r["entry_check"] == "within_limits" for r in baseline))
+                data["proposal"]["require_entry_review"] = True
+                before, valid, last, closed, end = self.review(data)["reviews"]
+                for row, reason in ((before, "quote_not_open"), (closed, "no_quote_window"), (end, "session_closed")):
+                    self.assertEqual(row["entry_review"]["reason"], reason)
+                    self.assertEqual(row["entry_review"]["status"], "unavailable")
+                    self.assertIsNone(row["entry_review"]["expires_at"])
+                    self.assertEqual(row["entry_check"], "proposal_unavailable")
+                    self.assertIsNone(row.get("joint_quantity"))
+                    self.assertEqual(row["status"], "clear")
+                for row in (valid, last):
+                    self.assertEqual(row["entry_review"]["opens_at"], stamp(-60))
+                    self.assertEqual(row["entry_review"]["expires_at"], stamp(-25))
+                    self.assertEqual(row["entry_check"], "within_limits")
+                self.assertEqual(closed["compared_at"], stamp(-25))
+
+    def test_early_proposal_event_from_either_source_withholds_only_the_proposal(self):
+        self.today.update(quote_open="2025-01-05T11:59:00-05:00", quote_close="2025-01-05T12:00:00-05:00")
+        for side in ("primary", "secondary"):
+            for data in (account(snapshot(-60, 100), snapshot(-30, 100)), _book(_pair(-60), _pair(-30))):
+                with self.subTest(version=data["format"], side=side):
+                    proposal = data["proposal"]
+                    self.coverage(data)
+                    data["snapshots"][0][side]["quotes"][-1]["event_at"] = stamp(-61, 999999)
+                    baseline = self.review(data)["reviews"][0]
+                    self.assertEqual(baseline["entry_check"], "within_limits")
+                    proposal["require_entry_review"] = True
+                    row, recovered = self.review(data)["reviews"]
+                    self.assertEqual(row["entry_review"]["status"], "covered")
+                    self.assertEqual(row["entry_review"]["opens_at"], stamp(-60))
+                    self.assertEqual(row["proposal_reasons"], [f"{proposal['ticker']}/{side}_event_before_quote_open"])
+                    self.assertEqual(row["entry_check"], "proposal_unavailable")
+                    self.assertIsNone(row.get("joint_quantity"))
+                    self.assertEqual(row["status"], "clear")
+                    for name in ("primary", "secondary"):
+                        self.assertNotIn("proposal", row[name])
+                        self.assertEqual(row[name]["positions"], baseline[name]["positions"])
+                        self.assertEqual(row[name]["equity"], baseline[name]["equity"])
+                    self.assertEqual(recovered["entry_check"], "within_limits")
+
+    def test_opening_comparison_rejects_both_early_events_without_reusing_them(self):
+        self.today.update(quote_open=stamp(-60), quote_close=stamp())
+        data = _book(_pair(-65), _pair(-30), _pair(-15))
+        del data["snapshots"][1]["secondary"]["quotes"][1]["event_at"]
+        data["proposal"]["require_entry_review"] = True
+        self.coverage(data)
+        first, second, last = self.review(data)["reviews"]
+        self.assertEqual(first["compared_at"], stamp(-60))
+        self.assertEqual(first["entry_review"]["status"], "covered")
+        self.assertEqual(first["proposal_reasons"], [
+            f"{_OTHER['ticker']}/{side}_event_before_quote_open" for side in ("primary", "secondary")
+        ])
+        self.assertIsNone(first["joint_quantity"])
+        self.assertEqual(second["proposal_reasons"], [_OTHER["ticker"] + "/secondary_event_unknown"])
+        self.assertIsNone(second["joint_quantity"])
+        self.assertEqual(last["joint_quantity"], 10)
+
     def test_final_verification_detects_a_changed_review_outside_the_market_id(self):
         data = _book(_pair(-60))
         data["proposal"]["require_entry_review"] = True

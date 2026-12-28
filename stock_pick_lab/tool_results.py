@@ -193,6 +193,8 @@ class EntryReview(_Fields):
     status: Literal["covered", "blocked", "unavailable"]
     reason: str
     session: str | None
+    opens_at: str | None
+    coverage_expires_at: str | None
     expires_at: str | None
     actions: list[dict]
     review_id: str

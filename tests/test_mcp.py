@@ -45,6 +45,8 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(tool.annotations.readOnlyHint)
             self.assertIn("entry_checks", tool.outputSchema["required"])
             self.assertIn("entry_review", tool.outputSchema["$defs"]["Signal"]["required"])
+            self.assertTrue({"opens_at", "expires_at", "coverage_expires_at"}
+                            <= set(tool.outputSchema["$defs"]["EntryReview"]["required"]))
             expected = json.loads(await asyncio.to_thread(
                 subprocess.check_output, [*CLI, "pick-stocks", *flags, "--require-entry-review"], timeout=30))
             result = await client.call_tool(tool.name, {"require_entry_review": True})

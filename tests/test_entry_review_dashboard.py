@@ -70,6 +70,48 @@ class EntryReviewDashboardTests(unittest.TestCase):
                        "17:00 UTC", "Slot 1", "XNAS:F3"):
             self.assertIn(phrase, text)
 
+    def test_quote_window_uses_effective_times_and_preserves_legacy_expiry(self):
+        report = _report()
+        item, = report["matches"]
+        item["current"]["entry_review"] = dict(
+            item["previous"]["entry_review"], session="2025-10-17", opens_at="2025-10-17T09:35:00-04:00",
+            expires_at="2025-10-17T13:35:00.000001Z", coverage_expires_at="2025-10-17T18:00:00Z",
+        )
+        report["entry_checks"].update(covered=3, reasons={}, examples=[])
+        text = self.render(report)
+        self.assertIn("Opens 2025-10-17 13:35 UTC", text)
+        self.assertIn("Expires 2025-10-17 13:35:00.000001 UTC (exclusive)", text)
+        self.assertNotIn("Expires 2025-10-17 18:00", text)
+        self.assertIn("Expires 2025-10-16 18:00 UTC (exclusive)", text)
+        self.assertEqual(text.count("Opens "), 1)
+
+    def test_no_usable_quote_explains_the_deadline_without_showing_a_window(self):
+        report = _report()
+        item, = report["matches"]
+        item["previous"] = None
+        item["current"]["entry_review"].update(
+            status="unavailable", reason="no_quote_window", actions=[], opens_at=None,
+            coverage_expires_at="2025-10-17T13:30:00Z",
+        )
+        report["entry_checks"].update(covered=0, reasons={"no_quote_window": 3},
+                                      examples=[{"ticker": item["ticker"], "reason": "no_quote_window"}])
+        text = self.render(report)
+        self.assertIn("No time for a quote before the deadline", text)
+        self.assertIn("Evidence deadline 2025-10-17 13:30 UTC", text)
+        self.assertIn("Unavailable", text)
+        self.assertNotIn("Opens ", text)
+        self.assertNotIn("Expires ", text)
+
+    def test_invalid_quote_windows_cannot_render_as_covered(self):
+        for changes in ({"opens_at": None}, {"opens_at": "2025-10-16T18:00:00Z"},
+                        {"opens_at": "2025-10-16T19:00:00Z"}, {"opens_at": "2025-10-16"},
+                        {"opens_at": "2025-10-16T13:35:00Z", "coverage_expires_at": "2025-10-16T17:59:00Z"}):
+            report = _report()
+            report["matches"][0]["previous"]["entry_review"].update(changes)
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                write_pick_dashboard(report, self.path)
+            self.assertFalse(self.path.exists())
+
     def test_missing_session_and_csv_have_no_inferred_coverage(self):
         report = _report()
         current = report["matches"][0]["current"]["entry_review"]

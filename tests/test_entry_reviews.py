@@ -54,6 +54,134 @@ def announce(data, **terms):
     return row
 
 
+class QuoteWindowTests(unittest.TestCase):
+    def test_review_expiring_at_open_has_no_time_for_a_quote(self):
+        data = tape()
+        entry = data["sessions"][-1]
+        receipt = review(data, expires_at=entry["open"])
+        row = signal(data)
+        self.assertEqual((row["status"], row["reason"]), ("unavailable", "no_quote_window"))
+        self.assertIsNone(row["expires_at"])
+        self.assertEqual(row["coverage_expires_at"], shift(entry["open"]))
+        strict = pick_stocks(market(data), require_entry_review=True)
+        self.assertEqual(strict["matches"], [])
+        self.assertEqual(strict["entry_checks"]["reasons"], {"no_quote_window": 1})
+        self.assertEqual(strict["entry_checks"]["excluded"], 1)
+        receipt["expires_at"] = shift(entry["open"], microseconds=1)
+        allowed = signal(data)
+        self.assertEqual(allowed["status"], "covered")
+        self.assertEqual(allowed["opens_at"], shift(entry["open"]))
+        self.assertEqual(allowed["expires_at"], receipt["expires_at"])
+        self.assertEqual(allowed["coverage_expires_at"], receipt["expires_at"])
+
+    def test_quote_bounds_only_shorten_the_ordinary_session(self):
+        data = tape()
+        review(data)
+        entry = data["sessions"][-1]
+        full = signal(data)
+        self.assertEqual(full["opens_at"], shift(entry["open"]))
+        self.assertEqual(full["coverage_expires_at"], shift(entry["close"]))
+        entry.update(quote_open=shift(entry["open"], hours=-1), quote_close=shift(entry["close"], hours=1))
+        wider = signal(data)
+        self.assertEqual((wider["opens_at"], wider["expires_at"]), (full["opens_at"], full["expires_at"]))
+        self.assertNotEqual(wider["review_id"], full["review_id"])
+        entry["quote_close"] = shift(entry["close"], hours=2)
+        extended = signal(data)
+        self.assertEqual(extended["expires_at"], wider["expires_at"])
+        self.assertNotEqual(extended["review_id"], wider["review_id"])
+        entry.update(quote_open=shift(entry["open"], minutes=8), quote_close=shift(entry["close"], minutes=-5))
+        narrow = signal(data)
+        self.assertEqual(narrow["opens_at"], entry["quote_open"])
+        self.assertEqual(narrow["expires_at"], entry["quote_close"])
+        self.assertEqual(narrow["coverage_expires_at"], full["coverage_expires_at"])
+        self.assertNotEqual(narrow["review_id"], wider["review_id"])
+
+    def test_late_quote_open_must_precede_each_deadline_even_by_one_microsecond(self):
+        data = tape()
+        session = data["sessions"][-1]
+        start = shift(session["open"], minutes=45)
+        session.update(quote_open=start, quote_close=shift(start, hours=1))
+        receipt = review(data, basis_expires_at=start)
+        empty = signal(data)
+        self.assertEqual(empty["reason"], "no_quote_window")
+        self.assertEqual(empty["coverage_expires_at"], start)
+        self.assertIsNone(empty["expires_at"])
+        receipt["basis_expires_at"] = shift(start, microseconds=1)
+        allowed = signal(data)
+        self.assertEqual((allowed["status"], allowed["opens_at"]), ("covered", start))
+        self.assertEqual(allowed["expires_at"], receipt["basis_expires_at"])
+        self.assertNotEqual(allowed["review_id"], empty["review_id"])
+
+    def test_disjoint_windows_do_not_roll_forward_to_a_later_opening(self):
+        for side in ("preopen", "postclose"):
+            with self.subTest(side=side):
+                data = tape()
+                friday, monday = data["sessions"][-2:]
+                if side == "preopen":
+                    friday.update(quote_open=shift(friday["open"], hours=-1), quote_close=friday["open"])
+                else:
+                    friday.update(quote_open=friday["close"], quote_close=shift(friday["close"], hours=1))
+                expiry = monday["decision"]
+                review(data, index=-3, through=monday["date"], expires_at=expiry,
+                       basis_expires_at=expiry, source_expires_at=expiry)
+                rejected = signal(data, index=-3)
+                self.assertEqual(rejected["session"], friday["date"])
+                self.assertEqual(rejected["reason"], "no_quote_window")
+                self.assertEqual(rejected["coverage_expires_at"], shift(friday["close"]))
+                self.assertIsNone(rejected["expires_at"])
+                pick, = pick_stocks(market(data), require_entry_review=True)["matches"]
+                self.assertEqual(pick["previous"]["entry_review"], rejected)
+                self.assertEqual(pick["current"]["entry_review"]["session"], monday["date"])
+
+    def test_calendar_review_cutoff_hides_later_quote_hours_and_digest(self):
+        data = tape()
+        review(data)
+        session = data["sessions"][-1]
+        later = shift(data["sessions"][-2]["decision"], microseconds=1)
+        session["calendar_known_at"] = later
+        original = pick_stocks(market(data))
+        session.update(quote_open=shift(session["open"], minutes=1), quote_close=shift(session["close"], minutes=-1))
+        self.assertEqual(pick_stocks(market(data)), original)
+        visible = signal(data, cutoff=datetime.fromisoformat(later))
+        self.assertEqual(visible["opens_at"], session["quote_open"])
+        self.assertEqual(visible["expires_at"], session["quote_close"])
+
+    def test_quote_hours_use_the_exchange_date_and_normalize_equivalent_offsets(self):
+        data = tape("XTKS", "Asia/Tokyo", "JPY", 1, 100)
+        review(data)
+        session = data["sessions"][-1]
+        # Sunday in UTC is already Monday in Tokyo.
+        session.update(quote_open="2025-10-19T23:50:00Z", quote_close="2025-10-20T03:00:00Z")
+        utc = signal(data)
+        self.assertEqual(utc["opens_at"], "2025-10-20T00:00:00+00:00")
+        self.assertEqual(utc["expires_at"], "2025-10-20T03:00:00+00:00")
+        session.update(quote_open="2025-10-20T08:50:00+09:00", quote_close="2025-10-20T12:00:00+09:00")
+        self.assertEqual(signal(data), utc)
+        session["quote_close"] = "2025-10-20T15:00:00Z"  # Tuesday midnight in Tokyo
+        with self.assertRaises(ValueError):
+            market(data)
+
+    def test_invalid_or_unreviewed_quote_hours_do_not_become_assumed_session_hours(self):
+        for defect in ("start_only", "end_only", "equal", "reversed", "wrong_offset", "unreviewed"):
+            with self.subTest(defect=defect), self.assertRaises(ValueError):
+                data = tape()
+                session = data["sessions"][-1]
+                session.update(quote_open=session["open"], quote_close=session["close"])
+                if defect == "start_only":
+                    del session["quote_close"]
+                elif defect == "end_only":
+                    del session["quote_open"]
+                elif defect == "equal":
+                    session["quote_close"] = session["open"]
+                elif defect == "reversed":
+                    session["quote_close"] = shift(session["open"], microseconds=-1)
+                elif defect == "wrong_offset":
+                    session["quote_open"] = "2025-10-20T09:00:00-05:00"
+                else:
+                    del session["calendar_known_at"], session["calendar_expires_at"]
+                market(data)
+
+
 class EntryReviewTests(unittest.TestCase):
     def test_supplied_calendar_alone_does_not_establish_review_coverage(self):
         data = tape()
@@ -203,7 +331,10 @@ class EntryReviewTests(unittest.TestCase):
         self.assertEqual(expired["reason"], "review_expired")
         self.assertIsNone(expired["expires_at"])
         newest["expires_at"] = shift(cutoff, microseconds=1)
-        self.assertEqual(signal(data)["expires_at"], newest["expires_at"])
+        early = signal(data)
+        self.assertEqual(early["reason"], "no_quote_window")
+        self.assertEqual(early["coverage_expires_at"], newest["expires_at"])
+        self.assertIsNone(early["expires_at"])
 
     def test_each_of_the_review_clocks_can_shorten_the_window(self):
         for key in ("expires_at", "source_expires_at", "basis_expires_at", "calendar_expires_at"):
@@ -212,6 +343,11 @@ class EntryReviewTests(unittest.TestCase):
                 receipt = review(data)
                 row = data["sessions"][-1] if key == "calendar_expires_at" else receipt
                 row[key] = shift(data["sessions"][-2]["decision"], minutes=3)
+                early = signal(data)
+                self.assertEqual(early["reason"], "no_quote_window")
+                self.assertEqual(early["coverage_expires_at"], row[key])
+                self.assertIsNone(early["expires_at"])
+                row[key] = shift(data["sessions"][-1]["open"], minutes=3)
                 self.assertEqual(signal(data)["expires_at"], row[key])
 
     def test_no_forward_session_or_reviewed_calendar_means_no_coverage(self):

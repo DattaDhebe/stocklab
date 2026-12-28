@@ -139,8 +139,12 @@ def _summary(output, market):
 
 def _entry_demo(evidence):
     before, signal, entry = evidence["sessions"][-3:]
+    calendar_end = (datetime.fromisoformat(entry["decision"]) + timedelta(minutes=25)).isoformat()
     for session in (before, signal, entry):
-        session.update(calendar_known_at=before["open"], calendar_expires_at=entry["decision"])
+        session.update(calendar_known_at=before["open"], calendar_expires_at=calendar_end)
+    # Fictional quote support changes on a single dated session.
+    entry.update(quote_open=(datetime.fromisoformat(entry["open"]) + timedelta(minutes=10)).isoformat(),
+                 quote_close=(datetime.fromisoformat(entry["close"]) - timedelta(minutes=15)).isoformat())
     reviews = evidence["entry_reviews"] = []
     for listing in evidence["listings"]:
         identity = {k: listing[k] for k in ("issuer", "ticker")}
