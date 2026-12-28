@@ -16,6 +16,7 @@ from .horizon_interruptions import _boundary
 from .horizon_learning import PriorSales, revise, score_feature
 from .horizon_metrics import _check_exit
 from .horizon_sale import _Position, _simulate
+from .horizon_updates import AnnualUpdates
 from .sale_integrity import _OFFER, check_incomplete
 from .sale_labels import _same
 
@@ -38,12 +39,14 @@ class _Decision:
     status: str
     feature: Decimal
     models: dict | None
+    year_start: dict | None = None
 
     def report(self):
         return {
             "status": self.status, "training_through": self.through.isoformat() if self.through else None,
             "training_sales": self.sales, "training_dates": self.dates, "feature": float(self.feature),
             "models": {k: _display(v) for k, v in self.models.items()} if self.models else None,
+            **({"year_start": _display(self.year_start)} if self.year_start else {}),
         }
 
 
@@ -164,8 +167,9 @@ class _TrainingWindow:
 class WalkForward:
     """Per-horizon, per-book replay. Only terminal-vintage observations enter this class."""
 
-    def __init__(self, *, fit=None):
+    def __init__(self, *, fit=None, compare_updates=False):
         self.fit = PriorSales() if fit is None else fit
+        self._updates = AnnualUpdates() if compare_updates else None
         self._waiting = deque()
         self._first_year = self._day = self._last_release = None
         self._scores = AdjustedSales()
@@ -178,14 +182,21 @@ class WalkForward:
                  "Signal dates must increase")
         if self._first_year is None:
             self._first_year = signal.year
+        if self._updates and (self._day is None or self._day.year != signal.year):
+            cutoff = date(signal.year, 1, 1)
+            self._release(cutoff)
+            self._updates.start(cutoff, self._last_release, self.fit, warmup=self._first_year == signal.year)
         self._day = signal
         self._end = None
         self._issued.clear()
-        while self._waiting and self._waiting[0][0] < signal:
+        self._release(signal)
+
+    def _release(self, cutoff):
+        while self._waiting and self._waiting[0][0] < cutoff:
             self._last_release, rows = self._waiting.popleft()
             self.fit.add_batch(rows)
 
-    def project(self, direction, prior, forecast):
+    def project(self, direction, prior, forecast, *, first_offer=False):
         """Predict without receiving any outcome, including from another name on this date."""
         _require(self._day is not None, "Supply the original signal date")
         x = score_feature(direction, prior)
@@ -204,7 +215,11 @@ class WalkForward:
             models = {"prior": baseline, "original": original}
             for method in ("offset", "score"):
                 models[method] = revise(forecast, fit[method]) if status == "adjusted" else original
-        decision = _Decision(self._day, self._last_release, fit["sales"], fit["dates"], status, x, models)
+        anchored = None
+        if self._updates:
+            anchored = self._updates.project(self._day, forecast, x, models["score"] if models else None,
+                                             first_offer=first_offer)
+        decision = _Decision(self._day, self._last_release, fit["sales"], fit["dates"], status, x, models, anchored)
         # The frozen dataclass still contains mutable model dictionaries.
         # Only the current signal's projections need to survive until scoring.
         self._issued.append(deepcopy(vars(decision)))
@@ -290,5 +305,6 @@ class WalkForward:
             "last_signal": self._day.isoformat() if self._day else None,
             "training_through": self._last_release.isoformat() if self._last_release else None,
             "released_sales": self.fit.sales, "released_dates": self.fit.dates,
+            **({"annual_updates": self._updates.report()} if self._updates else {}),
             **self._scores.report(),
         }

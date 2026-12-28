@@ -326,6 +326,15 @@ ask the following with the same tool enabled.
 > compare matched errors and after-cost results. Explain any warmup,
 > missing sessions or unresolved outcomes. Keep the original call visible.
 
+To [explain a change in the shortlist](horizons.md#why-did-the-selection-rate-change),
+ask the agent to compare the same offers under both corrections.
+
+> Did the model start keeping fewer stocks because different stocks
+> reached the shortlist or because the correction changed? Show the
+> first date, later dates and the number of offers in each group.
+> Compare added and removed calls, then repeat for first offers only.
+> Explain when there is too little history to compare them.
+
 For a [selection check](horizons.md#check-the-stocks-each-model-kept),
 use the same tool and compare only dates eligible for an adjustment.
 

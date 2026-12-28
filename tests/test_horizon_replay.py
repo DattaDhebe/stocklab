@@ -44,6 +44,16 @@ class HistoricalHorizonTests(unittest.TestCase):
             self.assertEqual(compact[name]["details"], [])
             self.assertNotIn("first_per_issuer", section["details"][0])
             self.assertEqual(section["reservations"], 12)
+            updates = section["walk_forward"]["annual_updates"]
+            self.assertEqual(updates, compact[name]["walk_forward"]["annual_updates"])
+            self.assertEqual(updates, partial[name]["walk_forward"]["annual_updates"])
+            self.assertEqual(sum(y["all"]["offers"] for y in updates.values()), 12)
+            self.assertEqual(sum(y["first_per_issuer"]["offers"] for y in updates.values()), 3)
+            for year in updates.values():
+                for group in ("all", "first_per_issuer"):
+                    rows = year[group]
+                    self.assertEqual(rows["offers"], rows["uncompared"] + rows["abstained"])
+                    self.assertIsNone(rows["rolling_rate_change_pp"])
             self.assertEqual((first["reservations"], first["overlapping"]), (3, 9))
             self.assertEqual((first["mature"], first["pending"], first["outside_calendar"]), (3, 0, 0))
             self.assertEqual(sum(first["walk_forward"]["mature_forecasts"].values()), first["mature"])

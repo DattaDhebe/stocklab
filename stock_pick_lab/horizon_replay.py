@@ -161,7 +161,7 @@ class _Period:
         self.elapsed_dates = 0
         self.identifiers = []
         self.outside_calendar = 0
-        self.walk = WalkForward()
+        self.walk = WalkForward(compare_updates=True)
         self.recovery = (Recovery(detail_limit, rsi_momentum=rsi_momentum, positive_feedback=feedback_year is not None,
                                   first_signal_year=feedback_year or deviation_year or spacing_year,
                                   training_spacing=spacing_year is not None, gross_correction=gross_correction,
@@ -338,7 +338,8 @@ def _observe(market, i, name, audit, ranked, terms, history, batches, context, i
     if batches is not None:
         batches[i] = []
     for rank, row, prediction, levels in ranked:
-        estimate = audit.walk.project(prediction.probability, history._prior, dict(prediction.horizons[name]))
+        estimate = audit.walk.project(prediction.probability, history._prior, dict(prediction.horizons[name]),
+                                      first_offer=rank in selected)
         projected[rank] = estimate
         judgments = {}
         if audit.recovery:

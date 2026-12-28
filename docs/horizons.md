@@ -404,6 +404,44 @@ unfilled entries, unavailable paths and pending windows. Show those
 counts alongside the bounds. These scenarios are descriptive and do
 not provide a confidence interval or independent validation.
 
+### Why did the selection rate change?
+
+Use `walk_forward.annual_updates` for each horizon. It asks how many of
+the same ranked offers would have passed if the correction had stayed
+fixed on January 1. The original forecasts and the profit hurdle in the
+book stay fixed. Only the correction learned from earlier sales changes.
+This comparison leaves the recorded picks and simulated accounts alone.
+
+1. Check the year's `status`, `cutoff` and `training_through`. A frozen
+   correction uses only sales whose scheduled release was **before**
+   January 1. The first study year is warmup. If fewer than 300 sales or
+   120 signal dates were available at the cutoff, the comparison stays
+   unavailable for that year, even if rolling adjustments start later.
+2. Compare `all` with `first_per_issuer`. Both use the same fitted
+   correction. The second view drops repeated calls through each issuer's
+   scheduled release. Each view compares its first scored date with all
+   later scored offers that year. Each offer has one vote. `added` and
+   `removed` show where the rolling correction changed the frozen decision.
+3. Read the percentage-point changes together. `frozen_rate_change_pp`
+   measures the difference in the share kept with the correction fixed.
+   Different stocks and changes in their inputs can both contribute.
+   `update_gap_change_pp` measures how much the gap between rolling and
+   frozen rates changed. Their sum is `rolling_rate_change_pp`, subject
+   to display rounding. The first gap can be nonzero if labels became
+   available before the first signal but after the year began.
+
+For example, suppose the frozen rule keeps 1 of 2 offers on the first
+date and 3 of 4 later offers. Its rate rises 25 points. If the rolling
+rule keeps 1 of 2 and then 2 of 4, its rate stays flat. The change in the
+gap is minus 25 points. Check the counts before explaining a change
+from a single date. These differences cannot establish a cause.
+
+The denominator includes in-calendar offers before any fill or outcome
+check, including pending windows. `abstained` and `uncompared` count
+offers outside the paired rates. A missing comparison returns `null`.
+Inspect `year_start` and `models.score` in the projected details to
+compare individual calls. Check matched sales separately for profit.
+
 ### Check the stocks each model kept
 
 Lower probability error across a whole market can coincide with losses

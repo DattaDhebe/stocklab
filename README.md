@@ -14,6 +14,8 @@ Do the three highest-ranked stocks still beat the full group when trading costs 
 
 **[Get StockLab v0.2.0](https://github.com/DattaDhebe/stocklab/releases/tag/v0.2.0)** · [What's new and how to upgrade](docs/releases.md). To try it without Python, extract the offline ZIP and open `index.html`.
 
+The year-start forecast comparison and damaged quote recovery are in development. To try them from this checkout, run `python -m pip install ".[mcp]"` in a separate environment. Keep older studies with their original installation.
+
 In a Python 3.11+ virtual environment, install StockLab and generate a dashboard with fictional US prices.
 
 ```sh
@@ -84,6 +86,7 @@ Try asking the agent to look for **contradictory signals** before summarizing a 
 | Would the targets have held up? | [Replay the original ranked stocks](docs/horizons.md#replay-the-original-ranked-stocks) through gaps, blocked sales and price corrections. Compare net wins and benchmark returns under normal and doubled costs. |
 | Do repeat picks inflate accuracy? | [Compare first forecasts with all offers](docs/horizons.md#check-whether-repeat-picks-matter) and test each model against always predicting no gain on the same sales. |
 | Did a model improve on the stocks it picked? | [Check prediction errors and selected sales](docs/horizons.md#check-the-stocks-each-model-kept). Compare the probability of a gain with the share of profitable sales, then check fees and drawdown. |
+| Why did the model keep fewer stocks? | [Compare the same offers with the correction frozen on January 1](docs/horizons.md#why-did-the-selection-rate-change). See what changed as new results arrived. |
 | Did a later gap hide losing trades? | [Check sales before missing prices](docs/recovery.md). Separate the effect of counting previously excluded sales from learning from them. |
 | Can the agent learn from past misses? | [Compare forecasts on later sales](docs/horizons.md#learn-from-earlier-forecast-errors). Check whether two adjustments reduced errors, which stocks they added or removed and how those stocks performed after costs. |
 | Would a second opinion have helped the portfolio? | [Compare two accounts with shared cash](docs/confirmation.md). Follow skipped purchases, later opportunities and closing drawdown across 15 and 90 sessions. |

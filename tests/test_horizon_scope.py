@@ -49,6 +49,9 @@ class HorizonScopeTests(unittest.TestCase):
             self.assertEqual(period["registered_elapsed_windows"], allowed)
             self.assertEqual(period["outside_calendar_elapsed"], 2 - allowed)
             self.assertEqual(period["outside_calendar"], replay[name]["outside_calendar"])
+            years = replay[name]["walk_forward"]["annual_updates"]
+            for group in ("all", "first_per_issuer"):
+                self.assertEqual(sum(y[group]["offers"] for y in years.values()), allowed)
             self.assertEqual(period["registered_pending_windows"], replay[name]["pending"])
             self.assertEqual(period["registered_elapsed_windows"], replay[name]["mature"])
             self.assertEqual(period["graded_sales"], 0)

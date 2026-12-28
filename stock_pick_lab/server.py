@@ -99,6 +99,7 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
             For proposal_volume, compare both cumulative readings to the approval floor.
             Report missing or lower readings separately from a shortfall against requested shares.
             For correlation, show each signed coefficient, the absolute limit and unknown pairs.
+            For damaged entry refusals, report malformed_clocks and the last_consumed_at cutoff.
             An unavailable proposal does not cancel a stop or loss breach on an existing holding.
             Never treat a clear check as an order or fill.
             """
@@ -301,6 +302,8 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
             Compare first_per_issuer with all offers and paired_advantage_pp with zero on each target.
             Show unresolved bounds, scored counts and overlap before interpreting a difference.
             Inspect walk_forward for prior error corrections, training dates and matched sales.
+            Use annual_updates to separate changes in ranked inputs from changes in the correction.
+            Show added and removed offers even if the kept rate stays flat. These are proposed trades.
             Compare profit_brier_change with its unresolved bounds and the equal-date change in by_date.
             Report calibration_gap_pp on each model's kept sales separately, including the first-offer subset.
             If peer_momentum is present, compare adjusted subsets with their original forecasts.
