@@ -125,7 +125,14 @@ def _listing_gate(evidence, row):
     return None
 
 
-def _attempt(view, order, held, terms, ordinary, limits, returns, retain, quantity_check):
+def _smaller(row, ordinary, quantity):
+    lot = row.get("lot_size", ordinary.lot_size)
+    _require(type(lot) is int and lot > 0 and quantity >= lot and quantity % lot == 0,
+             "Expected a positive whole-lot proposal")
+    return quantity - lot
+
+
+def _attempt(view, order, held, terms, ordinary, limits, returns, retain, quantity_check, lot_filter):
     base, gross, risk = limits
     sectors = Counter()
     slots = [(item["ticker"], item["issuer"]) for item in held]
@@ -174,8 +181,12 @@ def _attempt(view, order, held, terms, ordinary, limits, returns, retain, quanti
                                           "proposed_quantity": plan["quantity"], "allocation_rank": rank}
                     continue
                 else:
-                    if quantity_check is not None:
-                        approved = quantity_check(view.as_of, ticker, plan["quantity"], row["close"])
+                    if lot_filter or quantity_check is not None:
+                        if lot_filter:
+                            smaller = _smaller(row, ordinary, plan["quantity"])
+                            approved = smaller > 0 and _projected_gain(ordinary, row, smaller) > 0
+                        else:
+                            approved = quantity_check(view.as_of, ticker, plan["quantity"], row["close"])
                         _require(type(approved) is bool, "Quantity check must return a boolean")
                         if not approved:
                             plans[row["rank"]] = {"ticker": ticker, "quantity": 0, "reason": "quantity_veto",
@@ -214,6 +225,14 @@ def _review(row, plan, ordinary):
     if qty:
         _require((detail["gain"] is None or Decimal(detail["gain"]) <= 0) == (stage == "cost_hurdle"),
                  "Inconsistent proposal and cost hurdle")
+    if stage in ("reserved", "quantity"):
+        smaller = _smaller(row, ordinary, qty)
+        # Reprice both invoices. Fixed charges, minimums and rounding need
+        # not scale with quantity, even when the ordinary rate stays fixed.
+        test = proposal(row, "projection", smaller, ordinary)
+        status = "single_lot" if not smaller else "positive" if Decimal(test["gain"]) > 0 else "nonpositive"
+        detail["one_lot_less"] = {"status": status, "lot_size": qty - smaller, "quantity": smaller,
+                                  "gain": test["gain"], "charges": test["charges"]}
     return detail
 
 
@@ -224,7 +243,7 @@ def _amount(value):
 @_cash_arithmetic()
 def allocate(view: EvidenceMarket, offers, held, terms, cash, equity, peak, initial, *,
              allocation="rank", returns_cache=None, quantity_check=None, order_review=False,
-             gross_fit=False) -> list[dict]:
+             gross_fit=False, lot_filter=False) -> list[dict]:
     """Return one plan per original offer. The caller supplies dated holdings.
 
     Pass the same initially empty returns_cache only within a single signal
@@ -244,6 +263,8 @@ def allocate(view: EvidenceMarket, offers, held, terms, cash, equity, peak, init
                  and item.get("ticker") and item.get("issuer") for item in held), "Invalid standing position")
     _require(allocation in ("rank", "skip", "optimize"), "Unknown allocation policy")
     _require(quantity_check is None or callable(quantity_check), "Invalid quantity check")
+    _require(type(lot_filter) is bool and not (lot_filter and quantity_check is not None),
+             "Use only one quantity check per account")
     _require(type(order_review) is bool and type(gross_fit) is bool, "Invalid order review or gross fit")
     previous = 0
     for row in offers:
@@ -272,7 +293,7 @@ def allocate(view: EvidenceMarket, offers, held, terms, cash, equity, peak, init
     # that lexicographic order and max keeps the first exact tie.
     orders = permutations(offers) if allocation == "optimize" else (offers,)
     results = (_attempt(view, order, held, terms, ordinary, (base, gross, risk), returns,
-                        allocation == "rank", quantity_check) for order in orders)
+                        allocation == "rank", quantity_check, lot_filter) for order in orders)
     _, best = max(results, key=lambda result: result[0])
     returns.check()
     for row in offers:

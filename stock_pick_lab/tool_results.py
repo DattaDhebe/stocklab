@@ -537,11 +537,30 @@ class FundedPair(_Fields):
     last_common_close: dict | None
 
 
+class LotEffect(_Fields):
+    net_change: str
+    removed_only: str
+    subsequent_change: str
+    drawdown_change_pp: float
+
+
+class LotComparison(_Fields):
+    filtered: dict
+    filtered_review: dict
+    effect: LotEffect | None
+    digest: str
+
+
+class ReviewedFundedPair(FundedPair):
+    order_review: dict
+    lot_comparison: dict[str, LotComparison]
+
+
 class FundedStudy(_Fields):
     comparison_id: str
     initial_cash: float
     currency: str
-    scenarios: list[FundedPair]
+    scenarios: list[ReviewedFundedPair | FundedPair]
     verified_accuracy: Literal[False]
     trading_authority: Literal[False]
     automatic_promotion: Literal[False]

@@ -309,6 +309,8 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
             settle a halted account, verify a sale or supply a training label.
             For gross_correction, check gross_review and compare gross_fit against spaced. Inspect
             order_review for proposed shares, costs and refusals before explaining an idle account.
+            In lot_comparison, distinguish removing earlier sales from replaying cash and later orders.
+            A null effect means at least one account is incomplete. Never infer a fill from a projection.
             For stop_review compare stop_fit with both spaced and gross_fit. Report adjusted sales,
             paired errors and after-cost changes separately. The stop and target rules stay fixed.
             Check account_dependence for repeated issuer dates and the effect of omitting an issuer or a

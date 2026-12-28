@@ -423,6 +423,127 @@ All bars use the same scale, with zero in the center.</p>
 and one sale at the session high after slippage and charges. The account stays halted.</p></section>"""
 
 
+_LOT_LABELS = {"single_lot": "One lot only", "nonpositive": "No positive gain", "positive": "Positive gain"}
+_LOT_STYLE = """
+.lots{margin:16px 0}
+.lot-grid{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:24px;align-items:start}
+.lot-grid,.lot-summary{margin-top:15px}
+.lots h4{margin:0;font-size:16px}
+.lots .distribution{height:19px;gap:2px;margin:10px 0}
+.lots .single_lot{background:#4665d4}.lots .nonpositive{background:#bc5924}.lots .positive{background:#007c70}
+.lot-row{padding:10px 0;border-bottom:1px solid #e5ebf3;font-size:14px}
+.lot-row p{margin:3px 0 0;font-size:13px}
+.lot-replay{padding:16px;border-radius:13px;background:#f1f5fc}
+.lot-replay .metric b{font-size:26px}
+@media(max-width:760px){.lot-grid{grid-template-columns:minmax(0,1fr);gap:14px}}
+@media print{.lot-grid{print-color-adjust:exact;-webkit-print-color-adjust:exact}}
+"""
+
+
+def _lot_totals(order, book):
+    """Check the three reservation groups, including unresolved holdings after a halt."""
+    groups, sales = order["lot_test"], book["sales"]
+    if (set(groups) != _LOT_LABELS.keys() or order["reconciled"] is not True
+            or type(book["complete"]) is not bool or _count(order["considered"]) != _count(book["considered"])):
+        raise ValueError("Expected three reconciled lot groups")
+    expected = {"reserved": book["reserved"], "unfilled": book["unfilled"], "pending": book["pending_orders"],
+                "open": book["open_positions"], "unresolved": book["unresolved"], "completed": sales["completed"],
+                "wins": sales["wins"], "rises": sales["sale_rises"]}
+    amounts = {}
+    for key, row in groups.items():
+        n = _count(row["completed"])
+        _count(row["wins"], n)
+        _count(row["rises"], n)
+        if (n + sum(_count(row[k]) for k in ("unfilled", "pending", "open", "unresolved")) != _count(row["reserved"])
+                or (row["net_pnl"] is None) != (n == 0)):
+            raise ValueError("Inconsistent lot outcomes")
+        amounts[key] = Fraction(_net(row["net_pnl"])) if n else Fraction()
+    if (any(sum(row[k] for row in groups.values()) != _count(value) for k, value in expected.items())
+            or _count(order["reserved"], book["considered"]) != book["reserved"]
+            or _count(order["completed"]) != sales["completed"]
+            or book["complete"] and (book["pending_orders"] or book["open_positions"] or book["unresolved"])
+            or float(sum(amounts.values())) != sales["net_pnl"]):
+        raise ValueError("Lot groups do not match the account")
+    return amounts
+
+
+def _lot_cash(value):
+    if not value:
+        return "0.00"
+    return f"{value:+.3g}" if value.copy_abs() < Decimal(".005") else f"{value:+,.2f}"
+
+
+def _lot_replay(comparison, book, amounts, currency):
+    other, audit = comparison["filtered"], comparison["filtered_review"]
+    filtered = _lot_totals(audit, other)
+    vetoes = _count(audit["quantity_veto"], other["considered"] - other["reserved"])
+    if (audit["lot_test"]["positive"]["reserved"] != other["reserved"]
+            or vetoes != audit["reasons"].get("quantity_veto", 0)):
+        raise ValueError("Inconsistent lot filter decisions")
+    sales = other["sales"]["completed"]
+    title = (f'<div class="lot-replay"><h4>Filtered account</h4>'
+             f'<p>Orders vetoed · {vetoes:,} &nbsp; Completed sales · {sales:,}</p>')
+    effect = comparison["effect"]
+    if not (book["complete"] and other["complete"]):
+        if effect is not None:
+            raise ValueError("Unexpected cash comparison before settlement")
+        return title + '<p class="warning">Comparison incomplete. Both accounts must settle first.</p></div>'
+    change, removed, subsequent = (_net(effect[k]) for k in ("net_change", "removed_only", "subsequent_change"))
+    if (other["considered"] != book["considered"] or type(effect["drawdown_change_pp"]) not in (float, int)
+            or Fraction(removed) != -amounts["single_lot"] - amounts["nonpositive"]
+            or Fraction(change) != Fraction(removed) + Fraction(subsequent)
+            or Fraction(change) != sum(filtered.values()) - sum(amounts.values())):
+        raise ValueError("Inconsistent filtered account comparison")
+    facts = _facts([
+        ("Removing those sales alone", _lot_cash(removed)),
+        ("Other account changes", _lot_cash(subsequent)),
+        ("Maximum drawdown change", _number(effect["drawdown_change_pp"], signed=True, suffix=" pp")),
+    ])
+    return title + f"""<div class="metric"><b>{_lot_cash(change) if change else 'No change'}</b>
+<strong>Net change · {escape(currency)}</strong></div>{facts}
+<p class="hint">Filtered minus selected account. Freed cash can change which other orders fit.
+A positive drawdown change means a deeper loss.</p></div>"""
+
+
+def _lot_panel(case, name, currency):
+    order, book = case["order_review"][name], case[name]
+    comparison = case.get("lot_comparison", {}).get(name)
+    if "lot_test" not in order and comparison is None:
+        return ""
+    amounts = _lot_totals(order, book)
+    total = order["reserved"]
+    bars, rows = [], []
+    for key, label in _LOT_LABELS.items():
+        row = order["lot_test"][key]
+        count = row["reserved"]
+        if count:
+            bars.append(f'<i class="{key}" style="width:{100 * count / total:.5f}%"></i>')
+        outcomes = "No completed sales"
+        if row["completed"]:
+            outcomes = (f'Sales {row["completed"]:,} · Net wins {row["wins"]:,} · Price rises {row["rises"]:,}'
+                        f' · Net {_lot_cash(_net(row["net_pnl"]))} {escape(currency)}')
+        outstanding = " · ".join(f"{_name(k)} {row[k]:,}" for k in ("pending", "open", "unfilled", "unresolved")
+                                 if row[k])
+        if outstanding:
+            outcomes += " · " + outstanding
+        share = f" · {100 * count / total:.1f}%" if total else ""
+        rows.append(f'<div class="lot-row"><div class="line"><b><i class="key {key}"></i>{label}</b>'
+                    f'<b>{count:,}{share}</b></div><p>{outcomes}</p></div>')
+    label = "1 reserved order" if total == 1 else f"{total:,} reserved orders" if total else "No reserved orders"
+    replay = intro = ""
+    if comparison is not None:
+        replay = _lot_replay(comparison, book, amounts, currency)
+        intro = "The filtered account skips one-lot orders and orders with no positive gain at the smaller size."
+    return f"""<section class="lots"><div class="line"><h3>One lot less</h3>
+<span class="pill">Historical test</span></div>
+<p>Would each reserved order still cover ordinary costs with one fewer trading lot?
+The selected account keeps its original quantities. {intro}</p>
+<div class="{'lot-grid' if replay else 'lot-summary'}"><div><h4>{label}</h4>
+<div class="distribution" aria-hidden="true">{''.join(bars)}</div>{''.join(rows)}
+<p class="hint">The bar groups reservations by projected gain. Sale results use the original orders.</p>
+</div>{replay}</div></section>"""
+
+
 def _panel(case, name, currency, benchmark, first):
     order, book = case["order_review"][name], case[name]
     if (order["reconciled"] is not True or order["completed"] != book["sales"]["completed"]
@@ -447,6 +568,7 @@ def _panel(case, name, currency, benchmark, first):
 {_slot_panel(case, currency)}
 {_action_panel(case, currency)}
 <div class="cards">{_orders(order, book)}{_costs(order)}{_sales(book['sales'], currency)}</div>
+{_lot_panel(case, name, currency)}
 </article>"""
 
 
@@ -827,6 +949,8 @@ def _page(report):
     if study is not None:
         panels += _dependence(study, currency)
     style = _STYLE + (_DEPENDENCE_STYLE if study is not None else "")
+    if any("lot_test" in order for case in cases for order in case["order_review"].values()):
+        style += _LOT_STYLE
     if any(case.get("action_audit") for case in cases):
         style += _ACTION_STYLE
     if report.get("stop_review") is not None:

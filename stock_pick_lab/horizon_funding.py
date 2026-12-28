@@ -16,6 +16,7 @@ from .funded_matches import check_isolated, check_offer, match_accounts
 from .gross_correction import check_estimate, match_returns
 from .horizon_account import Account
 from .horizon_account_metrics import compare_sales
+from .lot_sensitivity import compare_lots
 from .market_filter import TIMINGS, FilterHistory, MarketDecisions
 from .notices import _schedule
 from .opening_audit import OpeningLedger, attach_refusals, compare_openings
@@ -209,6 +210,13 @@ class _Pair:
                           openings=OpeningLedger(name == "capped") if "capped" in methods and name in _CAP else None)
             for name in methods
         }
+        # Only compare controls whose original ranked rows go straight to
+        # reserve. The second account owns every holding, refusal and invoice.
+        self.filtered = {
+            name: Account(capital, terms, allocation, stop == "adverse", notices, name, detail,
+                          order_review=True, lot_filter=True)
+            for name in (*_BASELINE, "spaced") if order_review and name in methods
+        }
 
     def _common_close(self, day, names, previous):
         if any(self.books[name].last != day for name in names):
@@ -236,6 +244,10 @@ class _Pair:
             book.close(view)
             if name in self.slots and book.halt and (record := bonus_halt(book, view, self.slots[name])):
                 self.halts[name] = record
+        for book in self.filtered.values():
+            if book.terms.bps is None:
+                book.stop(day, "costs_unknown")
+            book.close(view)
         # A halt in a third account must not shorten either pair's known history.
         self.common = self._common_close(day, _BASELINE, self.common)
         for pair, previous in self.common_by_pair.items():
@@ -289,6 +301,11 @@ class _Pair:
                 adjusted = [{**row, "expected_gross": value, name: row["spaced"]}
                             for row, value in zip(rows, revised[name], strict=True)]
                 book.reserve(view, adjusted, period, cache)
+            else:
+                book.reserve(view, rows, period, cache)
+        for book in self.filtered.values():
+            if gap:
+                book.stop(day, gap)
             else:
                 book.reserve(view, rows, period, cache)
 
@@ -384,6 +401,11 @@ class _Pair:
             extra["stop_matches"] = match_returns(self.forecasts, self.books, stop=True)
         if self.order_review:
             extra["order_review"] = {name: book.order_report() for name, book in self.books.items()}
+            extra["lot_comparison"] = {
+                name: compare_lots(self.books[name], book, accounts[name], extra["order_review"][name],
+                                   self.due, benchmark)
+                for name, book in self.filtered.items()
+            }
             if "breadth" in self.books:
                 from .breadth_study import order_path
                 extra["breadth_orders"] = {
@@ -563,8 +585,9 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
         identity = _digest([identity, "slipped-opening-cap-v1",
                             [(s["opening_audit"] or {}).get("digest") for s in scenarios]])
     if order_review:
-        identity = _digest([identity, "closing-order-review-v1",
-                            [{k: v["digest"] for k, v in s["order_review"].items()} for s in scenarios]])
+        identity = _digest([identity, "closing-order-review-v2",
+                            [{k: v["digest"] for k, v in s["order_review"].items()} for s in scenarios],
+                            [{k: v["digest"] for k, v in s["lot_comparison"].items()} for s in scenarios]])
     if conditions is not None:
         identity = _digest([identity, conditions.report()["policy"], conditions.report()["digest"]])
     if breadth_gap:
@@ -673,6 +696,10 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
             "Use both paired account comparisons to see the effect on cash and drawdown.")
     if order_review:
         report["order_review"] = True
+        report["limitations"].append(
+            "The one-lot comparison reruns original, confirmed and available spaced accounts independently. "
+            "The filter rejects an order if one lot less leaves no positive size or gain. It never resizes it. "
+            "Removing historical sales alone ignores changes to funding and later holdings.")
         report["limitations"].append(
             "Closing quantities are proposals. Check later openings, unresolved positions and completed sales "
             "before interpreting costs. A proposal that never reached sizing has no quantity.")

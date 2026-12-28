@@ -652,6 +652,13 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
             tool = next(t for t in tools if t.name == "replay_horizons")
             self.assertIn("funded", tool.outputSchema["required"])
             self.assertIn("account_dependence", json.dumps(tool.outputSchema))
+            self.assertIn("lot_comparison", json.dumps(tool.outputSchema))
+            self.assertIn("subsequent_change", json.dumps(tool.outputSchema))
+            for scenario in expected["funded"]["scenarios"]:
+                self.assertEqual(set(scenario["lot_comparison"]), {"original", "confirmed", "spaced"})
+                for name, pair in scenario["lot_comparison"].items():
+                    self.assertEqual(pair["effect"] is not None,
+                                     scenario[name]["complete"] and pair["filtered"]["complete"])
             self.assertIn("stop_review", tool.outputSchema["required"])
             self.assertIn("recency_review", tool.outputSchema["required"])
             self.assertEqual(expected["funded"]["account_dependence"]["controls_verified"], 8)

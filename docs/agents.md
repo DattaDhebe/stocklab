@@ -306,6 +306,15 @@ compare `spaced` and `gross_fit` at both costs. Have it state how many
 sales received an active correction. The server reads the result at
 startup. Only the CLI can write the optional dashboard.
 
+For the same replay, ask “Which orders would lose their projected
+gain with one lot less? What happened when the account skipped them?”
+Use `order_review` to distinguish a single lot from a nonpositive gain
+at the smaller size. In `lot_comparison`, compare the original and
+filtered accounts at the same costs. Report the cash change from
+removing the sales alone, the remaining change after replay and the
+difference in closing drawdown. If `effect` is null, explain which
+account is unfinished and withhold the comparison.
+
 For the [three return estimates](stop_correction.md), add
 `--stop-correction` to a horizon replay. Ask the agent to compare
 active sales, forecast errors and account outcomes. It should explain

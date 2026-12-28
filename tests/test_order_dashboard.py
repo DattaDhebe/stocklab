@@ -31,6 +31,17 @@ def _report(*, mode="closed", **params):
                                                 "order_review": True, "scenarios": [case]}}
 
 
+def _lot_report(mode="closed"):
+    report = _report(mode=mode, detail=0)
+    case = report["funded"]["scenarios"][0]
+    order = case["order_review"]["original"]
+    effect = {"net_change": "0", "removed_only": "0", "subsequent_change": "0", "drawdown_change_pp": 0.0}
+    case["lot_comparison"] = {"original": {
+        "filtered": deepcopy(case["original"]), "filtered_review": deepcopy(order),
+        "effect": effect if mode == "closed" else None, "digest": "b" * 64}}
+    return report
+
+
 class OrderDashboardTests(unittest.TestCase):
     def setUp(self):
         directory = TemporaryDirectory()
@@ -42,6 +53,89 @@ class OrderDashboardTests(unittest.TestCase):
         self.assertIsNone(write_order_dashboard(report, self.path))
         self.assertEqual(report, original)
         return self.path.read_text(encoding="utf-8")
+
+    def test_lot_test_uses_only_aggregate_history_and_distinguishes_zero(self):
+        report = _lot_report()
+        comparison = report["funded"]["scenarios"][0]["lot_comparison"]["original"]
+        comparison["filtered_review"]["details"].append({"ticker": "PRIVATE_ORDER"})
+        comparison["filtered"]["last_events"].append({"issuer": "PRIVATE_EVENT"})
+        html = self.render(report)
+        for raw in ("PRIVATE_ORDER", "PRIVATE_EVENT", "XNAS:007.A", "CITY", comparison["digest"]):
+            self.assertNotIn(raw, html)
+        text = " ".join(_Page(html).text)
+        for label in ("One lot less", "One lot only", "No positive gain", "Positive gain",
+                      "Filtered account", "Net change", "No change", "No completed sales"):
+            self.assertIn(label, text)
+
+    def test_lot_comparison_withholds_effect_for_unsettled_accounts(self):
+        for mode in ("pending", "halted"):
+            self.path = self.path.with_name(mode + ".html")
+            text = " ".join(_Page(self.render(_lot_report(mode))).text)
+            self.assertIn("Comparison incomplete", text)
+            self.assertNotIn("Net change", text)
+            self.assertNotIn("No change", text)
+
+    def test_filtered_replay_compares_settled_cash_without_exposing_trade_details(self):
+        from tests.test_lot_comparison import compare
+
+        report, data = _report(), history()
+        bar(data, 0, volume=100)
+        bar(data, 1, low=95)
+        pages = []
+        for limit in (0, 5):
+            self.path = self.path.with_name(f"order-{limit}.html")
+            report["funded"]["scenarios"] = [compare(data, [{"volume": 100}], detail=limit)]
+            pages.append(self.render(report))
+        self.assertEqual(*pages)
+        page = _Page(pages[0])
+        text = " ".join(page.text)
+        self.assertEqual(text.count("One lot less"), 2)
+        self.assertEqual(text.count("Filtered account"), 2)
+        self.assertIn("Orders vetoed · 1", text)
+        self.assertIn("Removing those sales alone", text)
+        self.assertIn("Other account changes", text)
+        self.assertIn("Maximum drawdown change", text)
+        self.assertTrue(any(tag == "i" and a.get("class") == "single_lot" and "100." in a["style"]
+                            for tag, a in page.tags))
+        self.assertNotIn("XNAS:007.A", pages[0])
+
+    def test_skipping_a_loss_can_leave_less_cash_after_other_purchases(self):
+        from tests.test_lot_comparison import replacement
+
+        report = _report()
+        report["funded"]["scenarios"] = [replacement()]
+        text = " ".join(_Page(self.render(report)).text)
+        for item in ("+9.09", "-13.19", "-4.10", "+0.0041 pp", "No change"):
+            self.assertIn(item, text)
+
+    def test_lot_review_is_optional_for_legacy_reports(self):
+        report = _lot_report()
+        case = report["funded"]["scenarios"][0]
+        del case["lot_comparison"]
+        del case["order_review"]["original"]["lot_test"]
+        html = self.render(report)
+        self.assertIn("Cost test", html)
+        self.assertNotIn("One lot less", html)
+
+    def test_rejects_arithmetic_errors_and_unsettled_effects(self):
+        for mode, key in (("closed", "removed_only"), ("closed", "net_change"),
+                          ("closed", "subsequent_change"), ("pending", "net_change")):
+            report = _lot_report(mode)
+            replay = report["funded"]["scenarios"][0]["lot_comparison"]["original"]
+            replay["effect"] = {**(replay["effect"] or {}), key: "0.0000000000001"}
+            with self.subTest(mode=mode, key=key), self.assertRaises(ValueError):
+                write_order_dashboard(report, self.path)
+            self.assertFalse(self.path.exists())
+
+    def test_lot_counts_must_reconcile_before_writing(self):
+        report = _lot_report()
+        for field, value in (("reserved", 2), ("completed", 2), ("wins", 2), ("wins", 1), ("rises", True),
+                             ("open", 1), ("pending", 1), ("unfilled", -1), ("unresolved", 1), ("net_pnl", None)):
+            broken = deepcopy(report)
+            broken["funded"]["scenarios"][0]["order_review"]["original"]["lot_test"]["positive"][field] = value
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                write_order_dashboard(broken, self.path)
+            self.assertFalse(self.path.exists())
 
     def test_scenario_account_choices_and_signed_snapshot(self):
         report = _report()

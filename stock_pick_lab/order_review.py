@@ -8,6 +8,7 @@ from hashlib import sha256
 
 from .economics import _GAP, _decimal, _reservation_cost
 from .evidence import _require
+from .lot_sensitivity import LotOutcomes
 from .sale_labels import _plain
 from .snapshot import _encode
 
@@ -85,6 +86,7 @@ class OrderReview:
         self.sized = self.zero = self.shares = self.reserved = self.bought = 0
         self.details = deque(maxlen=limit)
         self.pending = {}
+        self.lots = LotOutcomes()
         self.digest = sha256()
 
     def record(self, day, row, plan):
@@ -105,6 +107,7 @@ class OrderReview:
             _require(key not in self.pending and qty == plan["quantity"], "Inconsistent proposed reservation")
             self.reserved += qty
             self.pending[key] = item
+            self.lots.reserve(day, row, item)
             item["opening"] = {"status": "pending"}
         else:
             self.reasons[reason] += 1
@@ -122,6 +125,7 @@ class OrderReview:
         self.bought += quantity
         if not filled:
             self.refusals[reason] += 1
+            self.lots.refuse(lot)
         item["opening"] = {"date": str(day), "status": status, "quantity": quantity, "reason": reason}
         self.digest.update(_encode([str(key[0]), *key[1:], item["opening"]]) + b"\n")
 
@@ -154,6 +158,7 @@ class OrderReview:
             "cost_causes": dict(self.causes),
             "quantity_veto": reasons["quantity_veto"], "quantity_unavailable": reasons["quantity_unavailable"],
             "reserved": book.reserved, "reserved_shares": self.reserved, "opening": opening,
+            "lot_test": self.lots.report(book),
             "completed": len(book.sales), "details": details, "details_omitted": total - len(details),
             "reconciled": True, "digest": digest.hexdigest(),
         }

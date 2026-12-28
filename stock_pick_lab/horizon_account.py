@@ -59,8 +59,11 @@ class Account:
     """Simultaneous reservations use only the cash available at the signal close."""
 
     def __init__(self, initial, terms, allocation, adverse, notices, method, detail, *, track=False,
-                 quantity_audit=None, openings=None, order_review=False, omission=None):
+                 quantity_audit=None, openings=None, order_review=False, omission=None, lot_filter=False):
         _require(type(order_review) is bool, "Invalid order review flag")
+        _require(type(lot_filter) is bool and (not lot_filter or order_review and quantity_audit is None),
+                 "A lot comparison needs its own order review")
+        self._lot_filter = lot_filter
         self._orders = OrderReview(detail) if order_review else None
         self._gross_fit = method in ("gross_fit", "stop_fit")
         self._return_method = method if self._gross_fit else None
@@ -232,7 +235,7 @@ class Account:
         held = [lot.exposure() for lot in self.lots]
         plans = allocate(view, passed, held, self.terms, self.cash, self.equity, self.peak, self.initial,
                          allocation=self.allocation, returns_cache=returns_cache, quantity_check=check,
-                         order_review=self._orders is not None, gross_fit=self._gross_fit)
+                         order_review=self._orders is not None, gross_fit=self._gross_fit, lot_filter=self._lot_filter)
         commitment = Fraction(0)
         for row, plan in zip(passed, plans, strict=True):
             _require(row["ticker"] == plan["ticker"], "Reservation order changed")
