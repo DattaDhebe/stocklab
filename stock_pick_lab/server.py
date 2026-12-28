@@ -311,6 +311,9 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
             ordinary costs before funding. Never count it as a simulated order or a realized return.
             Use slot_marks to attribute the difference at the last shared close. Report excluded sessions and
             open holdings. Keep partial comparisons in mark_comparisons separate from completed returns.
+            Use slot_review.cost_comparisons for cost sensitivity at one close across all six accounts.
+            Separate fees and slippage from changed purchases, sizes and exits. Exclude later movement
+            in extensions and never use hypothetical repricing as training data or accuracy evidence.
             Use slot_review.action_audit to count distinct bonus events. Hypothetical proceeds never
             settle a halted account, verify a sale or supply a training label.
             For gross_correction, check gross_review and compare gross_fit against spaced. Inspect

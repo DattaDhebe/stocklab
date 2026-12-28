@@ -24,6 +24,7 @@ from .quantity_accounts import QuantityAudit, check_inputs
 from .quantity_metrics import attach_stress
 from .research import protection_levels
 from .sale_labels import _plain
+from .slot_costs import CostHistory
 from .slot_marks import MarkHistory, summarize_marks
 from .slot_screen import LISTS, SlotScreen
 from .validation import _digest
@@ -205,6 +206,7 @@ class _Pair:
             name: Account(capital, terms, allocation, stop == "adverse", notices,
                           "original" if name in self.filters or name in self.slots else name, detail,
                           omission=self.filters[name].veto if name in self.filters else None,
+                          slot_repricing=name in self.slots,
                           order_review=order_review or (dependence and name == "spaced"),
                           track=(match and name in _FEEDBACK) or (dependence and name == "spaced")
                           or (order_review and "breadth" in methods and name in ("spaced", "breadth"))
@@ -523,6 +525,7 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
         for group, dates in cohorts.items() for name, length in lengths.items()
         for cost, model in terms.items() for variant in variants
     ]
+    cost_history = CostHistory(pairs) if slots is not None else None
     runs = list(pairs)
     if account_dependence:
         from .account_dependence import Dependence
@@ -575,6 +578,8 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
             if pair.first <= i <= pair.end:
                 name = pair.settings["horizon"]
                 pair.step(i, view, offers[name], periods[name], opened, cache, observation, selections.get(name))
+        if cost_history is not None:
+            cost_history.observe(i, view.as_of)
     for model in terms.values():
         model.check(market, None, capital)
     scenarios = [pair.report() for pair in pairs]
@@ -601,7 +606,8 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
     if slots is not None:
         screen = slots.report()
         marks = summarize_marks(scenarios)
-        identity = _digest([identity, screen["policy"], screen["digest"], marks["digest"]])
+        cost_comparisons = cost_history.report()
+        identity = _digest([identity, screen["policy"], screen["digest"], marks["digest"], cost_comparisons["digest"]])
         actions = summarize_actions(scenarios)
         if actions["halts"]:
             identity = _digest([identity, actions["policy"], actions["digest"]])
@@ -639,6 +645,11 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
         report["slot_review"] = slot_review(pairs, scenarios, split, options.notices is not None)
         report["slot_review"]["action_audit"] = actions
         report["slot_review"]["mark_comparisons"] = marks
+        report["slot_review"]["cost_comparisons"] = cost_comparisons
+        report["slot_review"]["limitations"].append(
+            "Compare costs only through the last close booked by all six accounts. Repricing fixes the original "
+            "purchases and exits and assumes proportional income when resizing. It cannot establish affordability, "
+            "execution or accuracy. Exclude these comparisons from training.")
         if actions["halts"]:
             report["slot_review"]["limitations"].append(
                 "A bonus scenario assumes immediate delivery and sale at the slipped high, then idle cash. "

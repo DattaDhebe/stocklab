@@ -143,9 +143,41 @@ class MarkComparisons(_Fields):
     training_allowed: Literal[False]
 
 
+class CostClose(_Fields):
+    date: str
+    sessions: int
+    excluded_sessions: int
+    settled: bool
+    accounts: dict[str, dict]
+    comparisons: dict[str, dict[str, str]]
+    shared_effects: dict[str, dict[str, str]]
+
+
+class CostSetting(_Fields):
+    cohort: str
+    horizon: str
+    allocation: str
+    stop: str
+    review: str
+    first_signal: str
+    last_signal: str
+    planned_dates: int
+    due: str | None
+    common: CostClose | None
+    extensions: dict[str, dict] | None
+
+
+class CostComparisons(_Fields):
+    policy: Literal["shortlist-costs-v1"]
+    digest: str
+    settings: list[CostSetting]
+    training_allowed: Literal[False]
+
+
 class SlotReview(_Fields):
     action_audit: ActionAudit
     mark_comparisons: MarkComparisons
+    cost_comparisons: CostComparisons
     primary: Literal["swing"]
     review: Literal["first_close", "none"]
     split_on: str | None

@@ -378,6 +378,13 @@ _MARK_STYLE = """
 """
 
 
+def _mark_axis(amount, scale):
+    offset = float(50 * Fraction(amount) / scale)
+    return f"""<div class="mark-axis" aria-hidden="true">
+<i class="{'refused' if amount < 0 else 'allowed'}"
+style="left:{50 + min(0, offset):.5f}%;width:{abs(offset):.5f}%"></i></div>"""
+
+
 def _slot_marks(case, currency):
     """Display only the common window. Later account totals may include different sales."""
     marks = case.get("slot_marks") or {}
@@ -410,11 +417,8 @@ def _slot_marks(case, currency):
     scale = max(abs(Fraction(d)) for d in amounts.values()) or 1
     bars = []
     for key, amount in amounts.items():
-        offset = float(50 * Fraction(amount) / scale)
         bars.append(f"""<div class="line"><span>{key.capitalize()} · {counts[key]:,}</span>
-<b>{_lot_cash(amount)}</b></div><div class="mark-axis" aria-hidden="true">
-<i class="{'refused' if amount < 0 else 'allowed'}"
-style="left:{50 + min(0, offset):.5f}%;width:{abs(offset):.5f}%"></i></div>""")
+<b>{_lot_cash(amount)}</b></div>{_mark_axis(amount, scale)}""")
     note = '<p class="hint">Both accounts settled.</p>'
     if not settled:
         note = ('<p class="warning"><b>Partial comparison.</b> Equity includes any holdings still open. '
@@ -434,6 +438,109 @@ style="left:{50 + min(0, offset):.5f}%;width:{abs(offset):.5f}%"></i></div>""")
 <strong>Marked equity difference</strong></div>{_facts(positions)}</div>
 <div class="mark-bars">{''.join(bars)}<p class="hint">Purchase counts and contributions in {unit}.
 Zero is at the center. Right favors Affordable.</p></div></div>{note}</section>"""
+
+
+_SHORTLIST_STYLE = """
+.shortlist-costs{margin:16px 0}
+.shortlist-costs h4{font-size:16px;margin:0 0 10px}
+.shortlist-costs .line b{font-size:17px;color:#173d97}
+.shortlist-costs summary{cursor:pointer;color:#214aab;font-weight:650;margin-top:8px}
+.shortlist-costs summary:focus-visible{outline:3px solid #375ee6;outline-offset:2px}
+.shortlist-costs .facts{margin-top:5px}
+.shortlist-costs .facts div{padding:3px 0}
+"""
+_LIST_PAIRS = (("affordable", "original"), ("affordable", "qualified"), ("qualified", "original"))
+_COST_FIELDS = ("normal_change", "fee_effect", "slippage_effect", "fixed_change", "decision_effect",
+                "doubled_change", "shared", "added", "omitted")
+
+
+def _shortlist_card(pair, values, counts, scale, unit):
+    after, before = pair
+    names = f"{after.capitalize()} vs {before.capitalize()}"
+    title = f"<h4>{names}</h4>"
+    normal, doubled = ((counts[after][i], counts[before][i]) for i in (0, 1))
+    if not any(normal + doubled):
+        if any(values.values()):
+            raise ValueError("Cost comparison without purchases")
+        return f'<div class="mark-bars">{title}<p>No purchases in either list.</p></div>'
+    change = values["doubled_change"]
+    outcome = ""
+    if not any(doubled):
+        outcome = "No doubled-cost purchases"
+    elif not all(doubled):
+        outcome = f"{(before if doubled[0] else after).capitalize()} had no doubled-cost purchases"
+    elif not change:
+        outcome = "Tie at this close"
+    figures = _facts([(label, _lot_cash(values[key])) for label, key in zip(
+        ("Normal costs", "Fees", "Slippage", "Same orders", "Decisions"), _COST_FIELDS[:5], strict=True)])
+    groups = _facts([(key.capitalize(), _lot_cash(values[key])) for key in _COST_FIELDS[6:]])
+    return f"""<div class="mark-bars">{title}
+<div class="line"><span>Doubled costs</span><b>{_lot_cash(change)} {unit}</b></div>
+{_mark_axis(change, scale)}{f'<b>{outcome}</b>' if outcome else ''}{figures}
+<details><summary>Decision breakdown<span class="sr"> for {names}</span></summary>{groups}<p>Purchases in list order ·
+Normal {normal[0]:,} vs {normal[1]:,} · Doubled {doubled[0]:,} vs {doubled[1]:,}</p></details></div>"""
+
+
+def _shortlist_costs(setting, currency):
+    title = '<section class="shortlist-costs"><h3>Shortlist cost comparison</h3>'
+    common = setting["common"]
+    if common is None:
+        return title + "<p>No close shared by all six accounts. Comparison unavailable.</p></section>"
+    day = date.fromisoformat(common["date"])
+    runs, later = _count(common["sessions"]), _count(common["excluded_sessions"])
+    due = date.fromisoformat(setting["due"]) if setting["due"] is not None else None
+    settled = common["settled"]
+    if (str(day) != common["date"] or not 1 <= runs <= (day - date.fromisoformat(setting["first_signal"])).days + 1
+            or type(settled) is not bool or due and day > due or settled and (day != due or later)):
+        raise ValueError("Invalid close for shortlist costs")
+    counts = {}
+    for name in ("original", "qualified", "affordable"):
+        account = common["accounts"][name]
+        arms = (account["normal"], account["doubled"])
+        if settled and any(arm["open"] for arm in arms):
+            raise ValueError("Settled shortlist has open purchases")
+        counts[name] = tuple(_count(arm["completed"]) + _count(arm["open"]) for arm in arms)
+    rows = {}
+    for pair in _LIST_PAIRS:
+        source = common["comparisons"]["_vs_".join(pair)]
+        values = rows[pair] = {k: _net(source[k]) for k in _COST_FIELDS}
+        normal, fees, slip, fixed, decisions, doubled, shared, added, omitted = map(Fraction, values.values())
+        if normal + fees + slip != fixed or fixed + decisions != doubled or shared + added + omitted != decisions:
+            raise ValueError("Inconsistent shortlist cost effects")
+    total, first, second = rows.values()
+    if any(Fraction(total[k]) != Fraction(first[k]) + Fraction(second[k]) for k in _COST_FIELDS):
+        raise ValueError("Inconsistent shortlist comparisons")
+    unit = escape(currency)
+    scale = max(abs(Fraction(row["doubled_change"])) for row in rows.values()) or 1
+    cards = "".join(_shortlist_card(pair, row, counts, scale, unit) for pair, row in rows.items())
+    status = ("All six accounts settled" if settled else "Partial comparison · Marks may include open holdings")
+    return title + f"""<p><b>{status}</b> · {day} · {runs:,} session{'s' if runs != 1 else ''}
+· {later:,} later session{'s' if later != 1 else ''} excluded</p>
+<p>Hypothetical equity differences in {unit} at the last close shared by all six accounts.
+Each card subtracts the second list from the first. Bars share a scale. Right of zero favors the first list.</p>
+<div class="cards">{cards}</div>
+<p class="hint">Fees and slippage reprice the same ordinary purchases and sales at doubled costs.
+Open lots use only the purchase side. Decisions show the remaining difference when each list runs again
+at doubled costs. Shared, added and omitted purchases compare each list with its ordinary orders.</p>
+<p class="hint">These marks cannot establish a realized gain or a full return.</p></section>"""
+
+
+def _cost_panels(report, cases, currency):
+    study = (report.get("slot_review") or {}).get("cost_comparisons")
+    if study is None:
+        return [""] * len(cases)
+
+    def key(row):
+        return tuple(row[k] for k in ("cohort", "horizon", "allocation", "review", "stop",
+                                      "first_signal", "last_signal", "planned_dates", "due"))
+
+    settings = study["settings"]
+    by_setting = {key(s): s for s in settings}
+    if (study["policy"] != "shortlist-costs-v1" or study["training_allowed"] is not False
+            or len(by_setting) != len(settings) or set(by_setting) != set(map(key, cases))):
+        raise ValueError("Expected matching shortlist cost settings")
+    panels = {k: _shortlist_costs(s, currency) for k, s in by_setting.items()}
+    return [panels[key(case)] for case in cases]
 
 
 _ACTION_STYLE = """
@@ -676,7 +783,7 @@ The selected account keeps its original quantities. {intro}</p>
 </div>{replay}</div></section>"""
 
 
-def _panel(case, name, currency, benchmark, first, preview=""):
+def _panel(case, name, currency, benchmark, first, preview="", costs=""):
     order, book = case["order_review"][name], case[name]
     if (order["reconciled"] is not True or order["completed"] != book["sales"]["completed"]
             or order["considered"] != book["considered"] or order["reserved"] != book["reserved"]
@@ -698,7 +805,7 @@ def _panel(case, name, currency, benchmark, first, preview=""):
 <div class="grid">{_flow(order)}{_performance(case, book, benchmark)}</div>
 {_market_panel(case, name, currency)}
 {preview}
-{_slot_panel(case, currency)}{_slot_marks(case, currency)}
+{_slot_panel(case, currency)}{_slot_marks(case, currency)}{costs}
 {_action_panel(case, currency)}
 <div class="cards">{_orders(order, book)}{_costs(order)}{_sales(book['sales'], currency)}</div>
 {_lot_panel(case, name, currency)}
@@ -1077,7 +1184,8 @@ def _page(report):
     caption = escape(f"{context['exchange']} · As of {context['as_of']} · Starting cash "
                      f"{_number(funded['initial_cash'])} {currency}")
     previews = [_slot_preview(case, funded.get("slot_screen") or {}, currency) for case in cases]
-    panels = "".join(_panel(case, name, currency, benchmark, i == 0 and name == names[0], previews[i])
+    costs = _cost_panels(report, cases, currency)
+    panels = "".join(_panel(case, name, currency, benchmark, i == 0 and name == names[0], previews[i], costs[i])
                      for i, case in enumerate(cases) for name in names)
     study = funded.get("account_dependence")
     if study is not None:
@@ -1085,7 +1193,9 @@ def _page(report):
     style = _STYLE + (_DEPENDENCE_STYLE if study is not None else "")
     if any(previews):
         style += _CHOICE_STYLE
-    if any("affordable_vs_original" in (case.get("slot_marks") or {}) for case in cases):
+    if any(costs):
+        style += _SHORTLIST_STYLE
+    if any(costs) or any("affordable_vs_original" in (case.get("slot_marks") or {}) for case in cases):
         style += _MARK_STYLE
     if any("lot_test" in order for case in cases for order in case["order_review"].values()):
         style += _LOT_STYLE

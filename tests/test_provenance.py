@@ -46,7 +46,7 @@ class ImplementationTests(unittest.TestCase):
                     "disclosure_sources", "updates",
                     "breadth_input", "breadth_fit", "breadth_study", "spaced_alternative",
                     "market_coverage", "outcome_links", "exit_history", "trade_bars", "proposal_volume", "purchase_checks",
-                    "screen_forecasts", "slot_screen", "slot_metrics", "slot_review", "slot_marks",
+                    "screen_forecasts", "slot_screen", "slot_metrics", "slot_review", "slot_marks", "slot_costs",
                     "entry_history", "entry_review", "quote_disputes",
                     "lot_sensitivity",
                     "action_audit", "action_scenario",

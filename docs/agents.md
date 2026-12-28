@@ -175,6 +175,12 @@ contributions of shared, added and omitted purchases. Report unfinished
 comparisons separately from final returns, even when the cash difference
 can be estimated.
 
+To [explain a change under doubled costs](slot_study.md#why-higher-costs-can-change-the-winner),
+ask for `slot_review.cost_comparisons`. Require the shared date for all six
+accounts. Separate fees and slippage from changes in purchase selection,
+size and exit. Report later movement in `extensions` separately. Keep these
+hypothetical comparisons out of accuracy estimates and training.
+
 For the [bonus issue example](slot_study.md#when-the-share-count-changes), ask
 the agent to count distinct events in `slot_review.action_audit`, show both
 price changes and explain what the account actually booked. Require a

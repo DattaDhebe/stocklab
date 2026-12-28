@@ -1,11 +1,16 @@
 """Compare shortlist portfolios at their last jointly booked closing prices."""
 
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal
+from fractions import Fraction
+from types import MappingProxyType
 
-from .economics import _cash_arithmetic, _decimal
+from .arithmetic import research_arithmetic
+from .economics import _bar_at, _cash_arithmetic, _decimal, _sensitivity_bill
 from .evidence import _require
+from .horizon_account_metrics import _read
+from .horizon_sale import _money
 from .sale_labels import _plain
 from .validation import _digest
 
@@ -13,12 +18,46 @@ _ZERO = Decimal(0)
 
 
 @dataclass(frozen=True)
+class CostRecord:
+    """One booked purchase as of a specific close, with any actual sale through that day."""
+
+    net: Decimal
+    charges: Decimal
+    quantity: int
+    entry_day: str
+    exit_day: str | None
+    exit_reason: str | None
+    rise: bool | None
+    repriced: tuple[Fraction, Fraction, Fraction, bool] | None
+    stressed_buy: Fraction | None
+    stressed_sale: Fraction | None
+    income: Fraction | None
+    mark: Fraction | None
+
+
+@dataclass(frozen=True)
 class _Holding:
     debit: Decimal
     value: Decimal
-    fees: Decimal
     income: Decimal
     history: str
+    receipt: CostRecord
+
+
+@research_arithmetic()
+def _entry_cost(trade, quantity):
+    """Rebill only the actual entry, before any subsequent ex-date changes to shares."""
+    terms = trade.terms
+    _require(isinstance(trade.entry_open, Fraction) and trade.entry_open > 0
+             and type(quantity) is int and quantity == trade.fixed_quantity > 0, "Invalid purchase receipt")
+    raw = trade.entry_open * quantity * Fraction(terms.scale)
+    _require(raw * (1 + Fraction(terms.slip)) == trade.buy
+             and _sensitivity_bill(terms, "buy", trade.buy).total == trade.buy_fee,
+             "Changed purchase turnover or fee")
+    doubled = replace(terms, multiple=2)
+    turnover = raw * (1 + Fraction(doubled.slip))
+    buy = _money(turnover)
+    return turnover, Fraction(trade.buy) - Fraction(buy), Fraction(_sensitivity_bill(doubled, "buy", buy).total)
 
 
 def _holding(view, book, lot, previous):
@@ -30,12 +69,32 @@ def _holding(view, book, lot, previous):
              and book.trail[key] == ("entry", "entry", lot.row["rank"])
              and not position._done and trade.shares > 0 and trade.terms == book.terms
              and trade.result["day"] == str(day), "Invalid booked holding")
-    price = _decimal(view.series[trade.ticker][day].close)
+    bar = _bar_at(view.series.get(trade.ticker, {}), trade.ticker, day)
+    _require(bar is not None, "Missing booked closing price")
+    price = _decimal(bar.close)
     _require(price * trade.shares * book.terms.scale + trade.paid == position.value
              and trade.buy + trade.buy_fee == position.cost > 0, "Inconsistent opening debit or closing mark")
     prior = previous.get(key)
-    _require((prior is None) == (trade.result["entry_day"] == str(day))
-             and (prior is None or prior.debit == position.cost), "Changed purchase history")
+    quantity, entry = trade.result["quantity"], trade.result["entry_day"]
+    _require((prior is None) == (entry == str(day))
+             and (prior is None or (prior.debit, prior.receipt.charges, prior.receipt.quantity,
+                                     prior.receipt.entry_day) == (position.cost, trade.buy_fee, quantity, entry)),
+             "Changed purchase history")
+    net = position.value - position.cost
+    repriced = stressed_buy = income = mark = None
+    if book.slot_repricing and book.terms.multiple == 1:
+        # A split or settled dividend changes the mark, never the original
+        # purchase invoice. No hypothetical sale or exit charge is added.
+        if prior is None:
+            stressed_buy, slip, fees = _entry_cost(trade, quantity)
+        else:
+            stressed_buy = prior.receipt.stressed_buy
+            slip, fees = prior.receipt.repriced[:2]
+        income = Fraction(trade.paid)
+        mark = Fraction(position.value) - income
+        repriced = slip, fees, Fraction(net) + Fraction(trade.buy_fee) + slip - fees, False
+    receipt = CostRecord(net, trade.buy_fee, quantity, entry, None, None, None, repriced,
+                         stressed_buy, None, income, mark)
     # Exclude the displayed slot. The same purchase can occupy different
     # ranks, but a changed protection level or a different prior mark matters.
     history = _digest([prior.history if prior else None, key, str(day), str(price),
@@ -43,7 +102,7 @@ def _holding(view, book, lot, previous):
                        str(trade.buy), str(trade.buy_fee), str(trade.paid), str(position.value),
                        str(trade.stop), str(trade.target), str(position._period[-1]), position._adverse,
                        trade.result["target_trigger_day"], trade.result["attempts"], trade.result["adjustments"]])
-    return key, _Holding(position.cost, position.value, trade.buy_fee, trade.paid, history)
+    return key, _Holding(position.cost, position.value, trade.paid, history, receipt)
 
 
 @dataclass(frozen=True)
@@ -54,7 +113,7 @@ class _Close:
     cash: Decimal
     equity: Decimal
     drawdown_pct: float
-    held: dict
+    held: MappingProxyType
 
 
 class _Journal:
@@ -69,32 +128,55 @@ class _Journal:
         day = str(view.as_of)
         _require(book.days + 1 == sessions and len(book.sales) >= len(self.sales),
                  "Nonconsecutive shortlist valuations")
-        for sale in book.sales[len(self.sales):]:
+        additions = book.sales[len(self.sales):]
+        if additions and book.slot_repricing:
+            # Reuse the settled-account validation, including the exact
+            # repricing identity, once when a new sale enters the journal.
+            _read(additions, set(), {})
+            _require(all(("repriced" in sale) == (book.terms.multiple == 1) for sale in additions),
+                     "Missing or unexpected shortlist repricing")
+        for sale in additions:
             key = sale["signal_date"], sale["ticker"], sale["issuer"]
             _require(sale["day"] == day and sale["gross_pnl"] == sale["net_pnl"] + sale["charges"]
                      and book.trail[key][0] == "completed", "Inconsistent booked sale")
-            self.sales.append((key, sale["net_pnl"], sale["charges"]))
+            basis = (None, None, None)
+            if book._slot_sales is not None:
+                _require(key in book._slot_sales, "Missing shortlist sale basis")
+                basis = book._slot_sales[key]
+            receipt = CostRecord(sale["net_pnl"], sale["charges"], sale["quantity"], sale["entry_day"],
+                                 sale["day"], sale["reason"], sale["sale_rise"], sale.get("repriced"), *basis, None)
+            self.sales.append((key, receipt))
             self.pnl += sale["net_pnl"]
         self.held = dict(_holding(view, book, lot, self.held) for lot in book.lots)
         _require(len(self.held) == len(book.lots)
                  and book.initial + self.pnl == book.cash + sum(x.debit for x in self.held.values())
                  and book.equity == book.cash + sum(x.value for x in self.held.values()),
                  "Unreconciled booked cash or closing equity")
-        return _Close(day, sessions, len(self.sales), book.cash, book.equity, float(100 * book.drawdown), self.held)
+        return _Close(day, sessions, len(self.sales), book.cash, book.equity, float(100 * book.drawdown),
+                      MappingProxyType(self.held))
+
+    def cost_records(self, close):
+        """Return only purchases booked at this cutoff, even after a later sale or halt."""
+        records = dict(self.sales[:close.completed])
+        records.update((key, x.receipt) for key, x in close.held.items())
+        _require(len(records) == close.completed + len(close.held)
+                 and all((r.exit_day or r.entry_day) <= close.day for r in records.values()),
+                 "Inconsistent purchases at shared close")
+        return MappingProxyType(records)
 
     def read(self, close):
         sales = self.sales[:close.completed]
-        contributions = {key: value for key, value, _ in sales}
+        contributions = {key: receipt.net for key, receipt in sales}
         closed = sum(contributions.values(), _ZERO)
         contributions.update((key, x.value - x.debit) for key, x in close.held.items())
         _require(len(contributions) == close.completed + len(close.held), "Repeated purchase at shared close")
         movement = sum(contributions.values(), _ZERO) - closed
-        fees = sum((x.fees for x in close.held.values()), _ZERO)
+        fees = sum((x.receipt.charges for x in close.held.values()), _ZERO)
         income = sum((x.income for x in close.held.values()), _ZERO)
         return contributions, {
             "cash": _plain(close.cash), "equity": _plain(close.equity), "max_drawdown_pct": close.drawdown_pct,
             "completed": close.completed, "closed_net": _plain(closed),
-            "closed_fees": _plain(sum((charge for _, _, charge in sales), _ZERO)),
+            "closed_fees": _plain(sum((r.charges for _, r in sales), _ZERO)),
             "open": len(close.held), "open_change": _plain(movement), "open_fees": _plain(fees),
             "income": _plain(income), "price_change": _plain(movement + fees - income),
         }
@@ -116,6 +198,7 @@ class MarkHistory:
     def __init__(self, pairs):
         self.common = dict.fromkeys(pairs)
         self.journals = {name: _Journal() for pair in self.common for name in pair}
+        self.latest = None
         self.through = None
         self.sessions = 0
 
@@ -126,6 +209,7 @@ class MarkHistory:
         self.sessions += 1
         snapshots = {k: journal.capture(view, books[k], self.sessions)
                      for k, journal in self.journals.items() if books[k].last == self.through}
+        self.latest = MappingProxyType(snapshots) if snapshots and len(snapshots) == len(self.journals) else None
         for pair in self.common:
             if all(name in snapshots for name in pair):
                 self.common[pair] = tuple(snapshots[k] for k in pair)

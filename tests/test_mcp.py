@@ -73,6 +73,9 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(tool.annotations.readOnlyHint)
             self.assertIn("slot_review", tool.outputSchema["required"])
             self.assertIn("mark_comparisons", tool.outputSchema["$defs"]["SlotReview"]["required"])
+            self.assertIn("cost_comparisons", tool.outputSchema["$defs"]["SlotReview"]["required"])
+            self.assertIn("cost_comparisons", tool.description)
+            self.assertEqual(len(expected["slot_review"]["cost_comparisons"]["settings"]), 2)
             self.assertIn("slot_marks", tool.description)
             self.assertIn("slot_marks", expected["funded"]["scenarios"][0])
             fields = tool.outputSchema["$defs"]["SlotChoices"]["required"]

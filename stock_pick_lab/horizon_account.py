@@ -1,7 +1,7 @@
 """Chronological shared cash and closing valuations for a single historical scenario."""
 
 from collections import Counter, deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from decimal import Decimal, localcontext
 from fractions import Fraction
@@ -59,8 +59,12 @@ class Account:
     """Simultaneous reservations use only the cash available at the signal close."""
 
     def __init__(self, initial, terms, allocation, adverse, notices, method, detail, *, track=False,
-                 quantity_audit=None, openings=None, order_review=False, omission=None, lot_filter=False):
+                 quantity_audit=None, openings=None, order_review=False, omission=None, lot_filter=False,
+                 slot_repricing=False):
         _require(type(order_review) is bool, "Invalid order review flag")
+        _require(type(slot_repricing) is bool, "Invalid shortlist repricing flag")
+        self.slot_repricing = slot_repricing
+        self._slot_sales = {} if slot_repricing and terms.multiple == 1 else None
         _require(type(lot_filter) is bool and (not lot_filter or order_review and quantity_audit is None),
                  "A lot comparison needs its own order review")
         self._lot_filter = lot_filter
@@ -171,8 +175,20 @@ class Account:
                                 quantity=result["quantity"], debit=float(position.cost))
                 if status == "completed":
                     sale = lot.sale(result)
-                    if (self.quantity_audit is not None or self.openings is not None) and self.terms.multiple == 1:
+                    if self.terms.multiple == 1 and (
+                            self.slot_repricing or self.quantity_audit is not None or self.openings is not None):
                         sale["repriced"] = reprice(position, result, self.terms)
+                    if self._slot_sales is not None:
+                        # A resized invoice needs the exact turnovers before the
+                        # original recurring exit price was rounded for billing.
+                        key = sale["signal_date"], sale["ticker"], sale["issuer"]
+                        _require(key not in self._slot_sales, "Duplicate shortlist purchase")
+                        slip = Fraction(self.terms.slip)
+                        doubled = Fraction(replace(self.terms, multiple=2).slip)
+                        raw_buy = Fraction(position.buy_gross) / (1 + slip)
+                        raw_sale = position._lot.executed_price * sale["exit_quantity"] * Fraction(self.terms.scale)
+                        self._slot_sales[key] = (raw_buy * (1 + doubled), raw_sale * (1 - doubled) / (1 - slip),
+                                                 Fraction(position.distributions))
                     self.sales.append(sale)
                     self.price_returns.append(Decimal(str(result["gross_return"])))
                     self.cash += position.proceeds

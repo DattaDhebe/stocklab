@@ -180,6 +180,48 @@ counts by period, horizon, costs and list pair. `matched_cash` is a subset
 of `partial`. Each count describes a scenario, and many scenarios use
 the same prices.
 
+## Why higher costs can change the winner
+
+Open **Shortlist cost comparison** in the order dashboard. Read the date
+first. Each card compares two lists at the last close available for all
+three lists under both cost schedules. A bar to the right favors the first
+list. A tie with purchases and a day when both lists held only cash have
+different labels.
+
+Suppose the ordinary account buys 79 shares. Under doubled costs only 78
+fit the budget. If volume allows a sale of 78 shares on the target day,
+the larger position might have to try again tomorrow. To explain the
+difference, StockLab first reprices the same 79 shares, then recalculates
+the invoices for 78 on the same dates, then compares the actual simulated
+exit. A flat session charge can stay the same when the share count falls.
+
+In `slot_review.cost_comparisons.settings`, choose the same cohort,
+horizon, allocation, stop and issuer review. Each setting has one
+`common` record, or `null` when the six accounts never shared a close.
+Under `common.accounts`, read one list at a time.
+
+| Question | How to check the amounts in local currency |
+| --- | --- |
+| How much did the ordinary account gain or lose? | `normal_change` is marked equity less starting cash. |
+| What would the original orders cost under stress? | Add signed `fee_effect` and `slippage_effect` to `normal_change` to get `fixed_change`. Held shares incur entry costs only. |
+| What changed when the account ran again? | Add `decision_effect` to `fixed_change` to get `doubled_change`. The decision effect sums the signed changes for `shared`, `added` and `omitted` purchases. |
+| Did the same purchase have a different outcome? | `shared.size_effect` uses the new quantity and the original exit path. `shared.exit_effect` is the remainder, including differences in exit timing, paid income or an outstanding holding. `resized` and `different_exit` can count the same purchase. |
+| Which sales made money? | Read `completed`, `rises` and `net_wins` separately in `normal` and `doubled`. Expectancy is average net profit per completed sale. Profit factor is unavailable without a loss. |
+
+For a head-to-head result, `common.comparisons.affordable_vs_original`
+subtracts Original from Affordable for each amount. The matching entry
+under `common.shared_effects` splits the shared amount by size and exit.
+Add `extensions.normal.affordable_vs_original.later_change` to the
+ordinary difference to recover the ordinary pair's own `slot_marks`
+difference. Check `extra_sessions` before comparing those endpoints.
+Repeat with `doubled`. Extra days can change the apparent winner.
+
+Repricing assumes proportional income and preserves the original path even
+when an order would be unaffordable. `excess_charges` counts hypothetical
+sale bills above proceeds. Treat the entire comparison as exploratory.
+An unsettled mark cannot measure a completed return. No amount here is a
+training label or independent accuracy evidence.
+
 ## When the share count changes
 
 In this fictional example, the first three stocks cost too much for a
@@ -200,6 +242,11 @@ args = ["--evidence", demo["evidence"], "--selector", demo["selector"],
         "--funded-horizons", "--slot-study"]
 report = lab("replay-horizons", *args, "--order-dashboard", "bonus.stocklab.html")
 print(report["slot_review"]["action_audit"])
+for setting in report["slot_review"]["cost_comparisons"]["settings"]:
+    common = setting["common"]
+    if common is not None:
+        print(setting["horizon"], common["date"], common["settled"],
+              common["comparisons"]["affordable_vs_original"])
 for case in report["funded"]["scenarios"]:
     if case["horizon"] == "swing":
         row = case["action_audit"]["affordable"]

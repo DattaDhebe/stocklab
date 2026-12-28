@@ -66,6 +66,28 @@ def _mark_report():
     return report
 
 
+def _cost_report():
+    report = _report()
+    case, = report["funded"]["scenarios"]
+    case["due"] = "2025-10-30"
+    setting = {k: case[k] for k in ("cohort", "horizon", "allocation", "review", "stop", "first_signal",
+                                    "last_signal", "planned_dates", "due")}
+    change = {"normal_change": "12.25", "fee_effect": "-2", "slippage_effect": "0.5",
+              "fixed_change": "10.75", "decision_effect": "-12.25", "doubled_change": "-1.5",
+              "shared": "-3.25", "added": "1", "omitted": "-10"}
+    same = dict.fromkeys(change, "0")
+    accounts = {name: {"normal": {"completed": 1, "open": 1}, "doubled": {"completed": 1, "open": 1},
+                       "details": [{"ticker": "PRIVATE_ORDER"}]} for name in ("original", "qualified", "affordable")}
+    setting["common"] = {
+        "date": "2025-10-13", "sessions": 3, "excluded_sessions": 2, "settled": False, "accounts": accounts,
+        "comparisons": {"affordable_vs_original": change, "affordable_vs_qualified": dict(change),
+                        "qualified_vs_original": same},
+    }
+    report["slot_review"] = {"cost_comparisons": {"policy": "shortlist-costs-v1", "training_allowed": False,
+                                                 "digest": "PRIVATE_DIGEST", "settings": [setting]}}
+    return report
+
+
 class OrderDashboardTests(unittest.TestCase):
     def setUp(self):
         directory = TemporaryDirectory()
@@ -77,6 +99,98 @@ class OrderDashboardTests(unittest.TestCase):
         self.assertIsNone(write_order_dashboard(report, self.path))
         self.assertEqual(report, original)
         return self.path.read_text(encoding="utf-8")
+
+    def test_shortlist_costs_use_one_common_close_and_all_three_comparisons(self):
+        report = _cost_report()
+        html = self.render(report)
+        self.assertNotIn("PRIVATE_", html)
+        page = _Page(html)
+        text = " ".join(" ".join(page.text).split())
+        for item in ("Shortlist cost comparison", "Partial", "2025-10-13", "3 sessions",
+                     "2 later sessions excluded", "Affordable vs Original", "Affordable vs Qualified",
+                     "Qualified vs Original", "Normal costs +12.25", "Fees -2.00", "Slippage +0.50",
+                     "Same orders +10.75", "Decisions -12.25", "Doubled costs -1.50 USD",
+                     "Shared -3.25", "Added +1.00", "Omitted -10.00", "Tie", "Hypothetical",
+                     "all six accounts", "purchase side", "full return"):
+            self.assertIn(item, text)
+        self.assertEqual(sum(tag == "summary" for tag, _ in page.tags), 3)
+
+    def test_shortlist_costs_separate_empty_settled_unavailable_and_legacy(self):
+        report = _cost_report()
+        setting, = report["slot_review"]["cost_comparisons"]["settings"]
+        common = setting["common"]
+        common.update(settled=True, date=setting["due"], excluded_sessions=0, sessions=16)
+        for row in common["accounts"].values():
+            for key in ("normal", "doubled"):
+                row[key].update(completed=2, open=0)
+        text = self.render(report)
+        self.assertIn("All six accounts settled", text)
+        self.assertIn("Tie", text)
+        self.path = self.path.with_name("empty.html")
+        for row in common["accounts"].values():
+            for key in ("normal", "doubled"):
+                row[key]["completed"] = 0
+        for comparison in common["comparisons"].values():
+            comparison.update(dict.fromkeys(comparison, "0"))
+        html = self.render(report)
+        self.assertIn("No purchases", html)
+        self.assertNotIn("Tie", html)
+        self.path = self.path.with_name("unavailable.html")
+        setting["common"] = None
+        self.assertIn("No close shared by all six accounts", self.render(report))
+        self.path = self.path.with_name("legacy.html")
+        del report["slot_review"]["cost_comparisons"]
+        self.assertNotIn("Shortlist cost comparison", self.render(report))
+
+    def test_shortlist_costs_match_only_the_active_setting_under_either_cost_schedule(self):
+        report = _cost_report()
+        cases = report["funded"]["scenarios"]
+        cases.extend((dict(cases[0], costs="doubled"), dict(cases[0], cohort="later")))
+        settings = report["slot_review"]["cost_comparisons"]["settings"]
+        settings.insert(0, dict(settings[0], cohort="later", common=None))
+        html = self.render(report)
+        visible, stressed, later = html.split("<article")[1:]
+        for panel in (visible, stressed):
+            self.assertIn("Shortlist cost comparison", panel)
+            self.assertIn("+10.75", panel)
+        self.assertNotIn("+10.75", later)
+        self.assertIn("No close shared by all six accounts", later)
+
+    def test_shortlist_costs_idle_doubled_account_cannot_imply_a_tested_tie(self):
+        report = _cost_report()
+        common = report["slot_review"]["cost_comparisons"]["settings"][0]["common"]
+        common["accounts"]["qualified"]["doubled"].update(completed=0, open=0)
+        html = self.render(report)
+        self.assertIn("Qualified had no doubled-cost purchases", html)
+        self.assertNotIn("Tie at this close", html)
+
+    def test_shortlist_costs_reject_duplicate_settings_and_inconsistent_pairs(self):
+        for issue in ("duplicate", "setting", "pairs"):
+            report = _cost_report()
+            settings = report["slot_review"]["cost_comparisons"]["settings"]
+            if issue == "duplicate":
+                settings.append(deepcopy(settings[0]))
+            elif issue == "setting":
+                settings[0]["stop"] = "adverse"
+            else:
+                settings[0]["common"]["comparisons"]["qualified_vs_original"].update(
+                    normal_change="1", fixed_change="1", doubled_change="1")
+            with self.subTest(issue=issue), self.assertRaises(ValueError):
+                write_order_dashboard(report, self.path)
+            self.assertFalse(self.path.exists())
+
+    def test_shortlist_costs_fail_closed_on_unreconciled_money_and_clocks(self):
+        for key, value in (("fixed_change", "10.7500000000000000000000000000000001"), ("omitted", "-9.99"),
+                           ("doubled_change", "-1.49"), ("fee_effect", True), ("sessions", 0),
+                           ("settled", True), ("date", "2025-11-30"), ("training_allowed", True)):
+            report = _cost_report()
+            costs = report["slot_review"]["cost_comparisons"]
+            common = costs["settings"][0]["common"]
+            row = costs if key in costs else common if key in common else common["comparisons"]["affordable_vs_original"]
+            row[key] = value
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                write_order_dashboard(report, self.path)
+            self.assertFalse(self.path.exists())
 
     def test_partial_slot_comparison_uses_only_the_shared_close_and_aggregates(self):
         report = _mark_report()
