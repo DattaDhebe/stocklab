@@ -1,5 +1,7 @@
 """Reconcile retained proposal evidence before a retrospective sizing check."""
 
+from dataclasses import dataclass
+
 from .calendar_receipts import PreciseReceipt, canonical, parse_receipt
 from .data import _identity
 from .evidence import _label, _require
@@ -8,6 +10,26 @@ _HEADER = {"proposal_id", "recovered_at", "last_consumed_at", "steps", "decision
 _COMMON = {"proposal_id", "id", "ticker", "issuer", "kind", "observed_at"}
 _TERMINAL = ("rejection", "release", "cancellation", "expiry", "supersession", "fill")
 _QUOTE_CLOCKS = ("event_at", "received_at", "replaced_at")
+
+
+@dataclass(frozen=True)
+class _Decision:
+    kind: str
+    accepted: bool | None
+    clocks: dict
+    automatic: bool
+    volume: int | None
+
+    def conflicts(self, other):
+        return (self.kind != other.kind or self.accepted != other.accepted
+                or self.automatic != other.automatic or self.volume != other.volume
+                or any(self.clocks[k] != other.clocks[k] for k in self.clocks.keys() & other.clocks.keys()))
+
+
+def session_volume(value):
+    _require(value is None or type(value) is int and 0 <= value <= 10**15,
+             "Use a whole session volume in shares or null")
+    return value
 
 
 def _instant(text, cutoff=None):
@@ -19,14 +41,20 @@ def _instant(text, cutoff=None):
     return instant
 
 
-def _records(rows, proposal, key, cutoff):
+def _records(rows, proposal, key, cutoff, sizing):
     """Each source may omit an event. Keep only records for the requested proposal."""
     records, seen = {}, set()
     for row in rows:
         _require(isinstance(row, dict) and _COMMON <= row.keys(), "Missing proposal evidence")
         kind = row["kind"]
         quote = kind == "quote_refusal"
-        _require(row.keys() == _COMMON | (set(_QUOTE_CLOCKS) if quote else {"accepted"})
+        automatic = "approval_quote" in row
+        fields = _COMMON | (set(_QUOTE_CLOCKS) if quote else {"accepted"})
+        if automatic:
+            _require(sizing and kind == "approval" and row.get("accepted") is True,
+                     "Only an accepted sizing approval can supply a quote")
+            fields.add("approval_quote")
+        _require(row.keys() == fields
                  and (quote or kind in ("approval", *_TERMINAL) and type(row["accepted"]) is bool),
                  "Invalid entry decision or quote refusal")
         owner, event = _label(row["proposal_id"]), _label(row["id"])
@@ -37,6 +65,15 @@ def _records(rows, proposal, key, cutoff):
                  "Use an exchange-qualified proposal ticker")
         issuer = _label(row["issuer"])
         clocks = {"observed_at": _instant(row["observed_at"], cutoff)}
+        volume = None
+        if automatic:
+            saved = row["approval_quote"]
+            _require(type(saved) is dict and saved.keys() == {"event_at", "received_at", "session_volume"},
+                     "Incomplete approval quote")
+            volume = session_volume(saved["session_volume"])
+            clocks.update((k, _instant(saved[k], cutoff)) for k in ("event_at", "received_at"))
+            _require(clocks["event_at"] <= clocks["received_at"] <= clocks["observed_at"],
+                     "Approval quote unavailable at the decision")
         if quote:
             # A rejected quote may itself have inconsistent clocks. Every
             # surviving stamp matters even if its evaluation was lost.
@@ -44,14 +81,14 @@ def _records(rows, proposal, key, cutoff):
         if owner == key:
             _require((ticker, issuer) == (proposal["ticker"], proposal["issuer"]),
                      "Entry history conflicts with the proposed listing")
-            records[event] = kind, row.get("accepted"), clocks
+            records[event] = _Decision(kind, row.get("accepted"), clocks, automatic, volume)
     return records
 
 
 class EntryHistory:
     """A proposal cannot be revived by a later approval or a replayed mark."""
 
-    def __init__(self, proposal, cutoff):
+    def __init__(self, proposal, cutoff, *, sizing=False):
         data = proposal["entry_history"]
         _require(type(data) is dict and data.keys() == _HEADER
                  and all(type(data[k]) is list for k in ("steps", "decisions"))
@@ -59,25 +96,32 @@ class EntryHistory:
         key = _label(data["proposal_id"])
         recovery = _instant(data["recovered_at"], cutoff)
         marker = data["last_consumed_at"]
-        steps, decisions = (_records(data[k], proposal, key, cutoff) for k in ("steps", "decisions"))
+        steps, decisions = (_records(data[k], proposal, key, cutoff, sizing) for k in ("steps", "decisions"))
         conflicts = 0
+        self.approvals = []
         common = steps.keys() & decisions.keys()
         for event in common:
             left, right = steps[event], decisions[event]
-            if left[:2] != right[:2] or any(left[2][k] != right[2][k] for k in left[2].keys() & right[2].keys()):
+            if left.conflicts(right):
                 conflicts += 1
+            elif left.automatic:
+                self.approvals.append((left.clocks["event_at"], left.volume))
         self.counts = {"matched": len(common) - conflicts, "conflicts": conflicts,
                        "step_only": len(steps) - len(common), "decision_only": len(decisions) - len(common)}
         claims = (*steps.values(), *decisions.values())
-        self.terminal = sorted({kind for kind, accepted, _ in claims if kind in _TERMINAL and accepted})
+        self.terminal = sorted({r.kind for r in claims if r.kind in _TERMINAL and r.accepted})
+        self.unconfirmed = any((steps.get(k) or decisions[k]).automatic for k in steps.keys() ^ decisions.keys())
+        events = [r.clocks["event_at"] for r in claims if r.automatic]
+        self.has_approval_quote = bool(events)
         self.through = None
         self.last = None
-        if marker is not None or any(kind == "quote_refusal" for kind, _, _ in claims):
-            times = [recovery]
+        if marker is not None or any(r.kind == "quote_refusal" for r in claims):
+            events.append(recovery)
             if marker is not None:
-                times.append(_instant(marker, cutoff))
-            times.extend(time for _, _, clocks in claims for time in clocks.values())
-            self.through = max(times)
+                events.append(_instant(marker, cutoff))
+            events.extend(time for r in claims for time in r.clocks.values())
+        if events:
+            self.through = max(events)
             floor, remainder = self.through
             self.last = canonical(PreciseReceipt(floor, remainder) if remainder else floor)
 

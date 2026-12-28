@@ -415,6 +415,16 @@ For a [version 2 book](portfolio_risk.md#size-a-new-position), try this prompt.
 > the next whole lot under each price report. Give the number of shares
 > that would fit both calculations, and flag any unresolved exits first.
 
+For a book with [session volume](portfolio_risk.md#check-session-volume-after-an-approval), try this prompt.
+
+> Review my paper account. Show the highest volume recorded at a matched
+> approval today and both current readings. Why was sizing unavailable
+> even though the account stayed clear? Did later quotes resolve it?
+
+> Revisa mi cartera simulada. Compara el volumen acumulado de ambas fuentes
+> con el máximo registrado al aprobar la propuesta hoy. ¿Qué dato faltaba
+> o había disminuido? ¿Cuándo se pudo calcular el tamaño de la posición?
+
 When connected to a [profit forecast book](profit.md), an agent can now
 inspect the most recent fully elapsed [sale simulation](picks.md#check-the-last-sale).
 

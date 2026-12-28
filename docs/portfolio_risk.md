@@ -398,6 +398,56 @@ for other proposal IDs cannot close this proposal. The risk ID covers
 the supplied history, including records omitted from the report.
 An event missing from both lists and all saved clocks cannot be recovered.
 
+### Check session volume after an approval
+
+Reuse the UK `market.json` from [the sizing example](#size-a-new-position).
+This version 2 book proposes 200 shares. Two automatic approvals recorded
+cumulative volumes of 1,000 and then 900 shares. The higher reading sets
+the floor for the session.
+
+```sh
+stocklab demo --format risk-volume --market uk --output volume.json
+stocklab review-risk --evidence market.json --as-of 2025-12-31 --risk-book volume.json
+```
+
+| Primary | Secondary | Suffix in `proposal_reasons` | `joint_quantity` |
+| ---: | ---: | --- | ---: |
+| Missing | 1,000 | `primary_volume_missing` | `null` |
+| 1,000 | 999 | `secondary_volume_regressed` | `null` |
+| 1,000 | 1,100 | Both reach the floor | 36 |
+
+All three account checks remain `clear`. The first two comparisons
+return `proposal_unavailable` for `entry_check`. The third uses the
+usual stop and cost limits. Reported volume cannot establish liquidity
+or a fill.
+
+For an automatic approval, include the same `approval_quote` on the
+accepted `approval` in both `entry_history.steps` and `entry_history.decisions`.
+Include exactly `event_at`, `received_at` and `session_volume`. The times
+must satisfy `event_at <= received_at <= observed_at` by the first
+comparison. Different UTC offsets can represent the same instant.
+A lone automatic approval adds `approval_unconfirmed`. Conflicting
+copies add `entry_history_conflict`. Either blocks sizing. Manual
+approvals omit the quote. Only quotes for this proposal can set the floor.
+The trade time must fall between the session opening and close. Receiving
+yesterday's trade today cannot carry yesterday's volume into this session.
+A release keeps the earlier evidence visible and closes the proposal.
+
+On current quotes, add `session_volume` only for the proposed listing.
+Use cumulative shares traded this session, an integer from 0 to
+1,000,000,000,000,000 or `null` when unknown. The same range applies to
+approval quotes. Both current events must advance beyond the approval
+quote or the review flags `entry_quote_consumed`.
+
+An automatic approval or a current volume field adds
+`reviews[].proposal_volume`. It shows both readings, the count of matched
+approvals with known volume in this session (`approvals`) and their
+maximum (`floor`). A reading below the requested quantity triggers
+`volume_shortfall` even without a floor. Otherwise, when a floor exists,
+a missing or lower reading blocks sizing. Each reason names the source.
+When a report is late, ambiguous or stale, its reading appears as `null`.
+The other report can still show a valid reading.
+
 ## Verify a restart
 
 Retain the latest `risk_id` independently of the book. Append the next

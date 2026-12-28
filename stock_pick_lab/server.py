@@ -96,6 +96,8 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
             when present, joint_quantity and each available next_lot_limits. Null means unknown.
             If trade_audit is present, distinguish pending trades from conflicts with closed bars.
             Explain which price or size was disputed and keep the first loss breach visible.
+            For proposal_volume, compare both cumulative readings to the approval floor.
+            Report missing or lower readings separately from a shortfall against requested shares.
             Never treat a clear check as an order or fill.
             """
             return saved_risk

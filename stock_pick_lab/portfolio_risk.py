@@ -14,6 +14,7 @@ from .calendar_receipts import PreciseReceipt, parse_receipt
 from .economics import _SALE_PRECISION, _venue_terms
 from .entry_history import EntryHistory
 from .evidence import EvidenceMarket, _clock, _require, _unique
+from .proposal_volume import ProposalVolume
 from .provenance import implementation_pin
 from .quotes import (
     _LIMIT,
@@ -279,9 +280,10 @@ def _review(market, data, prior_risk_id):
         terms["positions"] = [{k: v for k, v in row.items() if k != "entry_print"} for row in data["positions"]]
     history = None
     if "entry_history" in data.get("proposal", {}):
-        history = EntryHistory(data["proposal"], _clock(data["snapshots"][0]["compared_at"]))
+        history = EntryHistory(data["proposal"], _clock(data["snapshots"][0]["compared_at"]), sizing=bool(fees))
         # Pin the complete input but do not publish raw retained decisions or IDs.
         terms["proposal"] = {k: v for k, v in data["proposal"].items() if k != "entry_history"}
+    volume = ProposalVolume(data["proposal"], history, session) if fees and "proposal" in data else None
     previous = sources = original_levels = original_selection = None
     missing = {}
     if fees:
@@ -293,6 +295,8 @@ def _review(market, data, prior_risk_id):
 
     for snapshot in data["snapshots"]:
         plain, sizes, bars = trades.split(snapshot) if trades else (snapshot, {}, [])
+        if volume:
+            plain, readings = volume.split(plain)
         pair = _compare(plain, market, threshold)
         _require(snapshot["synthetic"] == data["synthetic"], "Use consistent simulation labels")
         compared = _clock(pair["compared_at"])
@@ -325,8 +329,10 @@ def _review(market, data, prior_risk_id):
                         unavailable = {**row, "status": "withheld"}
                         row["protection"] = _Protection(market, compared).audit(unavailable, levels[ticker])
         prices, protection = _observations(pair, requested, clocks, holdings, reasons, proposal_reasons)
-        if history is not None or selections:
+        if history is not None or selections or volume:
             row = next(row for row in pair["rows"] if row["ticker"] == proposal_ticker)
+            if volume:
+                volume.check(row, readings, diagnostics, proposal_reasons)
             if selections:
                 selection = diagnostics["selection"] = row["selection"]
                 if selection["status"] != "unchanged":
@@ -336,6 +342,8 @@ def _review(market, data, prior_risk_id):
                 audit = diagnostics["entry_history"] = history.check(row)
                 if audit["conflicts"]:
                     proposal_reasons.append(f"{proposal_ticker}/entry_history_conflict")
+                if history.unconfirmed:
+                    proposal_reasons.append(f"{proposal_ticker}/approval_unconfirmed")
                 if audit["terminal"]:
                     proposal_reasons.append(f"{proposal_ticker}/entry_closed")
                 if audit["replayed_quote"]:
@@ -410,6 +418,8 @@ def _review(market, data, prior_risk_id):
              "Gaps, liquidity and other losses can exceed these estimates." if fees else
              "A stop scenario covers the proposal only. Gaps, slippage and losses on existing holdings may add risk."),
             "A check cannot authorize an order, release cash, establish a fill or prove a realized return.",
+            *(["Cumulative share counts cannot establish available liquidity or prove an execution."]
+              if any("proposal_volume" in r for r in reviews) else []),
             *([("Only declared trades with matching completed bars can be checked. "
                 "Bar ranges and volume cannot prove execution or the order of stop touches.")] if trades else []),
         ],
@@ -463,9 +473,31 @@ def _demo_trades(holding, snapshots):
     closed["trade_bars"] = [{**later, "observed_at": at(66), "received_at": at(67)}]
 
 
-def write_risk_demo(output: Path, venue: str, *, sizing=False, trades=False) -> dict:
+def _demo_volume(proposal, snapshots):
+    """A later approval with a lower reading cannot erase the earlier minimum."""
+    first = _clock(snapshots[0]["compared_at"])
+
+    def at(seconds):
+        return (first + timedelta(seconds=seconds)).isoformat()
+
+    approvals = []
+    for seconds, volume in ((-60, 1000), (-30, 900)):
+        approvals.append({
+            "id": f"approval-{len(approvals) + 1}", "proposal_id": "example", "kind": "approval",
+            "ticker": proposal["ticker"], "issuer": proposal["issuer"], "accepted": True,
+            "observed_at": at(seconds + 2),
+            "approval_quote": {"event_at": at(seconds), "received_at": at(seconds + 1), "session_volume": volume},
+        })
+    proposal["entry_history"] = {"proposal_id": "example", "recovered_at": at(-10), "last_consumed_at": None,
+                                 "steps": approvals, "decisions": approvals}
+    for pair, readings in zip(snapshots, ((None, 1000), (1000, 999), (1000, 1100)), strict=True):
+        for side, reading in zip(_SIDES, readings, strict=True):
+            pair[side]["quotes"][1]["session_volume"] = reading
+
+
+def write_risk_demo(output: Path, venue: str, *, sizing=False, trades=False, volume=False) -> dict:
     """Record a fictional loss and recovery with identical local-currency totals across venues."""
-    sizing = sizing or trades
+    sizing = sizing or trades or volume
     snapshots = []
     for offset, price in ((-120, 100), (-60, 98 if sizing else 90), (0, 105)):
         pair = _demo_pair(venue)
@@ -496,9 +528,11 @@ def write_risk_demo(output: Path, venue: str, *, sizing=False, trades=False) -> 
                     proposal={**pair["listings"][1], "quantity": 200, "stop": int(35 / scale)})
     if trades:
         _demo_trades(holding, snapshots)
+    if volume:
+        _demo_volume(data["proposal"], snapshots)
     with Path(output).open("x", encoding="utf-8", newline="\n") as stream:
         json.dump(data, stream, indent=2, allow_nan=False)
         stream.write("\n")
-    kind = "risk-trades" if trades else "risk-sizing" if sizing else "risk"
+    kind = "risk-volume" if volume else "risk-trades" if trades else "risk-sizing" if sizing else "risk"
     return {"format": kind, "market": venue, "exchange": report["exchange"], "synthetic": True,
             "as_of": data["session"], "output": str(output)}

@@ -186,6 +186,17 @@ class TradeRiskObservation(SizedRiskObservation):
     trade_audit: TradeAudit
 
 
+class ProposalVolume(_Fields):
+    floor: int | None
+    approvals: int
+    primary: int | None
+    secondary: int | None
+
+
+class VolumeRiskObservation(SizedRiskObservation):
+    proposal_volume: ProposalVolume
+
+
 class PortfolioRisk(_Report):
     kind: Literal["portfolio_risk"]
     format: Literal[1, 2]
@@ -196,7 +207,8 @@ class PortfolioRisk(_Report):
     status: Literal["clear", "suspended", "withheld"]
     first_breaches: dict[str, str]
     first_incomplete_at: str | None
-    reviews: list[TradeRiskObservation | IncompleteHoldingObservation | SizedRiskObservation | RiskObservation]
+    reviews: list[VolumeRiskObservation | TradeRiskObservation | IncompleteHoldingObservation
+                  | SizedRiskObservation | RiskObservation]
     limitations: list[str]
 
 

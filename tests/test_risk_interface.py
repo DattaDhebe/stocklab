@@ -14,6 +14,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from stock_pick_lab.__main__ import parser, run
+from stock_pick_lab.portfolio_risk import write_risk_demo
 
 HAS_MCP = find_spec("mcp") is not None
 if HAS_MCP:
@@ -44,6 +45,52 @@ class RiskInterfaceTests(unittest.TestCase):
 
     def invoke(self, *args):
         return run(self.cli.parse_args(list(args)))
+
+    def test_volume_demo_only_sizes_after_both_feeds_reach_the_approval_floor(self):
+        for venue in ("india", "uk", "japan", "us"):
+            with self.subTest(venue=venue):
+                volume = self.root / f"{venue} volume.json"
+                sizing = self.root / f"{venue} sizing.json"
+                evidence = self.root / f"{venue} evidence.json"
+                for kind, path in (("risk-volume", volume), ("risk-sizing", sizing), ("evidence", evidence)):
+                    demo = self.invoke("demo", "--market", venue, "--format", kind, "--output", str(path))
+                    self.assertEqual(demo["format"], kind)
+                direct = self.root / f"{venue} direct.json"
+                self.assertEqual(write_risk_demo(direct, venue, volume=True)["format"], "risk-volume")
+                book = json.loads(volume.read_bytes())
+                self.assertEqual(json.loads(direct.read_bytes()), book)
+                history = book["proposal"]["entry_history"]
+                for key in ("steps", "decisions"):
+                    self.assertEqual([r["approval_quote"]["session_volume"] for r in history[key]], [1000, 900])
+                original = {path: path.read_bytes() for path in (volume, sizing, evidence)}
+                control = self.invoke("review-risk", *_inputs(evidence, sizing))["reviews"]
+                report = self.invoke("review-risk", *_inputs(evidence, volume))
+                self.assertEqual(report["format"], 2)
+                self.assertIs(report["synthetic"], True)
+                self.assertIs(report["trading_authority"], False)
+                self.assertFalse(report["first_breaches"])
+                readings = [(None, 1000, "primary_volume_missing"),
+                            (1000, 999, "secondary_volume_regressed"), (1000, 1100, None)]
+                for row, baseline, (a, b, issue) in zip(report["reviews"], control, readings, strict=True):
+                    self.assertNotIn("proposal_volume", baseline)
+                    self.assertEqual(row["proposal_volume"], {"floor": 1000, "approvals": 2,
+                                                               "primary": a, "secondary": b})
+                    self.assertEqual(row["status"], "clear")
+                    self.assertIsNone(row["first_incomplete_at"])
+                    self.assertEqual(row["joint_quantity"], None if issue else baseline["joint_quantity"])
+                    for side in ("primary", "secondary"):
+                        self.assertEqual(row[side]["equity"], baseline[side]["equity"])
+                        if issue:
+                            self.assertNotIn("proposal", row[side])
+                        else:
+                            self.assertEqual(row[side]["proposal"], baseline[side]["proposal"])
+                    if issue:
+                        self.assertEqual(row["entry_check"], "proposal_unavailable")
+                        self.assertTrue(any(r.endswith("/" + issue) for r in row["proposal_reasons"]))
+                    else:
+                        self.assertFalse(row["proposal_reasons"])
+                        self.assertEqual(row["entry_check"], baseline["entry_check"])
+                self.assertEqual(original, {path: path.read_bytes() for path in original})
 
     def test_trade_demo_withholds_sizes_only_after_the_completed_bar_disputes_a_print(self):
         for venue in ("india", "uk", "japan", "us"):
@@ -174,6 +221,31 @@ class RiskInterfaceTests(unittest.TestCase):
 
 @unittest.skipUnless(HAS_MCP, "Install the mcp extra to exercise the agent connection")
 class AgentRiskTests(unittest.IsolatedAsyncioTestCase):
+    async def test_read_only_volume_review_preserves_the_floor_and_missing_reading(self):
+        with TemporaryDirectory() as folder:
+            cli, root = parser(), Path(folder)
+            evidence, _ = _demo(cli, root, "uk")
+            book = root / "volume.json"
+            write_risk_demo(book, "uk", volume=True)
+            original = {p: p.read_bytes() for p in (book, evidence)}
+            args = _inputs(evidence, book)
+            expected = run(cli.parse_args(["review-risk", *args]))
+            params = StdioServerParameters(command=CLI[0], args=[*CLI[1:], "serve", *args])
+            async with stdio_client(params) as streams, ClientSession(*streams) as client:
+                await client.initialize()
+                tool, = [t for t in (await client.list_tools()).tools if t.name == "review_risk"]
+                self.assertTrue(tool.annotations.readOnlyHint)
+                self.assertEqual(tool.inputSchema["properties"], {})
+                self.assertIn('"proposal_volume"', json.dumps(tool.outputSchema))
+                result = await client.call_tool(tool.name, {})
+                self.assertFalse(result.isError)
+                self.assertEqual(result.structuredContent, expected)
+                rows = result.structuredContent["reviews"]
+                self.assertEqual([r["joint_quantity"] for r in rows], [None, None, 36])
+                self.assertIsNone(rows[0]["proposal_volume"]["primary"])
+                self.assertEqual([r["proposal_volume"]["floor"] for r in rows], [1000] * 3)
+            self.assertEqual(original, {p: p.read_bytes() for p in original})
+
     async def test_read_only_sizing_review_preserves_zero_and_unknown(self):
         with TemporaryDirectory() as folder:
             cli, root = parser(), Path(folder)
