@@ -31,7 +31,7 @@ _MODULES = (
     "market_attribution", "market_conditions", "market_filter", "market_review",
     "notices", "paper_sales", "peer_context", "peer_learning", "peer_metrics", "profit_metrics", "profit_reference",
     "omission_metrics", "opening_audit", "opening_review", "order_review", "portfolio_risk", "sale_integrity",
-    "paired_orders", "paired_replay", "positive_feedback", "positive_metrics", "provenance", "ranking",
+    "paired_orders", "paired_replay", "policy_payoffs", "positive_feedback", "positive_metrics", "provenance", "ranking",
     "reaction_concentration",
     "reaction_prices", "reactions", "rename_history", "rename_metrics", "renames", "replay",
     "quantity_accounts", "quantity_fits", "quantity_metrics", "quantity_overlap", "quantity_picks", "quantity_review",

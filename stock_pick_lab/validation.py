@@ -17,6 +17,7 @@ from statistics import fmean, quantiles
 
 from .arithmetic import checked_float
 from .data import _identity
+from .policy_payoffs import _bin, payoff_review
 from .replay import _pct, _wilson
 
 _STAGES = ("fit", "calibration", "policy", "outer_test", "holdout")
@@ -132,7 +133,7 @@ def _validate(row, trial, starts, *, unscored=False):
     else:
         raise ValueError("Unknown outcome state")
     if row["state"] == "completed":
-        if _number(row["double_net"]) > _number(row["net"]):
+        if Fraction(str(_number(row["double_net"]))) > Fraction(str(_number(row["net"]))):
             raise ValueError("Doubling costs on the same fill cannot increase its return")
     elif row["net"] is not None or row["double_net"] is not None:
         raise ValueError("Only completed fills can carry returns")
@@ -167,10 +168,12 @@ def _complete(rows):
     return [r for r in rows if r["state"] == "completed"]
 
 
-def _weighted(rows):
+def _weighted(rows, *, exact=False):
     """Each date with completed observations gets the same mass."""
     counts = Counter(r["date"] for r in rows)
-    return [(r, 1 / (len(counts) * counts[r["date"]])) for r in rows]
+    weights = {day: Fraction(1, len(counts) * n) if exact else 1 / (len(counts) * n)
+               for day, n in counts.items()}
+    return [(r, weights[r["date"]]) for r in rows]
 
 
 def _fit_rate(complete):
@@ -180,32 +183,29 @@ def _fit_rate(complete):
     return sum(Fraction(wins[day], count) for day, count in counts.items()) / len(counts)
 
 
-def _bin(row):
-    return min(4, int(5 * row["probability"]))
-
-
 def _bins(rows, field):
+    """Keep policy payoffs exact until after the outer forecasts have been classified."""
     groups = [[] for _ in range(5)]
-    for row, weight in _weighted(rows):
+    for row, weight in _weighted(rows, exact=True):
         groups[_bin(row)].append((row, weight))
     result = []
     for i, group in enumerate(groups):
-        mass = math.fsum(w for _, w in group)
+        mass = sum(w for _, w in group)
         wins = sum(r[field] > 0 for r, _ in group)
         dates = len({r["date"] for r, _ in group})
         supported = len(group) >= 20 and dates >= 5 and min(wins, len(group) - wins) >= 5
 
         def payoff(won, group=group):
             members = [(r[field], w) for r, w in group if (r[field] > 0) == won]
-            return math.fsum(x * w for x, w in members) / math.fsum(w for _, w in members)
+            return sum(Fraction(str(x)) * w for x, w in members) / sum(w for _, w in members)
 
         result.append({
             "lower": i / 5, "upper": (i + 1) / 5, "completed": len(group), "dates": dates,
             "supported": supported,
             "mean_win": payoff(True) if supported else None,
             "mean_nonwin": payoff(False) if supported else None,
-            "mean_probability": math.fsum(r["probability"] * w for r, w in group) / mass if mass else None,
-            "observed": math.fsum(w for r, w in group if r[field] > 0) / mass if mass else None,
+            "mean_probability": sum(Fraction(str(r["probability"])) * w for r, w in group) / mass if mass else None,
+            "observed": sum(w for r, w in group if r[field] > 0) / mass if mass else None,
         })
     return result
 
@@ -228,31 +228,36 @@ def _classification(complete, field, constant, wins):
 
 def _outer(rows, policy, field, constant):
     complete = _complete(rows)
-    baseline = float(constant)
+    baseline = {False: constant**2, True: (1 - constant)**2}
     dates = defaultdict(list)
     missing = {r["date"] for r in rows if r["state"] != "completed"}
-    scores, losses = [], []
-    for row, weight in _weighted(complete):
-        event, p = row[field] > 0, row["probability"]
-        scores.append(weight * (p - event)**2)
-        losses.append(-weight * math.log(max(1e-15, p if event else 1 - p)))
-        dates[row["date"]].append((p - event)**2 - (baseline - event)**2)
-    deltas = [None if d in missing else fmean(dates[d]) for d in sorted(missing.union(dates))]
+    brier, losses = Fraction(), []
+    for row, weight in _weighted(complete, exact=True):
+        event, p = row[field] > 0, Fraction(str(row["probability"]))
+        score = (p - event)**2
+        brier += weight * score
+        losses.append(-float(weight) * math.log(max(1e-15, p if event else 1 - p)))
+        dates[row["date"]].append(score - baseline[event])
+    deltas = [None if d in missing else sum(dates[d]) / len(dates[d]) for d in sorted(missing.union(dates))]
+    # Resampling takes one floating-point difference per date. Compute the
+    # observed comparison before rounding, including cancellation across dates.
+    comparison = paired_uncertainty([float(d) if d is not None else None for d in deltas], [0] * len(deltas))
+    if deltas and not missing:
+        comparison["mean_excess"] = float(sum(deltas) / len(deltas))
     support = _bins(policy, field)
-    expected = []
-    for row in complete:
-        p, band = row["probability"], support[_bin(row)]
-        if p >= 0.55 and band["supported"]:
-            expected.append(p * band["mean_win"] + (1 - p) * band["mean_nonwin"])
+    payoffs = payoff_review(rows, field, support)
+    bins = [{k: float(v) if isinstance(v, Fraction) else v for k, v in band.items()}
+            for band in _bins(complete, field)]
     n = len(complete)
     wins = sum(r[field] > 0 for r in complete)
     return {
         "completed": n, "wins": wins, "hit_rate_pct": _pct(wins / n),
         "classification": _classification(complete, field, constant, wins),
         "hypothesis_pct": 80, "wilson_95_pct": _wilson(wins, n),
-        "brier": math.fsum(scores), "log_loss": math.fsum(losses),
-        "bins": _bins(complete, field), "vs_fit_rate": paired_uncertainty(deltas, [0] * len(deltas)),
-        "policy_supported": len(expected), "positive_expectancy": sum(x > 0 for x in expected),
+        "brier": float(brier), "log_loss": math.fsum(losses),
+        "bins": bins, "vs_fit_rate": comparison,
+        "policy_supported": payoffs["supported"], "positive_expectancy": payoffs["positive"],
+        "policy_payoffs": payoffs,
     }
 
 
@@ -395,6 +400,16 @@ def _save(path, record):
         Path(name).unlink(missing_ok=True)
 
 
+_SCORING = "policy-payoffs-v2"
+
+
+def review_manifest(manifest: Path) -> dict:
+    """Review a single local input without creating a checkpoint or returning its rows."""
+    trial = _read(manifest)
+    declaration, pins = _pins(trial)
+    return {**review_trial(trial), "evidence_id": _digest([declaration, pins]), "scoring_version": _SCORING}
+
+
 def review_file(manifest: Path, checkpoint: Path) -> dict:
     """Single-writer local review. Keep frozen decisions and all prior review summaries."""
     from .study import _outside_forecast_book
@@ -421,22 +436,61 @@ def review_file(manifest: Path, checkpoint: Path) -> dict:
                 raise ValueError("Checkpoint or trial declaration changed")
             matured = _resume(trial, pins, saved)
             history = saved["history"]
-            if pins == saved["pins"]:
+            if saved.get("scoring_version", _SCORING) != _SCORING:
+                raise ValueError("Unknown trial scoring version")
+            # Older checkpoints used rounded expected returns. Recalculate
+            # once on the same evidence, retaining the original score history.
+            if pins == saved["pins"] and "scoring_version" in saved:
                 # Advancing the cutoff closes empty dates even when no score changes.
                 if trial["as_of"] > saved["as_of"]:
                     _save(checkpoint, {**saved, "as_of": trial["as_of"]})
                 return {**_FLAGS, "status": "unchanged", "reused": True, "matured": 0,
-                        "evidence_id": evidence_id, "last_review": trial["as_of"]}
+                        "evidence_id": evidence_id, "scoring_version": _SCORING, "last_review": trial["as_of"]}
         report = review_trial(trial)
         scores = None
         if report["outer"]:
             scores = {field: {k: report["outer"][field][k] for k in
-                              ("completed", "wins", "brier", "log_loss", "policy_supported")}
+                              ("completed", "wins", "brier", "log_loss", "policy_supported", "positive_expectancy")}
                       for field in ("net", "double_net")}
         history.append({"evidence_id": evidence_id, "review_id": _digest(report), "scores": scores,
+                        "scoring_version": _SCORING,
                         **{k: report[k] for k in ("as_of", "status", "blockers", "support")}})
         _save(checkpoint, {"declaration": declaration, "pins": pins,
-                           "as_of": trial["as_of"], "history": history})
-        return {**report, "reused": False, "matured": matured, "evidence_id": evidence_id}
+                           "as_of": trial["as_of"], "history": history, "scoring_version": _SCORING})
+        return {**report, "reused": False, "matured": matured, "evidence_id": evidence_id,
+                "scoring_version": _SCORING}
     finally:
         lock.unlink()
+
+
+def write_trial_demo(output: Path, market: str) -> dict:
+    """Fictional two-week decision spacing with five weekday sessions to settlement."""
+    from datetime import timedelta
+
+    from .demo import _PROFILES
+    from .study import _outside_forecast_book
+
+    if market not in _PROFILES:
+        raise ValueError("Unknown fictional market")
+    venue = _PROFILES[market][0]
+
+    def day(index, offset=0):
+        return (date(2018, 1, 8) + timedelta(days=14 * index + offset)).isoformat()
+
+    rows = []
+    for i in range(180):
+        for j, score in enumerate((0.8, 0.85, 0.9, 0.95, 0.55, 0.5)):
+            # The policy-stage band at 0.8 breaks even at 0.8 for normal
+            # fees and 0.9 for doubled fees. Outer outcomes vary separately.
+            win = (i + j) % 2 == 0 if i < 100 else (7 * i + 3 * j) % 13 < 9
+            rows.append({"date": day(i), "ticker": f"{venue}:SPL{j:02d}", "probability": score if i >= 75 else None,
+                         "state": "completed", "end": day(i, 7), "known": day(i, 8),
+                         "net": 0.02 if win else -0.08, "double_net": 0.01 if win else -0.09})
+    trial = {"format": 1, "kind": "synthetic", "trial": "demo-v1", "policy": "fixed-five",
+             "model": "fictional-score", "source": "weekday-example", "exchange": venue,
+             "horizon_sessions": 5, "registered_on": day(-1), "as_of": day(179, 8),
+             "starts": dict(zip(_STAGES, map(day, (0, 50, 75, 100, 180)), strict=True)), "rows": rows}
+    _outside_forecast_book(output)
+    with output.open("xb") as stream:
+        stream.write(_encode(trial) + b"\n")
+    return {"synthetic": True, "exchange": venue, "rows": len(rows), "manifest": str(output)}

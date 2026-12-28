@@ -74,15 +74,36 @@ def check_price_direction(sale):
 
 
 def check_fixed_sale(row, gross, net, change):
-    """Bounds for booked positions with explicit quantities and income-inclusive gross cash."""
+    """Reconcile income-inclusive cash with the available purchase and sale evidence."""
     same = row["day"] == row["entry_day"]
+    # Income is nonnegative and an ex-date at the opening precedes entry.
+    _require((gross > 0 or not row["sale_rise"]) and (not same or (gross > 0) == row["sale_rise"]),
+             "Gross cash conflicts with sale direction")
+    if "exit_quantity" not in row:
+        # Older records may omit split-adjusted quantities. A later sale
+        # cannot be compared to the purchase per share in that case.
+        if not same:
+            return
+        row = dict(row, exit_quantity=row["quantity"])
     _require(not same or row["quantity"] == row["exit_quantity"], "Share count changed on the entry session")
+    check_price_direction(row)
+    buy_low, buy_high = (v * row["quantity"] for v in _bounds(row["entry"]))
+    sell_low, sell_high = (v * row["exit_quantity"] for v in _bounds(row["exit"]))
+    # Both legs use one quote scale. For a nonzero return the inferred
+    # debit includes between zero and the entire bill in purchase fees.
+    small, large = Fraction(1, 10**9), Fraction(10**9)
+    if net:
+        low, high = _bounds(float(abs(change)))
+        small = max(small, (abs(net) / high - (gross - net)) / buy_high)
+        large = min(large, abs(net) / low / buy_low)
+    delta_low, delta_high = sell_low - buy_high, sell_high - buy_low
+    _require(small <= large and gross >= min(delta_low * small, delta_low * large)
+             and (not same or gross <= max(delta_high * small, delta_high * large)),
+             "Gross cash conflicts with booked prices and fees")
     if row["reason"] == "stop":
         # The stop starts strictly below the opening. Splits preserve its
         # total and a dividend reduces it by the amount of the credit.
-        buy = _bounds(row["entry"])[1] * row["quantity"]
-        sell = _bounds(row["exit"])[0] * row["exit_quantity"]
-        _require(gross < 0 and not row["sale_rise"] and sell * (1 + min(_SLIPS)) < buy * (1 - min(_SLIPS)),
+        _require(gross < 0 and not row["sale_rise"] and sell_low * (1 + min(_SLIPS)) < buy_high * (1 - min(_SLIPS)),
                  "Fixed stop conflicts with the purchase")
     elif row["reason"] == "target":
         # Raw target exceeds the purchase. Slippage can still turn a narrow
@@ -91,7 +112,7 @@ def check_fixed_sale(row, gross, net, change):
         _require(gross >= 0 or gross > -max(_SLIPS) * (net / change),
                  "Target loss exceeds the maximum sale slippage")
         if same:
-            _require(_bounds(row["exit"])[1] > _bounds(row["entry"])[0] * (1 - max(_SLIPS)),
+            _require(sell_high > buy_low * (1 - max(_SLIPS)),
                      "Opening-session proceeds conflict with the target")
 
 

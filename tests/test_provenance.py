@@ -49,7 +49,7 @@ class ImplementationTests(unittest.TestCase):
                     "market_coverage", "outcome_links", "exit_history", "trade_bars", "proposal_volume", "purchase_checks",
                     "screen_forecasts", "slot_screen", "slot_metrics", "slot_review", "slot_marks", "slot_costs", "slot_stress",
                     "entry_history", "entry_review", "quote_disputes",
-                    "lot_sensitivity",
+                    "lot_sensitivity", "policy_payoffs",
                     "action_audit", "action_scenario",
                     "calendar_worksheet", "renames", "rename_history", "rename_metrics"}
         self.assertTrue(expected <= names)

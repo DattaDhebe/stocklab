@@ -136,6 +136,8 @@ class BookOutputTests(unittest.TestCase):
         missing = self.case.root / "no-input"
         for args in (
             ("review-trial", "--manifest", missing, "--checkpoint", self.book / "checkpoint"),
+            ("review-trial", "--manifest", missing, "--trial-dashboard", self.book / "trial.html"),
+            ("demo", "--format", "trial", "--output", self.book / "trial.json"),
             ("extend-evidence", "--base", missing, "--batch", missing, "--output", self.book / "data"),
             ("collect", missing, "--output", self.book / "data"),
             ("replay-intraday", "--input", missing, "--output", self.book / "minutes"),

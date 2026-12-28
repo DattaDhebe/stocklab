@@ -30,6 +30,40 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
             subprocess.check_output([*CLI, "screen", *self.snapshot, "--limit", "3"], timeout=30)
         )
 
+    async def test_probability_trial_is_read_only_and_separate_from_the_screen(self):
+        async def cli(*args):
+            return json.loads(await asyncio.to_thread(subprocess.check_output, [*CLI, *args], timeout=45))
+
+        path = Path(self.snapshot[1]).with_name("trial.json")
+        await cli("demo", "--format", "trial", "--market", "uk", "--output", str(path))
+        raw = path.read_bytes()
+        expected = await cli("review-trial", "--manifest", str(path))
+        self.assertEqual(expected["exchange"], "XLON")
+        self.assertFalse(expected["calibration_verified"])
+        self.assertEqual(expected["outer"]["net"]["policy_payoffs"]["zero"], 80)
+        self.assertEqual(path.read_bytes(), raw)
+        args = [*CLI[1:], "serve", *self.snapshot, "--trial-manifest", str(path)]
+        async with stdio_client(StdioServerParameters(command=CLI[0], args=args)) as streams, \
+                ClientSession(*streams) as client:
+            await client.initialize()
+            tools = {t.name: t for t in (await client.list_tools()).tools}
+            tool = tools["review_trial"]
+            self.assertTrue(tool.annotations.readOnlyHint)
+            self.assertFalse(tool.annotations.openWorldHint)
+            self.assertEqual(tool.inputSchema["properties"], {})
+            self.assertIn("evidence_id", tool.outputSchema["required"])
+            for field in ("break_even_probability", "policy_payoffs", "wins_lost", "positive_expectancy"):
+                self.assertIn(field, json.dumps(tool.outputSchema))
+            self.assertEqual(path.read_bytes(), raw)
+            path.unlink()
+            for _ in range(2):
+                result = await client.call_tool("review_trial", {})
+                self.assertFalse(result.isError)
+                self.assertEqual(result.structuredContent, expected)
+            screen = await client.call_tool("screen_stocks", {"limit": 3})
+            self.assertEqual(screen.structuredContent, self.expected)
+            self.assertFalse(path.exists())
+
     async def test_archived_ranking_is_fixed_at_startup_and_separate_from_the_screen(self):
         async def cli(*args):
             return json.loads(await asyncio.to_thread(subprocess.check_output, [*CLI, *args], timeout=45))

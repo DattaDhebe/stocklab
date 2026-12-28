@@ -85,7 +85,7 @@ def parser():
                                           "quotes", "risk", "risk-sizing", "risk-trades", "risk-volume",
                                           "risk-correlation", "entry-review", "sales", "forecast-sales", "sale-chain",
                                           "sale-approvals", "minute-panel", "renames", "market-replay",
-                                          "slot-replay", "bonus-replay", "paired-replay", "ranking"),
+                                          "slot-replay", "bonus-replay", "paired-replay", "ranking", "trial"),
                       default="csv")
     minutes = commands.add_parser("audit-intraday", help="Verify a recorded setup against local minute bars")
     minutes.add_argument("--input", type=Path, required=True)
@@ -125,7 +125,9 @@ def parser():
                            help="Check delayed forecast corrections without changing rankings")
     trial = commands.add_parser("review-trial", help="Check frozen forecasts and label maturity")
     trial.add_argument("--manifest", required=True, type=Path)
-    trial.add_argument("--checkpoint", required=True, type=Path)
+    destination = trial.add_mutually_exclusive_group()
+    destination.add_argument("--checkpoint", type=Path, help="Record the review and skip unchanged evidence")
+    destination.add_argument("--trial-dashboard", type=Path, help="Write a new offline probability review")
     ordering = commands.add_parser("review-ranking", help="Audit same-date ordering and missing sales")
     ordering.add_argument("--manifest", required=True, type=Path)
     ordering.add_argument("--ranking-dashboard", type=Path, help="Create a new offline HTML comparison")
@@ -232,6 +234,7 @@ def parser():
                              help="Enable a read-only historical comparison on a configured horizon book")
             sub.add_argument("--outcomes", type=Path, help="Separate historical outcome and training receipts to audit")
             sub.add_argument("--ranking-manifest", type=Path, help="Preload a separate archived ranking comparison")
+            sub.add_argument("--trial-manifest", type=Path, help="Preload a separate frozen probability trial")
         if name in {"review-reactions", "serve"}:
             sub.add_argument("--reaction-limit", type=int, help="Latest 0 to 100 groups per sample (default 20)")
         if name in {"review-sales", "serve"}:
@@ -423,7 +426,7 @@ def parser():
 
 
 def run(args):
-    for name in ("output", "checkpoint", "pick_dashboard", "order_dashboard", "ranking_dashboard"):
+    for name in ("output", "checkpoint", "pick_dashboard", "order_dashboard", "ranking_dashboard", "trial_dashboard"):
         if (output := getattr(args, name, None)) is not None:
             _outside_forecast_book(output)
     if args.command == "prepare-forecasts":
@@ -434,6 +437,9 @@ def run(args):
                                         "paired-replay")
         if args.compress and not forecast_demo:
             raise ValueError("Use --compress with a forecast book demo")
+        if args.format == "trial":
+            from .validation import write_trial_demo
+            return write_trial_demo(args.output, args.market)
         if args.format == "ranking":
             from .ranking import write_ranking_demo
             return write_ranking_demo(args.output, args.market)
@@ -520,8 +526,14 @@ def run(args):
         from .direction import review_direction
         return review_direction(args.manifest, recent_errors=args.recent_errors)
     if args.command == "review-trial":
-        from .validation import review_file
-        return review_file(args.manifest, args.checkpoint)
+        from .validation import review_file, review_manifest
+        if args.checkpoint is not None:
+            return review_file(args.manifest, args.checkpoint)
+        report = review_manifest(args.manifest)
+        if args.trial_dashboard is not None:
+            from .trial_dashboard import write_trial_dashboard
+            write_trial_dashboard(report, args.trial_dashboard)
+        return report
     if args.command == "review-ranking":
         from .ranking import review_ranking
         report = review_ranking(args.manifest)
@@ -754,7 +766,12 @@ def run(args):
             if args.ranking_manifest:
                 from .ranking import review_ranking
                 ranking = review_ranking(args.ranking_manifest)
+            trial = None
+            if args.trial_manifest:
+                from .validation import review_manifest
+                trial = review_manifest(args.trial_manifest)
             return serve(market, evaluate(market, args.snapshot) if args.snapshot else None,
+                         trial=trial,
                          forecast_review=forecast_review, capacity_enabled=args.forecast_capacity,
                          history=history, quotes=quotes, horizon_replay=comparison, reactions=reactions, sales=sales,
                          risk=risk, renames=renames, market_context=args.market_context,

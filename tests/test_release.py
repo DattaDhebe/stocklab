@@ -103,6 +103,16 @@ class ReleaseTests(unittest.TestCase):
                 self.assertNotIn(str(self.root), json.dumps(report, allow_nan=False))
         self.assertEqual(originals, {p: p.read_bytes() for p in self.root.rglob("*") if p.is_file()})
 
+    def test_every_shipped_module_is_accepted_in_a_complete_wheel(self):
+        # Test the full file inventory, including views and agent entry points
+        # that intentionally do not affect the replay fingerprint.
+        for path in Path(provenance.__file__).parent.glob("*.py"):
+            self.entries["stock_pick_lab/" + path.name] = path.read_bytes()
+        self.build()
+        report = verify_release(self.record, self.wheel)
+        self.assertTrue(report["record_matches_wheel"])
+        self.assertTrue(report["installed_matches_record"])
+
     def test_changed_minute_evaluator_is_detected_without_execution(self):
         self.entries["stock_pick_lab/intraday.py"] = b"raise AssertionError('minute audit executed')\n"
         self.build()

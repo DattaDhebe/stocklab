@@ -23,6 +23,53 @@ def sale(offset, net, charges=".5", *, ticker="XNAS:A", issuer="ALPHA", reason="
 
 
 class HorizonAccountMetricsTests(unittest.TestCase):
+    def test_entry_session_cannot_invent_income_even_without_an_exit_quantity(self):
+        row = sale(0, "1e-25", reason="target")
+        row["day"] = row["entry_day"]
+        for extra in ({}, {"exit_quantity": 10}):
+            for change in ({"exit": 99.99, "sale_rise": False},
+                           {"exit": 100., "sale_rise": False},
+                           {"exit": 100.01}, {"exit": 101.}):
+                disputed = {**row, **extra, **change}
+                with self.subTest(extra=extra, change=change), self.assertRaises(ValueError):
+                    sales_summary([disputed])
+                with self.assertRaises(ValueError):
+                    compare_sales([row], [disputed])
+            self.assertEqual(sales_summary([{**row, **extra}])["wins"], 1)
+
+    def test_gross_cannot_undercut_the_split_adjusted_gain(self):
+        for net in ("-1", "-.5", "-.49"):
+            # Twenty shares sold for 51 each against ten bought at 100.
+            row = dict(sale(0, net), exit_quantity=20, exit=51., sale_rise=True)
+            with self.subTest(net=net), self.assertRaises(ValueError):
+                sales_summary([row])
+        # Income earned after purchase may add to a price gain or offset a drop.
+        for price in (51., 49.):
+            row = dict(sale(0, "22"), exit_quantity=20, exit=price, sale_rise=price > 50)
+            self.assertEqual(sales_summary([row])["wins"], 1)
+        older = dict(sale(0, "-.5"), exit=101., sale_rise=True)
+        with self.assertRaises(ValueError):
+            sales_summary([older])
+
+    def test_full_debit_can_be_lost_but_never_more(self):
+        for extra in ({}, {"exit_quantity": 10}):
+            row = {**sale(0, "-1000", "500"), **extra}
+            self.assertEqual(sales_summary([row])["mean_net_return_pct"], -100.)
+            with self.assertRaises(ValueError):
+                sales_summary([dict(row, net_return=Decimal("-1.00000000000000000000001"))])
+
+    def test_exact_cash_overrides_rounded_price_ties_and_fee_cancellations(self):
+        for net, expected in (("1e-80", "wins"), ("0", "breakeven"), ("-1e-80", "losses")):
+            for charges in ("0", ".5"):
+                row = dict(sale(0, net, charges, reason="target"), exit_quantity=10)
+                row["day"] = row["entry_day"]
+                with localcontext(prec=3) as ctx:
+                    ctx.traps[Inexact] = True
+                    self.assertEqual(sales_summary([row])[expected], 1)
+        for net in ("1e-400", "-1e-400"):
+            with self.assertRaises(ValueError):
+                sales_summary([sale(0, net, "0")])
+
     def test_issuer_contribution_follows_a_rename_but_keeps_a_reassigned_ticker_separate(self):
         rows = [sale(0, "10", ticker="XNAS:OLD"), sale(7, "8", ticker="XNAS:NEW"),
                 sale(14, "-6", ticker="XNAS:OLD", issuer="BETA")]

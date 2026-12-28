@@ -5,6 +5,28 @@ five-session study. It reviews an external model's calibration and rejects
 overlapping label dates. It cannot authenticate the input, fit a model, publish
 predictions or change the screener.
 
+## Try a fictional trial
+
+With the development version installed, run these commands in a new directory.
+
+```sh
+stocklab demo --format trial --market uk --output trial.json
+stocklab review-trial --manifest trial.json --trial-dashboard trial.html
+```
+
+Open `trial.html` offline. The dashboard shows how often the forecasts
+were right, how many fills earned money, and whether the gains covered
+the losses. The shaded bands show uncertainty around the observed win rates.
+The dashed 80% line marks a research question. The example uses invented
+weekday sessions and returns. Choosing `us`, `india` or `japan` changes
+the exchange and symbols on the same numerical example.
+
+For JSON alone, omit `--trial-dashboard`. A read-only review leaves the
+manifest unchanged. To track later updates, use `--checkpoint` in a
+separate invocation. Keep the original data and any checkpoints private.
+
+## Try a trial with missing evidence
+
 Save this small example as `trial.json` in a **private directory**. Run the command
 twice. The first review reports insufficient evidence. The second skips scoring
 and returns `unchanged`.
@@ -100,6 +122,37 @@ Paired intervals use 300 circular moving-block bootstrap draws for each of
 block length. The 95% percentile intervals require 80 complete dates and no
 missing pairs. These intervals leave out selection bias and repeated testing.
 
+## When does a forecast cover its costs?
+
+Read `outer.net.policy_payoffs`. Start with `completed`, then subtract
+`below_cutoff` and `unsupported` to get `supported`. An unfilled order
+stays outside all of those counts. Within supported fills, `positive`,
+`zero` and `negative` describe **estimated** returns.
+
+In the fictional trial, earlier winners in the highest probability band
+earned 2% on average. Other fills lost 8% on average. An 80% forecast
+therefore breaks even. A gain requires a higher probability. If doubled
+fees leave winners with 1% and increase the average loss to 9%, the
+break-even probability rises to 90%. StockLab uses exact fractions for
+the comparison, even when the displayed values round to a tie.
+
+For each policy band, `break_even_probability` equals the magnitude of
+the mean non-win divided by the difference between the two means.
+Unsupported bands have a null threshold. Earlier policy dates provide
+the weights and payoffs. Later outer outcomes play no role in that estimate.
+
+| Question | Where to look |
+| --- | --- |
+| Which expectations were positive? | `outer.net.policy_payoffs.bands` gives counts by forecast band with its earlier sample size and break-even probability. |
+| How did those fills turn out? | `outer.net.policy_payoffs.realized.positive` shows actual wins, flat fills, losses, dates and the mean fractional return per fill. Empty groups have null rates. |
+| Did these same fills survive doubled costs? | Read `double_cost` inside the same group. `wins_lost` includes former wins that broke even. |
+| Which estimates stay positive if we change the policy payoffs too? | `outer.double_net.policy_payoffs` uses doubled costs on the earlier policy observations and recomputes the groups using unchanged forecasts. |
+
+The group means give each completed fill equal weight. They exclude unfilled
+orders and do not represent a shared account. A high win rate can coexist
+with a negative mean return. Review the full cohort, cost sensitivity and
+uncertainty before drawing conclusions about any subset.
+
 ## Resume locally
 
 Point the same command at the complete updated manifest. Keep original rows
@@ -109,6 +162,10 @@ removed decisions or revised parameters require a separate study. An update
 recomputes the affected trial, retaining earlier evidence IDs, support,
 blockers and score summaries. A later cutoff without new evidence closes
 the intervening dates to backfills and skips the calculations.
+On the first review of a checkpoint created before `policy-payoffs-v2`,
+StockLab keeps the existing history and appends one recalculation with
+the new scoring method. The evidence ID stays the same for unchanged
+observations. This recalculation adds no independent evidence.
 The checkpoint uses local checksums and a
 single-writer lock. After an interruption verify the original evidence and
 that no writer is active before clearing a leftover `.lock` file.

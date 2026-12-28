@@ -29,6 +29,7 @@ For a corrected headline, compare `pick_stocks(basis="reports", compare_sessions
 
 ## Compare picks
 
+- When `review_trial()` is configured, report its own venue, dates, kind and blockers. Separate estimated positive returns from actual wins in `outer.net.policy_payoffs.realized.positive`. Use that group's `double_cost` for identical fills. Report sample size, mean return and uncertainty. Never transfer archived probabilities to the live screen.
 - Use `review_risk()` only when configured and the user explicitly requests a paper account review. Never retrieve balances for a general screen. Reply in the user's language and preserve qualified tickers, currencies and dates.
 - Report the original trigger in `first_breach_details` separately from each source's worst observed decline in `drawdown_history`. With `opening_equity_missing`, withhold daily loss and new position sizing. A rebound cannot clear a prior suspension.
 - Report damaged refusal times from `entry_history.malformed_clocks` and the cutoff in `last_consumed_at`. A later receipt alone cannot refresh a trade. Keep existing loss limits visible.

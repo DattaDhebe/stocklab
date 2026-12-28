@@ -163,6 +163,18 @@ Try asking the agent the following question.
 > how many closed after costs? Show both cost assumptions and explain how
 > much cash remained exposed. Which results still lack an exit price?
 
+To inspect a [frozen probability trial](validation.md#try-a-fictional-trial),
+add `--trial-manifest trial.json` to the server startup arguments. The
+read-only `review_trial()` tool returns the startup review. It accepts no
+file paths or other arguments. Restart the server to use a different trial.
+Report its own exchange, cutoff, evidence kind and blockers separately
+from the stock screen. A trial cannot supply probabilities for current picks.
+
+> On the frozen trial, how many fills had a positive estimated return,
+> how many actually earned money, and what was their mean return? Keep
+> the original group fixed and double the fees. Show the lost wins and
+> explain whether the group still earned money on average.
+
 For an [archived comparison](ranking.md), add `--ranking-manifest saved-ranks.json`
 to the server startup arguments. Restart to load a new revision. The
 read-only `review_ranking()` tool takes no arguments. Its archive can have

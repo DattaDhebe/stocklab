@@ -12,7 +12,7 @@ from .economics import _SKIPS
 from .evidence import _day, _label, _require
 from .horizon_metrics import _check_exit
 from .replay import _wilson
-from .sale_integrity import _INCOMPLETE, check_fixed_sale, check_price_direction
+from .sale_integrity import _INCOMPLETE, check_fixed_sale
 
 _DATES = ("signal_date", "entry_day", "day")
 _CHANGES = ("quantity", "entry_day", "day", "reason", "entry", "exit", "sale_rise", "net_pnl", "charges")
@@ -83,14 +83,11 @@ def _read(sales, venues, issuers):
                  and type(row.get("sale_rise")) is bool
                  and all(type(row.get(k)) in (float, int) and 0 < row[k] <= float_info.max for k in ("entry", "exit")),
                  "Invalid completed sale details")
-        if "exit_quantity" in row:
-            check_price_direction(row)
         net, gross, charges, net_return = (_amount(row.get(k)) for k in
                                            ("net_pnl", "gross_pnl", "charges", "net_return"))
-        _require(charges >= 0 and gross - charges == net and (net > 0) == (net_return > 0)
+        _require(charges >= 0 and gross - charges == net and net_return >= -1 and (net > 0) == (net_return > 0)
                  and (net < 0) == (net_return < 0), "Inconsistent sale amounts")
-        if "exit_quantity" in row:
-            check_fixed_sale(row, gross, net, net_return)
+        check_fixed_sale(row, gross, net, net_return)
         if "repriced" in row:
             # This optional comparison prices the same fills. It cannot carry
             # an alternative order disposition or stand in for a second sale.

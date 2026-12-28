@@ -5,6 +5,7 @@ import math
 import tempfile
 import unittest
 from datetime import date, timedelta
+from fractions import Fraction
 from pathlib import Path
 from unittest.mock import patch
 
@@ -45,6 +46,91 @@ def pending(row):
 
 
 class TrialTests(unittest.TestCase):
+    def test_supported_break_even_is_never_positive_expectancy(self):
+        for venue in ("NSE", "XNAS", "XLON", "XTKS"):
+            with self.subTest(venue=venue):
+                trial = example(venue)
+                for row in trial["rows"]:
+                    if row["probability"] is not None:
+                        row.update(probability=0.8)
+                        row["net"] = row["double_net"] = 0.02 if row["ticker"].endswith("0") else -0.08
+                outer = review_trial(trial)["outer"]
+                for field in ("net", "double_net"):
+                    # p = 4/5 and a non-win costs exactly four wins.
+                    self.assertEqual(outer[field]["policy_supported"], 80)
+                    self.assertEqual(outer[field]["positive_expectancy"], 0)
+                    self.assertEqual(outer[field]["wins"], 40)
+                json.dumps(outer, allow_nan=False)
+
+    def test_payoff_sign_uses_equal_dates_and_unrounded_payoffs(self):
+        trial = example()
+        for row in list(trial["rows"]):
+            if row["probability"] is not None:
+                row.update(probability=0.8)
+            if day(60) <= row["date"] < day(80):
+                gain = 0.01 if row["date"] < day(70) else 0.03
+                row["net"] = row["double_net"] = gain if row["ticker"].endswith("0") else -0.08
+                if row["date"] >= day(70):
+                    # Twice as many observations on each larger-gain date.
+                    trial["rows"].append(dict(row, ticker=row["ticker"] + "B"))
+        price = next(r for r in trial["rows"] if r["date"] == day(60) and r["net"] > 0)
+        for move, expected in ((0.009999999999999998, 0), (0.01, 0), (0.010000000000000002, 80)):
+            with self.subTest(move=move):
+                price.update(net=move, double_net=0.009999999999999998)
+                outer = review_trial(trial)["outer"]
+                self.assertEqual(outer["net"]["positive_expectancy"], expected)
+                self.assertEqual(outer["double_net"]["positive_expectancy"], 0)
+
+    def test_reported_bin_means_keep_frozen_probabilities_on_their_side_of_each_cutoff(self):
+        for index in range(1, 5):
+            edge = index / 5
+            for p, band in ((math.nextafter(edge, 0), index - 1), (edge, index)):
+                with self.subTest(p=p):
+                    trial = example()
+                    for row in trial["rows"]:
+                        if row["probability"] is not None:
+                            row["probability"] = p
+                    bins = review_trial(trial)["outer"]["net"]["bins"]
+                    self.assertEqual(bins[band]["completed"], 80)
+                    self.assertEqual(bins[band]["mean_probability"], p)
+
+    def test_brier_gap_against_exact_fitting_rate_survives_identical_displays(self):
+        trial = example()
+        for row in list(trial["rows"]):
+            if row["date"] < day(20) and row["net"] == 0:
+                trial["rows"].append(dict(row, ticker="XTKS:002"))
+            if row["date"] >= day(80):
+                row["probability"] = 0.3333333333333333
+        # The fit wins once in every three fills. Every outer date has
+        # one win and one non-win under normal fees, and two stressed losses.
+        outer = review_trial(trial)["outer"]
+        c, p = Fraction(1, 3), Fraction("0.3333333333333333")
+        self.assertEqual(outer["fit_rate"], float(p))
+        self.assertEqual(outer["net"]["vs_fit_rate"]["mean_excess"], float((p - c) * (p + c - 1)))
+        self.assertEqual(outer["double_net"]["vs_fit_rate"]["mean_excess"], float((p - c) * (p + c)))
+
+        # +0.24 and nearly -0.24 display as equal magnitudes on two dates.
+        # The other dates match the new baseline exactly.
+        for row in trial["rows"]:
+            if row["date"] < day(40) and row["ticker"].endswith("2"):
+                row["net"] = 0.01 if row["date"] < day(20) else 0
+            if row["date"] >= day(80):
+                row["probability"] = {day(80): 0.7, day(81): 0.10000000000000002}.get(row["date"], 0.5)
+        outer = review_trial(trial)["outer"]
+        self.assertEqual(outer["fit_rate"], 0.5)
+        remainder = (Fraction("0.10000000000000002")**2 - Fraction(1, 100)) / 40
+        self.assertEqual(outer["double_net"]["vs_fit_rate"]["mean_excess"], float(remainder))
+
+    def test_doubled_cost_check_uses_the_same_decimal_values_as_the_payoff(self):
+        trial = example()
+        # A mixed integer and float comparison uses the nearest binary
+        # representation of 1e23, below the amount published in JSON.
+        trial["rows"][-1].update(net=10**23 - 1, double_net=1e23)
+        with self.assertRaisesRegex(ValueError, "Doubling costs"):
+            review_trial(trial)
+        trial["rows"][-1].update(net=1e23, double_net=10**23)
+        self.assertEqual(review_trial(trial)["status"], "diagnostic_only")
+
     def test_fitting_rate_uses_exact_date_weights_before_classifying_both_cost_cases(self):
         trial = example()
         trial["starts"]["calibration"] = day(49)

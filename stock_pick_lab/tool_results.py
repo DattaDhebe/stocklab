@@ -55,6 +55,95 @@ class BreadthHistory(_Fields):
     details: list[BreadthInput]
 
 
+class PayoffBand(_Fields):
+    lower: float
+    upper: float
+    completed: int
+    dates: int
+    supported: bool
+    mean_win: float | None
+    mean_nonwin: float | None
+    break_even_probability: float | None
+    positive: int
+    negative: int
+    zero: int
+
+
+class RealizedFills(_Fields):
+    completed: int
+    dates: int
+    wins: int
+    flat: int
+    losses: int
+    hit_rate_pct: float | None
+    mean_return: float | None
+    positive_mean: bool | None
+
+
+class RepricedFills(RealizedFills):
+    wins_lost: int
+
+
+class NormalFills(RealizedFills):
+    double_cost: RepricedFills
+
+
+class PolicyPayoffs(_Fields):
+    cutoff: float
+    completed: int
+    unfilled: int
+    below_cutoff: int
+    unsupported: int
+    supported: int
+    positive: int
+    negative: int
+    zero: int
+    bands: list[PayoffBand]
+    realized: dict[str, NormalFills | RealizedFills]
+
+
+class TrialScores(_Fields):
+    completed: int
+    wins: int
+    hit_rate_pct: float
+    brier: float
+    log_loss: float
+    hypothesis_pct: int
+    wilson_95_pct: list[float]
+    classification: dict
+    policy_supported: int
+    positive_expectancy: int
+    policy_payoffs: PolicyPayoffs
+
+
+class TrialComparison(_Fields):
+    net: TrialScores
+    double_net: TrialScores
+    fit_rate: float
+    fit_predicts_win: bool
+
+
+class TrialReview(_Fields):
+    scoring_version: str
+    evidence_id: str
+    status: Literal["diagnostic_only", "insufficient_evidence"]
+    kind: Literal["synthetic", "historical", "forward", "paper"]
+    trial: str
+    exchange: str
+    as_of: str
+    horizon_sessions: Literal[5]
+    model: str
+    policy: str
+    support: dict
+    blockers: list[str]
+    outer: TrialComparison | None
+    limitations: list[str]
+    probability_available: Literal[False]
+    automatic_promotion: Literal[False]
+    calibration_verified: Literal[False]
+    source_verified: Literal[False]
+
+
 class OutcomeReview(_Fields):
     kind: Literal["outcome_review"]
     historical_only: Literal[True]

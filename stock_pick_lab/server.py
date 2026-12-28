@@ -12,7 +12,8 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
           sales: dict | None = None, minute_replay: dict | None = None, feedback_index=None,
           quantity_index=None, forecast_review: dict | None = None, capacity_enabled: bool = False,
           risk: dict | None = None, renames: dict | None = None, market_context: bool = False,
-          breadth_context: bool = False, outcomes: dict | None = None, ranking: dict | None = None) -> None:
+          breadth_context: bool = False, outcomes: dict | None = None, ranking: dict | None = None,
+          trial: dict | None = None) -> None:
     try:
         from mcp.server.fastmcp import FastMCP
         from mcp.types import ToolAnnotations
@@ -66,6 +67,19 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
             For version 2, report delays and unfilled stress cases from timing separately.
             """
             return saved_outcomes
+
+    if trial is not None:
+        saved_trial = schema.TrialReview.model_validate(trial).model_copy(deep=True)
+
+        @server.tool(annotations=readonly)
+        def review_trial() -> schema.TrialReview:
+            """Review a separate five-session trial from startup using its own venue and cutoff.
+
+            Check blockers before reading outer scores. Distinguish policy_payoffs.positive
+            (estimated) from realized.positive.wins (observed). Compare double_cost on
+            those same fills. These diagnostics cannot approve a model or score active picks.
+            """
+            return saved_trial
 
     if ranking is not None:
         saved_ranking = schema.ArchivedRanking.model_validate(ranking)
