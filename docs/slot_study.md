@@ -31,6 +31,8 @@ args = ["--evidence", demo["evidence"], "--selector", demo["selector"],
 report = lab("replay-horizons", *args, "--order-dashboard", "slots.stocklab.html")
 screen = report["funded"]["slot_screen"]["swing"]
 print(screen["reviewed"], screen["feasible"], screen["slots"])
+for cohort, counts in screen["choices"].items():
+    print(cohort, counts["order_only"], counts["membership_changed"], counts["membership_dates"])
 for case in report["funded"]["scenarios"]:
     if case["horizon"] == "swing":
         lower = case["slot_sales"]["affordable"]["below_top_three"]
@@ -59,6 +61,29 @@ example has one completed purchase from a lower rank under doubled
 costs and zero under normal costs. Neither count measures a cost advantage.
 Switch the demo to `uk` for an example where some purchases lack a known
 exit and the complete account comparison is withheld.
+
+## Preview a different ranking
+
+With `--slot-study`, `funded.slot_screen[horizon].choices` compares two ways
+to fill three slots from the same affordable candidates. One keeps screen
+order. The other ranks by highest projected cash gain in local currency,
+using exact amounts and breaking ties by screen rank. Each feasible candidate
+has a `gain_rank` in the details, even beyond third place. Others have `null`.
+This preview uses ordinary costs even for the doubled-cost scenario.
+It runs before funding and produces no trades or account results.
+
+Read `all` without a split. With `--split-on`, `earlier` covers signals
+before that date and `later` starts on it. Each group reports integer counts.
+
+- `dates` includes recorded signal dates whose offers can be reconstructed,
+  even empty lists. `eligible` sums feasible candidates across those dates.
+- `priority_dates` counts dates with at least two candidates.
+  `membership_dates` counts dates with more than three. If it is zero,
+  nobody could be replaced. Otherwise zero `membership_changed` means the
+  same stocks stayed on the list despite alternatives. Their order can change.
+- `list_changed` counts dates with either a reshuffle of the same names
+  (`order_only`) or different names (`membership_changed`).
+  `replacements` totals the new names across dates.
 
 ## What the replay knows
 

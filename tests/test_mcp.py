@@ -47,6 +47,10 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
             tool = next(t for t in (await client.list_tools()).tools if t.name == "replay_horizons")
             self.assertTrue(tool.annotations.readOnlyHint)
             self.assertIn("slot_review", tool.outputSchema["required"])
+            fields = tool.outputSchema["$defs"]["SlotChoices"]["required"]
+            self.assertTrue({"membership_dates", "order_only", "replacements"} <= set(fields))
+            self.assertIn("gain_rank", tool.description)
+            self.assertIn("all", expected["funded"]["slot_screen"]["swing"]["choices"])
             self.assertEqual(tool.inputSchema["properties"], {})
             result = await client.call_tool(tool.name, {})
             self.assertFalse(result.isError)

@@ -271,6 +271,67 @@ def _slot_counts(row, maximum=None):
     return n, completed, _count(row["wins"], completed)
 
 
+_CHOICE_STYLE = """
+.slot-preview{margin:16px 0}
+.slot-columns{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:24px;align-items:center}
+.slot-columns .distribution{height:18px;gap:2px}
+.slot-columns .reordered{background:#4665d4}
+.slot-key{display:flex;gap:5px 16px;flex-wrap:wrap;font-size:13px;margin-top:9px}
+.slot-columns .metric b{font-size:26px}
+@media(max-width:760px){.slot-columns{grid-template-columns:minmax(0,1fr);gap:0}}
+@media print{.slot-preview{print-color-adjust:exact;-webkit-print-color-adjust:exact}}
+"""
+
+
+def _slot_preview(case, screen, currency):
+    """Compare up to three names on the same isolated budget before any account is funded."""
+    choices = screen.get(case["horizon"], {}).get("choices")
+    if choices is None:
+        return ""
+    title = ('<section class="slot-preview"><div class="line"><h3>Three slots by projected gain</h3>'
+             '<span class="pill">Preview only</span></div>')
+    row = choices.get(case["cohort"])
+    if row is None:
+        return title + '<p>Preview unavailable for this group of dates.</p></section>'
+    dates = _count(row["dates"], _count(case["planned_dates"]))
+    priority = _count(row["priority_dates"], dates)
+    membership = _count(row["membership_dates"], priority)
+    changed = _count(row["list_changed"], priority)
+    different = _count(row["membership_changed"], membership)
+    reordered = _count(row["order_only"], changed)
+    replacements = _count(row["replacements"], 3 * different)
+    # Each date with four or more choices needs at least one name outside
+    # the three slots. Every additional replacement needs another candidate.
+    eligible = _count(row["eligible"], None if membership else dates + 2 * priority)
+    if (changed != reordered + different or replacements < different
+            or eligible < 2 * priority + 2 * membership + replacements - different
+            or screen.get("preliminary_costs", "normal") != "normal" or screen.get("reserves_cash", False) is not False):
+        raise ValueError("Inconsistent slot preview")
+    coverage = f"{dates:,} of {case['planned_dates']:,} planned dates reviewed"
+    note = ('<p class="hint">Each stock is priced alone at ordinary costs, even in doubled-cost scenarios. '
+            'This preview comes before shared funding and measures no investment outcomes.</p></section>')
+    if not priority:
+        status = "No eligible stocks" if dates else "No dates reviewed"
+        if eligible:
+            status = "No date had two eligible stocks to reorder"
+        return title + f"<p>{status} · {coverage}.</p>" + note
+    bars, legend = [], []
+    for label, key, n in (("Unchanged", "unavailable", priority - changed), ("Order only", "reordered", reordered),
+                          ("Different members", "allowed", different)):
+        if n:
+            bars.append(f'<i class="{key}" style="width:{100 * n / priority:.5f}%"></i>')
+        legend.append(f'<span><i class="key {key}"></i>{label} <b>{n:,}</b></span>')
+    swaps = "1 replacement" if replacements == 1 else f"{replacements:,} replacements"
+    return title + f"""<p>Compare the first three affordable stocks in screen order with the same pool
+ranked by highest projected net gain in {escape(currency)}. Exact ties keep screen rank.</p>
+<div class="slot-columns"><div><div class="metric"><b>{changed:,} of {priority:,}</b>
+<strong>lists changed</strong></div><p>{eligible:,} eligible stock appearances · {coverage}.
+The bar covers dates with at least two choices.</p></div><div>
+<div class="distribution" aria-hidden="true">{''.join(bars)}</div><div class="slot-key">{''.join(legend)}</div>
+<p>{membership:,} dates with more than three choices · {swaps}</p></div></div>
+{note}"""
+
+
 def _slot_panel(case, currency):
     if "slot_sales" not in case:
         return ""
@@ -544,7 +605,7 @@ The selected account keeps its original quantities. {intro}</p>
 </div>{replay}</div></section>"""
 
 
-def _panel(case, name, currency, benchmark, first):
+def _panel(case, name, currency, benchmark, first, preview=""):
     order, book = case["order_review"][name], case[name]
     if (order["reconciled"] is not True or order["completed"] != book["sales"]["completed"]
             or order["considered"] != book["considered"] or order["reserved"] != book["reserved"]
@@ -565,6 +626,7 @@ def _panel(case, name, currency, benchmark, first):
 <div class="line"><h2>{heading}</h2>{badge}</div><p>{escape(span)}</p>{warning}
 <div class="grid">{_flow(order)}{_performance(case, book, benchmark)}</div>
 {_market_panel(case, name, currency)}
+{preview}
 {_slot_panel(case, currency)}
 {_action_panel(case, currency)}
 <div class="cards">{_orders(order, book)}{_costs(order)}{_sales(book['sales'], currency)}</div>
@@ -943,12 +1005,15 @@ def _page(report):
     kind = "Synthetic or mixed inputs" if context["data_kind"] == "synthetic_or_mixed" else "Unverified local inputs"
     caption = escape(f"{context['exchange']} · As of {context['as_of']} · Starting cash "
                      f"{_number(funded['initial_cash'])} {currency}")
-    panels = "".join(_panel(case, name, currency, benchmark, i == 0 and name == names[0])
+    previews = [_slot_preview(case, funded.get("slot_screen") or {}, currency) for case in cases]
+    panels = "".join(_panel(case, name, currency, benchmark, i == 0 and name == names[0], previews[i])
                      for i, case in enumerate(cases) for name in names)
     study = funded.get("account_dependence")
     if study is not None:
         panels += _dependence(study, currency)
     style = _STYLE + (_DEPENDENCE_STYLE if study is not None else "")
+    if any(previews):
+        style += _CHOICE_STYLE
     if any("lot_test" in order for case in cases for order in case["order_review"].values()):
         style += _LOT_STYLE
     if any(case.get("action_audit") for case in cases):

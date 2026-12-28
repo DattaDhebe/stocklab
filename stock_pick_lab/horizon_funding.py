@@ -495,7 +495,7 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
         _require(isinstance(slot_history, ForecastHistory) and tuple(schedule) == slot_history.planned_indexes
                  and slot_history.study_capital == capital and original_span == slot_history.horizon_calendar_sessions,
                  "Use the original screen schedule, calendar and capital")
-        slots = SlotScreen(detail_limit)
+        slots = SlotScreen(detail_limit, split_on=options.split_on)
         methods += LISTS[1:]
     days = tuple(market.evidence._source.calendar)
     if market_filter or breadth_gap:

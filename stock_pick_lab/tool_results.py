@@ -95,6 +95,33 @@ class SlotChecks(_Fields):
     status: Literal["failed", "insufficient_evidence", "met_in_sample"]
 
 
+class SlotChoices(_Fields):
+    dates: int
+    eligible: int
+    priority_dates: int
+    membership_dates: int
+    list_changed: int
+    order_only: int
+    membership_changed: int
+    replacements: int
+
+
+class SlotHorizon(_Fields):
+    dates: int
+    feasible: int
+    choices: dict[Literal["all", "earlier", "later"], SlotChoices]
+    details: list[dict]
+
+
+class SlotScreen(_Fields):
+    digest: str
+    preliminary_costs: Literal["normal"]
+    reserves_cash: Literal[False]
+    gain_preview: dict
+    swing: SlotHorizon
+    positional: SlotHorizon
+
+
 class ActionAudit(_Fields):
     policy: Literal["bonus-high-v1"]
     digest: str

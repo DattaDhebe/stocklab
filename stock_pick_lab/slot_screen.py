@@ -1,6 +1,8 @@
 """Freeze three historical lists at one decision, before allocation or the next opening."""
 
 from collections import Counter
+from copy import deepcopy
+from decimal import Decimal
 from hashlib import sha256
 
 from .economics import _cash_arithmetic, _size
@@ -11,7 +13,30 @@ from .sale_labels import _plain
 from .snapshot import _encode
 
 LISTS = ("original", "qualified", "affordable")
-POLICY = "preselection-costs-v1"
+POLICY = "preselection-costs-v2"
+
+
+def _choices():
+    return dict.fromkeys(("dates", "eligible", "priority_dates", "membership_dates", "list_changed",
+                          "order_only", "membership_changed", "replacements"), 0)
+
+
+def _preview(counts, gains):
+    """Compare the same feasible pool before any shared cash or portfolio constraints."""
+    # Ranks identify the immutable screen rows. Stable sorting preserves ties,
+    # including when two different forecasts imply the same gain after costs.
+    ranked = sorted(gains, key=gains.get, reverse=True)
+    original, preview = list(gains)[:3], ranked[:3]
+    added = len(set(preview).difference(original))
+    counts["dates"] += 1
+    counts["eligible"] += len(gains)
+    counts["priority_dates"] += len(gains) >= 2
+    counts["membership_dates"] += len(gains) > 3
+    counts["list_changed"] += preview != original
+    counts["order_only"] += preview != original and not added
+    counts["membership_changed"] += added > 0
+    counts["replacements"] += added
+    return {rank: i for i, rank in enumerate(ranked, 1)}
 
 
 def _proposal(view, row, terms, initial):
@@ -30,12 +55,15 @@ def _proposal(view, row, terms, initial):
 class SlotScreen:
     """Keep one full decision digest and bounded examples, independent of account scenarios."""
 
-    def __init__(self, limit):
+    def __init__(self, limit, split_on=None):
         self.limit = limit
+        self.split_on = split_on
+        cohorts = ("all",) if split_on is None else ("earlier", "later")
         self.digest = sha256()
         self.summary = {
             name: {"dates": 0, "reviewed": 0, "positive": 0, "feasible": 0, "original_positive": 0,
                    "reasons": Counter(), "slots": Counter(dict.fromkeys(LISTS, 0)), "details": [],
+                   "choices": {key: _choices() for key in cohorts},
                    "sizing_limits": Counter(), "from_below_third": Counter(dict.fromkeys(LISTS, 0))}
             for name in HORIZONS}
 
@@ -47,6 +75,8 @@ class SlotScreen:
         day = str(view.as_of)
         self.digest.update(_encode([day, name, len(pool)]) + b"\n")
         offers = {k: [] for k in LISTS}
+        start = len(summary["details"])
+        gains = {}
         for rank, source in enumerate(pool, 1):
             _require(source["screen_rank"] == rank, "Changed screen order")
             estimate = source["horizons"][name]
@@ -74,13 +104,15 @@ class SlotScreen:
                         summary["sizing_limits"][limit] += 1
                     if not reason:
                         summary["feasible"] += 1
+                        gains[rank] = Decimal(gain)
                         reason = "slot_limit"
                         if len(offers["affordable"]) < 3:
                             slots["affordable"] = len(offers["affordable"]) + 1
                             reason = "selected"
             for key, slot in slots.items():
                 if slot is not None:
-                    offers[key].append(dict(row, rank=slot))
+                    # A later comparison may modify its own nested forecast.
+                    offers[key].append(dict(deepcopy(row), rank=slot))
                     summary["slots"][key] += 1
                     summary["from_below_third"][key] += rank > 3
             detail = {"signal_date": day, "ticker": row["ticker"], "issuer": row["issuer"], "screen_rank": rank,
@@ -98,12 +130,20 @@ class SlotScreen:
             a.get(k, missing) == b.get(k, missing) and type(a.get(k)) is type(b.get(k))
             for a, b in zip(offers["original"], original, strict=True) for k in fields),
             "Original offers differ from the reconstructed screen")
+        cohort = "all" if self.split_on is None else "earlier" if view.as_of < self.split_on else "later"
+        ranks = _preview(summary["choices"][cohort], gains)
+        self.digest.update(_encode([cohort, list(ranks)]) + b"\n")
+        for detail in summary["details"][start:]:
+            detail["gain_rank"] = ranks.get(detail["screen_rank"])
         return offers
 
     def report(self):
         return {"policy": POLICY, "digest": self.digest.hexdigest(), "preliminary_costs": "normal",
                 "reserves_cash": False, "tail_estimates": "historical_reconstruction",
+                "gain_preview": {"sort": "projected_net_cash_desc", "tie_break": "screen_rank",
+                                 "slots": 3, "changes_orders": False},
                 **{name: {**row, "slots": dict(row["slots"]), "reasons": dict(row["reasons"]),
+                          "choices": deepcopy(row["choices"]), "details": deepcopy(row["details"]),
                           "from_below_third": dict(row["from_below_third"]),
                           "sizing_limits": dict(row["sizing_limits"]),
                           "omitted": row["reviewed"] - len(row["details"])}

@@ -44,6 +44,12 @@ class SlotReplayTests(unittest.TestCase):
         self.assertFalse(study["verified_accuracy"])
         self.assertEqual(study["slot_review"]["swing"]["status"], "insufficient_evidence")
         self.assertFalse(hidden["funded"]["slot_screen"]["swing"]["details"])
+        for horizon in ("swing", "positional"):
+            screen = study["funded"]["slot_screen"][horizon]
+            self.assertEqual(screen["choices"], hidden["funded"]["slot_screen"][horizon]["choices"])
+            counts = screen["choices"]["all"]
+            self.assertEqual((counts["dates"], counts["eligible"]), (screen["dates"], screen["feasible"]))
+            self.assertIn("gain_rank", screen["details"][0])
         for case, control in zip(study["funded"]["scenarios"], base["funded"]["scenarios"], strict=True):
             for key in ("original", "confirmed", "difference", "last_common_close"):
                 self.assertEqual(case[key], control[key])
@@ -88,6 +94,14 @@ class SlotReplayTests(unittest.TestCase):
             args = arguments(Path(tmp), "india")
             result = cli("replay-horizons", *args, "--slot-study", "--funded-horizons", "--split-on", "2025-08-25")
         review = result["slot_review"]
+        for horizon in ("swing", "positional"):
+            screen = result["funded"]["slot_screen"][horizon]
+            self.assertEqual(set(screen["choices"]), {"earlier", "later"})
+            self.assertEqual(sum(c["eligible"] for c in screen["choices"].values()), screen["feasible"])
+            self.assertEqual(sum(c["dates"] for c in screen["choices"].values()), screen["dates"])
+            for case in result["funded"]["scenarios"]:
+                if case["horizon"] == horizon:
+                    self.assertEqual(screen["choices"][case["cohort"]]["dates"], case["planned_dates"])
         primary = review["swing"]
         self.assertEqual(primary["passed"] + primary["failed"] + primary["unknown"], 10)
         self.assertEqual(review["positional"]["unknown"], 10)

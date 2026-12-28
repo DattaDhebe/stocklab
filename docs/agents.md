@@ -163,6 +163,12 @@ Try asking the agent the following question.
 > how many closed after costs? Show both cost assumptions and explain how
 > much cash remained exposed. Which results still lack an exit price?
 
+For a [ranking preview](slot_study.md#preview-a-different-ranking), ask
+how often sorting by projected cash gain changed only the order or
+replaced a name. In `funded.slot_screen[horizon].choices`, compare
+`membership_changed` with `membership_dates` for each group. If the latter
+is zero, no replacement was possible. Keep this preview separate from sales.
+
 For the [bonus issue example](slot_study.md#when-the-share-count-changes), ask
 the agent to count distinct events in `slot_review.action_audit`, show both
 price changes and explain what the account actually booked. Require a

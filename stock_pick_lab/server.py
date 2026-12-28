@@ -280,8 +280,10 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
                                          breadth_review=(schema.HistoricalReview, ...),
                                          breadth_history=(schema.BreadthHistory, ...))
         if "slot_review" in horizon_replay:
+            funded = create_model("SlotFunding", __base__=replay_schema.model_fields["funded"].annotation,
+                                  slot_screen=(schema.SlotScreen, ...))
             replay_schema = create_model("Slots" + replay_schema.__name__, __base__=replay_schema,
-                                         slot_review=(schema.SlotReview, ...))
+                                         funded=(funded, ...), slot_review=(schema.SlotReview, ...))
         saved_replay = replay_schema.model_validate(horizon_replay)
 
         @server.tool(annotations=readonly)
@@ -305,6 +307,8 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
             on the same sales in breadth_matches. This estimate never changes the live shortlist.
             For slot_review compare original, qualified and affordable. Use funded.slot_screen for refusals
             and slot_sales for lower-ranked purchases. Later ranks use reconstructed historical estimates.
+            Check choices for dates with alternatives and membership changes. The gain_rank preview uses
+            ordinary costs before funding. Never count it as a simulated order or a realized return.
             Use slot_review.action_audit to count distinct bonus events. Hypothetical proceeds never
             settle a halted account, verify a sale or supply a training label.
             For gross_correction, check gross_review and compare gross_fit against spaced. Inspect

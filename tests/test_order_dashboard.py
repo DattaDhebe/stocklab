@@ -42,6 +42,17 @@ def _lot_report(mode="closed"):
     return report
 
 
+def _slot_report():
+    report = _report()
+    funded = report["funded"]
+    funded["scenarios"][0]["planned_dates"] = 4
+    choices = {"dates": 4, "eligible": 15, "priority_dates": 3, "membership_dates": 2,
+               "list_changed": 2, "order_only": 1, "membership_changed": 1, "replacements": 2}
+    funded["slot_screen"] = {"preliminary_costs": "normal", "reserves_cash": False, "swing": {
+        "choices": {"all": choices}, "details": [{"ticker": "PRIVATE_CHOICE", "issuer": "PRIVATE_COMPANY"}]}}
+    return report
+
+
 class OrderDashboardTests(unittest.TestCase):
     def setUp(self):
         directory = TemporaryDirectory()
@@ -53,6 +64,57 @@ class OrderDashboardTests(unittest.TestCase):
         self.assertIsNone(write_order_dashboard(report, self.path))
         self.assertEqual(report, original)
         return self.path.read_text(encoding="utf-8")
+
+    def test_slot_preview_shows_changes_before_funding_at_the_same_ordinary_costs(self):
+        report = _slot_report()
+        cases = report["funded"]["scenarios"]
+        cases.append(dict(cases[0], costs="doubled"))
+        html = self.render(report)
+        text = " ".join(_Page(html).text)
+        for label in ("Three slots by projected gain", "Preview only", "alone at ordinary costs",
+                      "15 eligible", "Order only", "Different members", "2 replacements"):
+            self.assertEqual(text.count(label), 2, label)
+        for raw in ("PRIVATE_CHOICE", "PRIVATE_COMPANY", "XNAS:007.A"):
+            self.assertNotIn(raw, html)
+
+    def test_slot_preview_matches_the_cohort_and_distinguishes_empty_from_missing(self):
+        report = _slot_report()
+        choices = report["funded"]["slot_screen"]["swing"]["choices"]
+        choices["earlier"] = dict(dict.fromkeys(choices["all"], 0), dates=2)
+        case = report["funded"]["scenarios"][0]
+        case.update(cohort="earlier", planned_dates=2)
+        for cohort, label in (("earlier", "No eligible stocks"), ("later", "Preview unavailable")):
+            self.path = self.path.with_name(cohort + ".html")
+            case["cohort"] = cohort
+            text = " ".join(_Page(self.render(report)).text)
+            self.assertIn(label, text)
+            self.assertNotIn("15 eligible", text)
+        del report["funded"]["slot_screen"]["swing"]["choices"]
+        self.path = self.path.with_name("legacy.html")
+        self.assertNotIn("Three slots by projected gain", self.render(report))
+
+    def test_slot_preview_needs_two_stocks_to_measure_an_unchanged_list(self):
+        report = _slot_report()
+        row = report["funded"]["slot_screen"]["swing"]["choices"]["all"]
+        row.update(eligible=3, priority_dates=0, membership_dates=0, list_changed=0, order_only=0,
+                   membership_changed=0, replacements=0)
+        text = " ".join(_Page(self.render(report)).text)
+        self.assertIn("No date had two eligible stocks", text)
+        self.assertNotIn("0 of 0", text)
+        row["priority_dates"] = 1
+        self.path = self.path.with_name("unchanged.html")
+        text = " ".join(_Page(self.render(report)).text)
+        self.assertIn("0 of 1", text)
+        self.assertIn("0 replacements", text)
+
+    def test_slot_preview_rejects_inconsistent_totals(self):
+        for field, value in (("eligible", True), ("priority_dates", 5), ("membership_dates", 4),
+                             ("membership_changed", 3), ("list_changed", 1), ("replacements", 4)):
+            report = _slot_report()
+            report["funded"]["slot_screen"]["swing"]["choices"]["all"][field] = value
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                write_order_dashboard(report, self.path)
+            self.assertFalse(self.path.exists())
 
     def test_lot_test_uses_only_aggregate_history_and_distinguishes_zero(self):
         report = _lot_report()
