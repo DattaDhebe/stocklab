@@ -1,4 +1,4 @@
-# StockLab
+<h1 id="stocklab"><img src="./docs/assets/stocklab-logo.svg" width="34" height="34" alt=""> StockLab</h1>
 
 **Free, open-source stock research for people and AI agents.** See which stocks passed the screen, what changed since the last forecast and how the picks compared with a benchmark after costs. Runs locally with Python 3.11+. MIT licensed. No account or broker connection required.
 
