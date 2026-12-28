@@ -24,6 +24,7 @@ from .quantity_accounts import QuantityAudit, check_inputs
 from .quantity_metrics import attach_stress
 from .research import protection_levels
 from .sale_labels import _plain
+from .slot_marks import MarkHistory, summarize_marks
 from .slot_screen import LISTS, SlotScreen
 from .validation import _digest
 
@@ -197,6 +198,8 @@ class _Pair:
         self.order_review = order_review
         self.filters = {k: MarketDecisions(k) for k in TIMINGS if k in methods}
         self.slots = {key: {} for key in LISTS} if "affordable" in methods else {}
+        self.marks = MarkHistory(_SLOT_PAIRS) if self.slots else None
+        self.last_signal = days[indexes[-1]]
         self.halts = {}
         self.books = {
             name: Account(capital, terms, allocation, stop == "adverse", notices,
@@ -252,6 +255,8 @@ class _Pair:
         self.common = self._common_close(day, _BASELINE, self.common)
         for pair, previous in self.common_by_pair.items():
             self.common_by_pair[pair] = self._common_close(day, pair, previous)
+        if self.marks is not None:
+            self.marks.observe(view, self.books)
         if i not in self.indexes:
             return
         gap = None
@@ -337,6 +342,7 @@ class _Pair:
         extra = {}
         if self.slots:
             from .slot_metrics import slot_sales
+            extra["slot_marks"] = self.marks.report(self.books, due=self.due, last_signal=self.last_signal)
             if self.halts:
                 control = self.books["original"].cash if accounts["original"]["complete"] else None
                 extra["action_audit"] = {k: price_halt(v, self.books[k].terms, control)
@@ -594,7 +600,8 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
         identity = _digest([identity, participation.report()["method"], participation.report()["digest"]])
     if slots is not None:
         screen = slots.report()
-        identity = _digest([identity, screen["policy"], screen["digest"]])
+        marks = summarize_marks(scenarios)
+        identity = _digest([identity, screen["policy"], screen["digest"], marks["digest"]])
         actions = summarize_actions(scenarios)
         if actions["halts"]:
             identity = _digest([identity, actions["policy"], actions["digest"]])
@@ -631,6 +638,7 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
         report["slot_screen"] = screen
         report["slot_review"] = slot_review(pairs, scenarios, split, options.notices is not None)
         report["slot_review"]["action_audit"] = actions
+        report["slot_review"]["mark_comparisons"] = marks
         if actions["halts"]:
             report["slot_review"]["limitations"].append(
                 "A bonus scenario assumes immediate delivery and sale at the slipped high, then idle cash. "

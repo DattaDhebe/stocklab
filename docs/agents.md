@@ -169,6 +169,12 @@ replaced a name. In `funded.slot_screen[horizon].choices`, compare
 `membership_changed` with `membership_dates` for each group. If the latter
 is zero, no replacement was possible. Keep this preview separate from sales.
 
+Ask the agent to [compare the last shared close](slot_study.md#compare-portfolios-before-a-price-goes-missing).
+Use `slot_marks` for the cutoff, excluded sessions, open positions and the
+contributions of shared, added and omitted purchases. Report unfinished
+comparisons separately from final returns, even when the cash difference
+can be estimated.
+
 For the [bonus issue example](slot_study.md#when-the-share-count-changes), ask
 the agent to count distinct events in `slot_review.action_audit`, show both
 price changes and explain what the account actually booked. Require a

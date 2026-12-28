@@ -53,6 +53,19 @@ def _slot_report():
     return report
 
 
+def _mark_report():
+    report = _report()
+    mark = {
+        "date": "2025-10-10", "sessions": 2, "excluded_sessions": 3, "settled": False,
+        "equity_change": "1.25", "matched_cash_change": None,
+        "shared": {"purchases": 1, "change": "-0.25"}, "added": {"purchases": 2, "change": "4.50"},
+        "omitted": {"purchases": 1, "change": "-3"},
+        "before": {"completed": 1, "open": 1}, "after": {"completed": 2, "open": 1},
+    }
+    report["funded"]["scenarios"][0]["slot_marks"] = {"affordable_vs_original": mark}
+    return report
+
+
 class OrderDashboardTests(unittest.TestCase):
     def setUp(self):
         directory = TemporaryDirectory()
@@ -64,6 +77,73 @@ class OrderDashboardTests(unittest.TestCase):
         self.assertIsNone(write_order_dashboard(report, self.path))
         self.assertEqual(report, original)
         return self.path.read_text(encoding="utf-8")
+
+    def test_partial_slot_comparison_uses_only_the_shared_close_and_aggregates(self):
+        report = _mark_report()
+        marks = report["funded"]["scenarios"][0]["slot_marks"]
+        marks["affordable_vs_original"]["shared"]["details"] = [{"ticker": "PRIVATE_MARK"}]
+        marks["qualified_vs_original"] = {"issuer": "PRIVATE_ISSUER"}
+        html = self.render(report)
+        for raw in ("PRIVATE_MARK", "PRIVATE_ISSUER", "XNAS:007.A", "CITY"):
+            self.assertNotIn(raw, html)
+        page = _Page(html)
+        bars = [attrs for tag, attrs in page.tags if tag == "i" and "left:" in attrs.get("style", "")]
+        self.assertEqual([b["class"] for b in bars], ["refused", "allowed", "refused"])
+        self.assertEqual(bars[1]["style"], "left:50.00000%;width:50.00000%")
+        text = " ".join(page.text)
+        for label in ("Affordable vs Original", "Last shared close", "2025-10-10", "2 sessions",
+                      "3 later sessions excluded", "Marked equity", "+1.25 USD", "1 sold", "2 sold",
+                      "1 still held", "Shared", "-0.25", "Added", "+4.50", "Omitted", "-3.00",
+                      "Partial comparison", "full return"):
+            self.assertIn(label, text)
+
+    def test_slot_marks_distinguish_settled_zero_missing_close_and_legacy(self):
+        report = _mark_report()
+        marks = report["funded"]["scenarios"][0]["slot_marks"]
+        row = marks["affordable_vs_original"]
+        row.update(settled=True, excluded_sessions=0, equity_change="0")
+        row["shared"]["change"] = "-1.5"
+        row["before"].update(completed=2, open=0)
+        row["after"].update(completed=3, open=0)
+        text = " ".join(_Page(self.render(report)).text)
+        self.assertIn("0.00 USD", text)
+        self.assertNotIn("Partial comparison", text)
+        self.assertNotIn("Conditional cash difference", text)
+        self.path = self.path.with_name("no-close.html")
+        marks["affordable_vs_original"] = None
+        self.assertIn("No shared close", self.render(report))
+        self.path = self.path.with_name("legacy.html")
+        del marks["affordable_vs_original"]
+        self.assertNotIn("Affordable vs Original", self.render(report))
+
+    def test_slot_marks_cash_difference_stays_conditional_for_identical_open_holdings(self):
+        report = _mark_report()
+        report["funded"]["scenarios"][0]["slot_marks"]["affordable_vs_original"]["matched_cash_change"] = "1.25"
+        text = " ".join(_Page(self.render(report)).text)
+        for label in ("Partial comparison", "Conditional cash difference", "identical future receipts"):
+            self.assertIn(label, text)
+
+    def test_later_target_sale_cannot_change_the_display_at_a_shared_close(self):
+        from stock_pick_lab.order_dashboard import _slot_marks
+        from tests.test_slot_marks import replay
+
+        html = _slot_marks(replay(), "USD")
+        self.assertEqual(html, _slot_marks(replay(target=True), "USD"))
+        for label in ("4 sessions", "12 later sessions excluded", "0 sold", "1 still held", "0.00 USD"):
+            self.assertIn(label, html)
+        self.assertNotIn("Conditional cash difference", html)
+
+    def test_slot_marks_reject_unreconciled_amounts_and_invalid_clocks_or_counts(self):
+        for key, value in (("date", "2025-02-29"), ("sessions", 0), ("excluded_sessions", -1),
+                           ("equity_change", "1.2500000000000000000001"), ("settled", True),
+                           ("matched_cash_change", "1.50"),
+                           ("before", {"completed": 1, "open": 0}),
+                           ("shared", {"purchases": True, "change": "-0.25"})):
+            report = _mark_report()
+            report["funded"]["scenarios"][0]["slot_marks"]["affordable_vs_original"][key] = value
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                write_order_dashboard(report, self.path)
+            self.assertFalse(self.path.exists())
 
     def test_slot_preview_shows_changes_before_funding_at_the_same_ordinary_costs(self):
         report = _slot_report()

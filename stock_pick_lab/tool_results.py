@@ -136,8 +136,16 @@ class ActionAudit(_Fields):
     training_allowed: Literal[False]
 
 
+class MarkComparisons(_Fields):
+    policy: Literal["shortlist-shared-close-v1"]
+    digest: str
+    groups: list[dict]
+    training_allowed: Literal[False]
+
+
 class SlotReview(_Fields):
     action_audit: ActionAudit
+    mark_comparisons: MarkComparisons
     primary: Literal["swing"]
     review: Literal["first_close", "none"]
     split_on: str | None

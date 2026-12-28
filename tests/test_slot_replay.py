@@ -41,6 +41,15 @@ class SlotReplayTests(unittest.TestCase):
         self.assertNotIn("slot_review", base)
         self.assertNotEqual(study["evidence_id"], base["evidence_id"])
         self.assertEqual(study["funded"]["comparison_id"], hidden["funded"]["comparison_id"])
+        marks = study["slot_review"]["mark_comparisons"]
+        self.assertEqual(marks, hidden["slot_review"]["mark_comparisons"])
+        self.assertFalse(marks["training_allowed"])
+        self.assertEqual(len(marks["groups"]), 12)
+        for group in marks["groups"]:
+            self.assertEqual(group["cohort"], "all")
+            self.assertEqual(group["settings"], 1)
+            self.assertEqual(sum(group["settled"].values()) + sum(group["partial"].values())
+                             + group["unavailable"], group["settings"])
         self.assertFalse(study["verified_accuracy"])
         self.assertEqual(study["slot_review"]["swing"]["status"], "insufficient_evidence")
         self.assertFalse(hidden["funded"]["slot_screen"]["swing"]["details"])
@@ -94,6 +103,7 @@ class SlotReplayTests(unittest.TestCase):
             args = arguments(Path(tmp), "india")
             result = cli("replay-horizons", *args, "--slot-study", "--funded-horizons", "--split-on", "2025-08-25")
         review = result["slot_review"]
+        self.assertEqual(len(review["mark_comparisons"]["groups"]), 24)
         for horizon in ("swing", "positional"):
             screen = result["funded"]["slot_screen"][horizon]
             self.assertEqual(set(screen["choices"]), {"earlier", "later"})

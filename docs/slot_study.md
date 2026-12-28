@@ -150,6 +150,36 @@ For an agent, pass the same inputs and flags to `stocklab serve` with
 settings share observations. No scenario can verify forward accuracy,
 activate a model or authorize trading.
 
+## Compare portfolios before a price goes missing
+
+If one account loses a reliable price on Tuesday, the other might still
+sell on Friday. Use the **last shared close** to compare their values on
+the same date. A later sale cannot change the earlier comparison. The
+dashboard shows Affordable minus Original, with a breakdown by purchase.
+The CLI and agent also compare Qualified against Original and Affordable
+against Qualified.
+
+Read `case["slot_marks"]["affordable_vs_original"]` in the example below.
+A missing shared valuation gives `null`. A difference of `"0"` means the
+accounts had equal value. Amounts are decimal strings in the market's
+cash currency. Use the full precision when checking totals.
+
+| Field | What to check |
+| --- | --- |
+| `date`, `sessions`, `excluded_sessions` | The common window includes the first signal. Exclusions count later observed sessions in this scenario. |
+| `before`, `after` | Each side shows cash, marked equity, drawdown through this close, sold and open counts, and fees. |
+| `closed_net`, `open_change` | Add both to starting cash to recover equity. Open change includes price movement and settled income less entry charges. No exit fee is assumed on a holding. |
+| `shared`, `added`, `omitted` | Match signal date, listing and issuer even when ranks change. Omitted purchases enter with the opposite sign. Each group separates completed and open amounts. |
+| `equity_change` | Sum the three signed contributions. A positive value favors the first list in the comparison name. |
+| `matched_cash_change` | A separate conditional difference when both books stop with identical outstanding positions and histories after all scheduled decisions. It assumes identical future receipts. |
+
+When `settled` is false, keep the full return unknown. The date depends
+on later interruptions and cannot serve as an exit rule. In
+`slot_review.mark_comparisons.groups`, compare lead, deficit and tie
+counts by period, horizon, costs and list pair. `matched_cash` is a subset
+of `partial`. Each count describes a scenario, and many scenarios use
+the same prices.
+
 ## When the share count changes
 
 In this fictional example, the first three stocks cost too much for a
@@ -174,6 +204,9 @@ for case in report["funded"]["scenarios"]:
     if case["horizon"] == "swing":
         row = case["action_audit"]["affordable"]
         print(case["costs"], row["raw_change_pct"], row["adjusted_change_pct"], row["shortfall"])
+        mark = case["slot_marks"]["affordable_vs_original"]
+        if mark is not None:
+            print(mark["date"], mark["equity_change"], mark["after"]["open"], mark["settled"])
 ```
 
 Open **bonus.stocklab.html** and select **Swing**. Look for *Bonus issue*.

@@ -309,6 +309,8 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
             and slot_sales for lower-ranked purchases. Later ranks use reconstructed historical estimates.
             Check choices for dates with alternatives and membership changes. The gain_rank preview uses
             ordinary costs before funding. Never count it as a simulated order or a realized return.
+            Use slot_marks to attribute the difference at the last shared close. Report excluded sessions and
+            open holdings. Keep partial comparisons in mark_comparisons separate from completed returns.
             Use slot_review.action_audit to count distinct bonus events. Hypothetical proceeds never
             settle a halted account, verify a sale or supply a training label.
             For gross_correction, check gross_review and compare gross_fit against spaced. Inspect

@@ -365,6 +365,77 @@ Profit error compares the forecast and its training prior on the same closed sal
 An idle or incomplete account has no settled comparison.</p><div class="cards">{"".join(cards)}</div>"""
 
 
+_MARK_STYLE = """
+.slot-marks{margin:16px 0}
+.mark-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:24px;align-items:center;margin-top:12px}
+.mark-grid .metric b{font-size:26px}
+.mark-bars{padding:14px 16px;background:#f1f5fc;border-radius:13px;font-size:14px}
+.mark-axis{position:relative;background:#dce5f2;height:10px;border-radius:4px;margin:5px 0 10px}
+.mark-axis i{position:absolute;height:100%;border-radius:4px}
+.mark-axis:after{content:"";position:absolute;left:50%;top:-3px;height:16px;width:2px;background:#435876}
+@media(max-width:720px){.mark-grid{grid-template-columns:minmax(0,1fr);gap:12px}}
+@media print{.mark-bars{print-color-adjust:exact;-webkit-print-color-adjust:exact}}
+"""
+
+
+def _slot_marks(case, currency):
+    """Display only the common window. Later account totals may include different sales."""
+    marks = case.get("slot_marks") or {}
+    if "affordable_vs_original" not in marks:
+        return ""
+    title = '<section class="slot-marks"><h3>Affordable vs Original</h3>'
+    mark = marks["affordable_vs_original"]
+    if mark is None:
+        return title + '<p>No shared close. The equity difference is unavailable.</p></section>'
+    day = date.fromisoformat(mark["date"])
+    sessions, excluded = _count(mark["sessions"]), _count(mark["excluded_sessions"])
+    settled = mark["settled"]
+    if (str(day) != mark["date"] or type(settled) is not bool or (settled and excluded)
+            or not 1 <= sessions <= (day - date.fromisoformat(case["first_signal"])).days + 1):
+        raise ValueError("Invalid shared close")
+    groups = ("shared", "added", "omitted")
+    counts = {key: _count(mark[key]["purchases"]) for key in groups}
+    amounts = {key: _net(mark[key]["change"]) for key in groups}
+    change = _net(mark["equity_change"])
+    if (sum(map(Fraction, amounts.values())) != Fraction(change)
+            or any(not counts[k] and amounts[k] for k in groups)):
+        raise ValueError("Unreconciled marked equity change")
+    positions = []
+    for key, label, extra in (("before", "Original", "omitted"), ("after", "Affordable", "added")):
+        sold, held = _count(mark[key]["completed"]), _count(mark[key]["open"])
+        if sold + held != counts["shared"] + counts[extra] or settled and held:
+            raise ValueError("Inconsistent purchases at shared close")
+        positions.append((label, f"{sold:,} sold · {held:,} still held"))
+    unit = escape(currency)
+    scale = max(abs(Fraction(d)) for d in amounts.values()) or 1
+    bars = []
+    for key, amount in amounts.items():
+        offset = float(50 * Fraction(amount) / scale)
+        bars.append(f"""<div class="line"><span>{key.capitalize()} · {counts[key]:,}</span>
+<b>{_lot_cash(amount)}</b></div><div class="mark-axis" aria-hidden="true">
+<i class="{'refused' if amount < 0 else 'allowed'}"
+style="left:{50 + min(0, offset):.5f}%;width:{abs(offset):.5f}%"></i></div>""")
+    note = '<p class="hint">Both accounts settled.</p>'
+    if not settled:
+        note = ('<p class="warning"><b>Partial comparison.</b> Equity includes any holdings still open. '
+                'This difference cannot establish available cash, a completed sale or a full return.</p>')
+    if mark["matched_cash_change"] is not None:
+        difference = _net(mark["matched_cash_change"])
+        if (settled or not 0 < mark["before"]["open"] == mark["after"]["open"] <= counts["shared"]
+                or difference != change or day < date.fromisoformat(case["last_signal"])):
+            raise ValueError("Inconsistent conditional cash at shared close")
+        cash = _lot_cash(difference)
+        note += (f'<p><b>Conditional cash difference · {cash} {unit}</b>. '
+                 'Both accounts halted. This assumes identical future receipts on matching open holdings.</p>')
+    span = "1 session" if sessions == 1 else f"{sessions:,} sessions"
+    later = "1 later session" if excluded == 1 else f"{excluded:,} later sessions"
+    return title + f"""<p>Last shared close · {day} · {span} including the first signal · {later} excluded</p>
+<div class="mark-grid"><div><div class="metric"><b>{_lot_cash(change)} {unit}</b>
+<strong>Marked equity difference</strong></div>{_facts(positions)}</div>
+<div class="mark-bars">{''.join(bars)}<p class="hint">Purchase counts and contributions in {unit}.
+Zero is at the center. Right favors Affordable.</p></div></div>{note}</section>"""
+
+
 _ACTION_STYLE = """
 .bonus{margin:16px 0}
 .bonus-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,288px),1fr));gap:12px;margin:16px 0}
@@ -627,7 +698,7 @@ def _panel(case, name, currency, benchmark, first, preview=""):
 <div class="grid">{_flow(order)}{_performance(case, book, benchmark)}</div>
 {_market_panel(case, name, currency)}
 {preview}
-{_slot_panel(case, currency)}
+{_slot_panel(case, currency)}{_slot_marks(case, currency)}
 {_action_panel(case, currency)}
 <div class="cards">{_orders(order, book)}{_costs(order)}{_sales(book['sales'], currency)}</div>
 {_lot_panel(case, name, currency)}
@@ -1014,6 +1085,8 @@ def _page(report):
     style = _STYLE + (_DEPENDENCE_STYLE if study is not None else "")
     if any(previews):
         style += _CHOICE_STYLE
+    if any("affordable_vs_original" in (case.get("slot_marks") or {}) for case in cases):
+        style += _MARK_STYLE
     if any("lot_test" in order for case in cases for order in case["order_review"].values()):
         style += _LOT_STYLE
     if any(case.get("action_audit") for case in cases):
