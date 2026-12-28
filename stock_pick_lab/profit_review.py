@@ -189,17 +189,22 @@ def _compare(trial, control, complete, fit, accepted):
     return record, detail, training
 
 
+def _covered(comparison, period, years):
+    annual = comparison["by_signal_year"]
+    return not comparison[period]["annual_positive"]["incomplete_dates"] and all(
+        annual.get(str(year), {}).get("annual_positive", {}).get("paired") for year in years)
+
+
 def _verdict(reports, first):
     normal, doubled = (reports[k]["comparison"] for k in _COSTS)
     results = {}
     for key, years in (("main", range(first + 1, first + 4)), ("follow_up", (first + 4,))):
-        sample = normal[key]["annual_positive"]
-        observed = normal["by_signal_year"]
-        checks = dict(sample["checks"])
-        checks["higher_than_hold_doubled"] = doubled[key]["annual_positive"]["checks"]["higher_than_hold"]
-        # A shorter sample cannot pass on the strength of one good year.
-        checks["year_coverage"] = (True if all(observed.get(str(year), {}).get("annual_positive", {}).get("paired")
-                                                for year in years) else None)
+        checks = dict(normal[key]["annual_positive"]["checks"])
+        stress_complete = _covered(doubled, key, years)
+        advantage = doubled[key]["annual_positive"]["checks"]["higher_than_hold"]
+        # A partial sample can expose a failure but cannot establish an advantage.
+        checks["higher_than_hold_doubled"] = None if advantage is True and not stress_complete else advantage
+        checks["year_coverage"] = True if stress_complete and _covered(normal, key, years) else None
         results[key] = checks
     scores = [item for group in results.values() for item in group.values()]
     failed, unknown = scores.count(False), scores.count(None)

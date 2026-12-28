@@ -147,6 +147,54 @@ result. Only completed sales have `net_win`. Check
 Overlapping windows are included in `all`. Read [the outcome guide](shortlist.md)
 for the exact denominators.
 
+## Did a later price change the result?
+
+A provider can deliver a missing close on the next day or correct a price
+after the holding period ends. A forecast can therefore look better or worse
+when you rerun the review. The original probability and rank stay fixed.
+
+| Question | Known by each fifth decision | Known at the review cutoff |
+| --- | --- | --- |
+| How did non-overlapping picks do? | `due_date_comparison.disjoint` | `disjoint` |
+| What happens if dates overlap? | `due_date_comparison.all` | `all` |
+| What happened to this selection? | `due_date_outcomes` | `outcomes` |
+
+Use the same `review` object to inspect the complete non-overlapping sample.
+
+```python
+for cost in ("normal", "doubled"):
+    print(cost, review["outcome_revisions"]["disjoint"][cost])
+    for view in (review["due_date_comparison"], review):
+        sample = view["disjoint"]
+        print(sample["direction"][cost]["calls"]["brier"])
+        if sample["economics"] is None:
+            print(sample["economics_blocked_by"])
+        else:
+            print(sample["economics"][cost]["calls"]["net"])
+```
+
+Each cost schedule counts each mature selected listing once per date,
+even when several lists include it. `changed` counts any difference in
+the displayed grade, including timing. `direction_changed` includes moves
+to or from unknown. `newly_completed` and `no_longer_completed` count
+changes in sale availability. `net_win_flipped` requires a completed sale
+in both views and a switch between positive and nonpositive net profit.
+These counts can overlap. Display filters leave the totals unchanged.
+
+For example, if the fifth close arrives on day six, the scheduled view
+can still show an unresolved sale while the later view shows a win.
+That is one newly completed sale and zero win reversals. Check
+`revised_selection_outcomes` in `limitations` and trace the affected pick.
+The counts cover the four frozen lists. A change to an unselected score
+can still affect the broader `scored` direction statistics.
+
+For one stock, `last_mature.due_date` shows the scheduled grade if
+available. In `track_record.due_date`, compare `scored.changed` for
+direction changes with `calls.changed` for changes to execution status
+or net profit under each fee assumption. Existing filters continue to
+use the review-time fields. Both views rely on the supplied receipt
+history. They cannot establish independent custody or verified accuracy.
+
 ## Freeze the experiment
 
 Start with a [dated evidence file](evidence.md) for a completed base

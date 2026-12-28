@@ -653,6 +653,8 @@ def review_forecasts(market: EvidenceMarket, book: Path, study_id: str, *,
         limits.append("reservation_window_open")
     if gaps:
         limits.append("incomplete_decision_coverage")
+    if any(case["changed"] for case in results["outcome_revisions"]["all"].values()):
+        limits.append("revised_selection_outcomes")
     return {
         **results, **proof, "kind": "reserved_forecast_audit", "context": market.context(),
         "implementation": plan["implementation"],

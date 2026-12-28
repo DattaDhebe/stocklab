@@ -603,6 +603,15 @@ class ForecastSchedule(_Fields):
     economics: dict | None
 
 
+class ForecastSelection(_Fields):
+    ticker: str
+    issuer: str
+    probability: float
+    ranks: dict[str, int]
+    outcomes: dict | None
+    due_date_outcomes: dict | None
+
+
 class ForecastWindow(_Fields):
     signal_date: str
     entry_date: str
@@ -613,7 +622,7 @@ class ForecastWindow(_Fields):
     reservation_id: str | None
     shortlists: dict[str, list[str]] | None
     continuity: ForecastChange | None
-    selections: list[dict]
+    selections: list[ForecastSelection]
 
 
 class WindowAudit(_Fields):
@@ -623,12 +632,28 @@ class WindowAudit(_Fields):
     sha256: str
 
 
+class ForecastCutoffs(_Fields):
+    all: ForecastSchedule
+    disjoint: ForecastSchedule
+
+
+class OutcomeRevisions(_Fields):
+    compared: int
+    changed: int
+    direction_changed: int
+    newly_completed: int
+    no_longer_completed: int
+    net_win_flipped: int
+
+
 class ForecastReview(_Report):
     kind: Literal["reserved_forecast_audit"]
     study_id: str
     evidence_id: str
     reservation_set_id: str
     window_audit: WindowAudit
+    due_date_comparison: ForecastCutoffs
+    outcome_revisions: dict[str, dict[str, OutcomeRevisions]]
     all: ForecastSchedule
     disjoint: ForecastSchedule
     limitations: list[str]

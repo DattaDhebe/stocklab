@@ -89,8 +89,33 @@ class WindowAudit:
         self.counts = Counter()
         self.next_disjoint = 0
         self.last = -1
+        self.revisions = {
+            group: {case: {"compared": 0, "changed": 0, "direction_changed": 0, "newly_completed": 0,
+                           "no_longer_completed": 0, "net_win_flipped": 0} for case in _CASES}
+            for group in ("all", "disjoint")
+        }
 
-    def add(self, index, watch, reservation, grades, *, market, cases, mature, disjoint, still_open, continuity):
+    def _compare(self, current, scheduled, disjoint):
+        # One comparison per selected listing per signal, even across multiple arms.
+        for selection, original in zip(current, scheduled, strict=True):
+            _require(selection["ticker"] == original["ticker"], "Mismatched scheduled selection")
+            selection["due_date_outcomes"] = original["outcomes"]
+            if original["outcomes"] is None:
+                continue
+            for case in _CASES:
+                before, after = original["outcomes"][case], selection["outcomes"][case]
+                old, new = before["net_win"], after["net_win"]
+                for group in ("all", "disjoint") if disjoint else ("all",):
+                    counts = self.revisions[group][case]
+                    counts["compared"] += 1
+                    counts["changed"] += before != after
+                    counts["direction_changed"] += before["direction"] != after["direction"]
+                    counts["newly_completed"] += old is None and new is not None
+                    counts["no_longer_completed"] += old is not None and new is None
+                    counts["net_win_flipped"] += old is not None and new is not None and old != new
+
+    def add(self, index, watch, reservation, grades, *, market, cases, mature, disjoint, still_open, continuity,
+            due_market, due_grades):
         day, entry, end = (self.days[index + offset] for offset in (0, 1, HORIZON))
         decision = self.calendar[day].decision
         opening, maturity = self.calendar[entry].opening, self.calendar[end].decision
@@ -110,6 +135,16 @@ class WindowAudit:
             identifier = _digest(receipt)
             score_count = sum(p is not None for p in reservation["probabilities"].values())
         state = "recorded" if marker is not None else "open" if still_open else "missed"
+        period = self.days[index + 1:index + HORIZON + 1]
+        selections = _selections(watch, reservation, grades, mature, maturity, self.cutoff,
+                                 market=market, day=day, period=period, cases=cases)
+        if mature and reservation is not None:
+            _require(due_market.as_of == end and due_market.evidence.cutoff == maturity,
+                     "Expected the scheduled fifth decision")
+        scheduled = (selections if due_market is market and due_grades is grades else
+                     _selections(watch, reservation, due_grades, mature, maturity, maturity,
+                                 market=due_market, day=day, period=period, cases=cases))
+        self._compare(selections, scheduled, disjoint)
         window = {
             "signal_date": str(day), "decision_utc": _utc(decision), "complete_before_utc": _utc(deadline),
             "entry_date": str(entry), "entry_utc": _utc(opening),
@@ -119,9 +154,7 @@ class WindowAudit:
             "abstentions": len(watch) - score_count if score_count is not None else None,
             "shortlists": reservation["shortlists"] if reservation else None,
             "continuity": continuity,
-            "selections": _selections(watch, reservation, grades, mature, maturity, self.cutoff,
-                                      market=market, day=day, period=self.days[index + 1:index + HORIZON + 1],
-                                      cases=cases),
+            "selections": selections,
         }
         encoded = _encode(window)
         if disjoint:

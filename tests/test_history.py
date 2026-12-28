@@ -205,6 +205,66 @@ class HistoryTests(unittest.TestCase):
         self.assertFalse(result["automatic_promotion"])
         json.dumps(result, allow_nan=False)
 
+    def test_fifth_decision_grades_survive_revisions_without_changing_the_review_filter(self):
+        self.reserve(253, .75)
+        self.data["bars"].append(dict(self.data["bars"][516], close=120, low=119, revision=1,
+                                      received_at=self.data["sessions"][259]["open"]))
+        market = self.read(self.data).at(259).market(selector="full")
+        history = load_forecast_history(market, self.book, self.study)
+        last = history.last_mature(market, self.ticker)
+        track = history.track_record(market, self.ticker)
+        self.assertEqual(last["normal"]["result"], "loss")
+        self.assertIn("negative_call_net", track["review"]["reasons"])
+        self.assertEqual(last["due_date"]["cutoff"], market.at(258).cutoff.isoformat())
+        for cost, expected in (("normal", "win"), ("doubled", "loss")):
+            due = last["due_date"][cost]
+            self.assertEqual((due["direction"], due["correct"], due["result"]), ("rise", True, expected))
+            self.assertNotIn("execution", due)
+            self.assertEqual(last[cost]["direction"], "fall")
+            outcome = track["due_date"][cost]
+            self.assertEqual(outcome["scored"]["correct"], 1)
+            self.assertEqual(outcome["scored"]["changed"], 1)
+            self.assertEqual(outcome["calls"]["changed"], 1)
+            self.assertEqual(outcome["calls"]["wins"], int(expected == "win"))
+            self.assertEqual(outcome["calls"]["net"], due["net_pnl"])
+        self.assertFalse(pick_stocks(market, history=history, ticker=self.ticker,
+                                     prior_result="win")["matches"])
+
+    def test_first_receipt_after_maturity_leaves_original_prices_and_profit_unknown(self):
+        self.reserve(253, .7)
+        self.data["bars"][514]["received_at"] = self.data["sessions"][259]["open"]
+        market = self.read(self.data).at(259).market(selector="full")
+        history = load_forecast_history(market, self.book, self.study)
+        last = history.last_mature(market, self.ticker)
+        self.assertEqual(last["normal"]["result"], "win")
+        due = last["due_date"]["normal"]
+        self.assertEqual((due["direction"], due["result"]), ("unknown", "unresolved"))
+        self.assertIsNone(due["correct"])
+        self.assertIsNone(due["net_pnl"])
+        for case in history.track_record(market, self.ticker)["due_date"].values():
+            self.assertEqual(case["scored"]["unknown"], 1)
+            self.assertEqual(case["calls"]["completed"], 0)
+            self.assertEqual(case["calls"]["unresolved"], 1)
+            self.assertIsNone(case["calls"]["net"])
+
+    def test_custom_review_cutoff_cannot_move_the_scheduled_grading_clock(self):
+        from stock_pick_lab.shortlist import _due_market
+
+        decision = self.market.at(258).cutoff
+        late = decision + timedelta(seconds=1)
+        self.data["bars"].append(dict(self.data["bars"][516], close=120, low=119, revision=1,
+                                      received_at=late.isoformat()))
+        self.read(self.data)
+        path = self.root / "evidence.json"
+        view = load_evidence(path, self.days[258], late).market(selector="full")
+        self.assertEqual(view.series[self.ticker][self.days[258]].close, 120)
+        original = _due_market(view, 253)
+        self.assertEqual(original.evidence.cutoff, decision)
+        self.assertEqual(original.series[self.ticker][self.days[258]].close, 125.8)
+        early = load_evidence(path, self.days[258], decision - timedelta(seconds=1)).market(selector="full")
+        with self.assertRaises(ValueError):
+            _due_market(early, 253)
+
     def test_track_record_daily_missed_window_reserves_all_five_sessions(self):
         self.book = self.root / "daily"
         self.study = prepare_forecasts(self.view(252), self.book, 11, self.model,

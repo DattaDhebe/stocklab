@@ -170,6 +170,21 @@ class SaleHistoryTest(unittest.TestCase):
             self.assertIsNone(sale[name]["profit_correct"])
             self.assertIsNone(sale[name]["sale_rise_correct"])
 
+    def test_abstained_direction_has_independent_due_and_revised_sale_grades(self):
+        self.book.reserve(253, .7, .8, None)
+        data = deepcopy(self.case.data)
+        data["bars"].append(dict(data["bars"][516], close=120, low=119, revision=1,
+                                 received_at=data["sessions"][259]["open"]))
+        last = self.latest(259, data=data)
+        self.assertIsNone(last["due_date"]["normal"])
+        late = last["sale_forecast"]["normal"]
+        due = last["due_date"]["sale_forecast"]["normal"]
+        self.assertIs(late["net_win"], False)
+        self.assertIs(late["profit_correct"], False)
+        self.assertIs(due["net_win"], True)
+        self.assertIs(due["profit_correct"], True)
+        self.assertIs(due["sale_rise_correct"], True)
+
     def test_stopped_sale_does_not_inherit_the_recovered_fifth_close(self):
         self.book.reserve(253, .2, .7, .8)
         data = deepcopy(self.case.data)

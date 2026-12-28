@@ -225,6 +225,14 @@ snapshot. Set `--window-limit` or `--signal-date` at startup to focus the
 [window details](forecasts.md#trace-a-frozen-pick). Reload the server after
 new evidence arrives. The client cannot change the book or recording dates.
 
+> Compare each pick at the original fifth-session decision with today's
+> review. Under each fee assumption, count newly resolved sales and wins
+> that became losses or broke even. Include reversals in the other direction.
+> Show missing evidence before giving either rate.
+
+Read [how to compare decision dates](forecasts.md#did-a-later-price-change-the-result)
+to distinguish a correction from a new prediction.
+
 > Show the original rank and entry deadline for the last three recorded
 > signals. Did any correct price calls lose money? Show the stop, simulated
 > sale, costs and missing outcomes. Compare the two fee assumptions.

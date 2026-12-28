@@ -3,12 +3,15 @@
 import json
 import unittest
 from copy import deepcopy
+from datetime import date
 from fractions import Fraction
 from unittest.mock import patch
 
+from stock_pick_lab.exit_metrics import ExitMetrics
 from stock_pick_lab.horizon_sale import replay_sale
-from stock_pick_lab.profit_review import ProfitReview
+from stock_pick_lab.profit_review import ProfitReview, _verdict
 from tests import test_horizon_replay
+from tests.test_exit_metrics import offer
 from tests.test_horizon_sale import action, bar, history, inputs
 
 
@@ -27,6 +30,55 @@ def example(data, *, change=None, limit=10, **kwargs):
 
 def normal(data):
     return example(data)["details"][0]["normal"]
+
+
+class ProfitVerdictTests(unittest.TestCase):
+    def verdict(self, replacements):
+        reports = {}
+        for cost in ("normal", "doubled"):
+            metrics = ExitMetrics(2020)
+            for year in range(2021, 2025):
+                rows = [offer(-3, 3, .06, .02), offer(4, 1, -.03, .02)]
+                metrics.add(date(year, 6, 1), replacements.get((cost, year), rows))
+            reports[cost] = {"comparison": metrics.report()}
+        result = _verdict(reports, 2020)
+        self.assertEqual(result["passed"] + result["unknown"] + result["failed"], 20)
+        return result
+
+    def test_a_missing_year_of_doubled_pairs_cannot_pass_on_other_years(self):
+        self.assertEqual(self.verdict({})["passed"], 20)
+        missing = [offer(-3, None, .06, .02), offer(4, None, -.03, .02)]
+        result = self.verdict({("doubled", 2022): missing})
+        self.assertEqual(result["status"], "insufficient_evidence")
+        self.assertIsNone(result["checks"]["main"]["year_coverage"])
+        self.assertIsNone(result["checks"]["main"]["higher_than_hold_doubled"])
+        self.assertTrue(all(result["checks"]["follow_up"].values()))
+
+    def test_each_cost_needs_a_pair_in_every_signal_year(self):
+        for cost in ("normal", "doubled"):
+            for year, period in ((2022, "main"), (2024, "follow_up")):
+                with self.subTest(cost=cost, year=year):
+                    result = self.verdict({(cost, year): [offer(status="unfilled")]})
+                    self.assertIsNone(result["checks"][period]["year_coverage"])
+                    self.assertEqual(result["status"], "insufficient_evidence")
+
+    def test_a_partial_stress_year_cannot_establish_an_advantage_or_erase_a_failure(self):
+        missing = offer(4, None, -.03, .02)
+        cases = ((3, "insufficient_evidence", None), (-3, "failed", False), (-4, "failed", False))
+        for outcome, status, check in cases:
+            with self.subTest(outcome=outcome):
+                rows = [offer(-3, outcome, .06, .02), missing]
+                result = self.verdict({("doubled", 2024): rows})
+                self.assertIs(result["checks"]["follow_up"]["higher_than_hold_doubled"], check)
+                self.assertEqual(result["status"], status)
+
+    def test_unresolved_offers_and_known_refusals_have_different_coverage(self):
+        for cost in ("normal", "doubled"):
+            for state in ("unresolved", "skipped", "unfilled"):
+                with self.subTest(cost=cost, state=state):
+                    rows = [offer(-3, 3, .06, .02), offer(status=state)]
+                    checks = self.verdict({(cost, 2022): rows})["checks"]["main"]
+                    self.assertIs(checks["year_coverage"], None if state == "unresolved" else True)
 
 
 class ProfitPathTests(unittest.TestCase):

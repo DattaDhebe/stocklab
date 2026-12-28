@@ -206,8 +206,14 @@ This is a research tool. It has no bundled live feeds, certified exchange calend
 
 ```sh
 python -m pip install ".[mcp,witness]"
-python -m unittest discover -s tests -v
+python -B -m tools.run_tests --jobs 4 --strict
 ```
+
+Run from the repository root with Node.js available for browser checks.
+The runner keeps each module's fixtures together and checks every test
+identifier against discovery. Strict mode also fails on skips. For a
+serial run with individual test names, use
+`python -m unittest discover -s tests -t . -v`.
 
 Keep local prices and account information out of contributions. Include a small fictional example and a regression test for each change to a calculation. Document any change to the screening or replay rules.
 

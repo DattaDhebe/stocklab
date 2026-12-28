@@ -79,13 +79,23 @@ class WindowOutcomes(unittest.TestCase):
                 self.assertTrue(all(grade[k] is None for k in ("correct", "exit", "net_pnl", "net_win")))
 
     def test_late_receipt_is_not_an_early_grade(self):
-        first = self.case.review(258)["window_audit"]
-        latest = self.case.review(259)["window_audit"]
+        at_close, after = self.case.review(258), self.case.review(259)
+        first = at_close["window_audit"]
+        latest = after["window_audit"]
         self.assertNotEqual(first["sha256"], latest["sha256"])
         self.assertEqual(first["windows"][0]["shortlists"], latest["windows"][0]["shortlists"])
         late = next(s for s in latest["windows"][0]["selections"] if s["issuer"] == "C")
         sale = late["outcomes"]["normal"]
         self.assertEqual(sale["status"], "completed")
+        self.assertEqual(late["due_date_outcomes"]["normal"]["status"], "unresolved")
+        self.assertEqual(after["due_date_comparison"]["all"], at_close["all"])
+        for cost in ("normal", "doubled"):
+            changes = after["outcome_revisions"]["all"][cost]
+            self.assertEqual(changes["compared"], len(latest["windows"][0]["selections"]))
+            self.assertEqual(changes["newly_completed"], 1)
+            self.assertEqual(changes["net_win_flipped"], 0)
+        self.assertIsNone(after["due_date_comparison"]["disjoint"]["economics"])
+        self.assertIsNotNone(after["disjoint"]["economics"])
         self.assertGreater(sale["label_available_at"], latest["windows"][0]["matures_at_utc"])
         self.assertEqual(latest["sha256"], self.case.review(259, window_limit=0)["window_audit"]["sha256"])
 

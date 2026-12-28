@@ -15,11 +15,19 @@ from typing import NamedTuple
 from . import forecasts
 from .arithmetic import research_arithmetic
 from .data import _identity
-from .economics import HORIZON, _check_fill, _decimal, _fill, _size, _terms
+from .economics import (
+    HORIZON,
+    _check_fill,
+    _decimal,
+    _fill,
+    _mature_sessions,
+    _size,
+    _terms,
+)
 from .evidence import EvidenceMarket, _require
 from .horizons import HORIZONS
 from .provenance import ReplayVersionError
-from .shortlist import _check_direction, _direction, _Directions, _Ledger
+from .shortlist import _check_direction, _direction, _Directions, _due_market, _Ledger
 from .validation import _digest
 
 
@@ -102,20 +110,31 @@ def _grade(market, index, ticker, item, terms, budget):
     return outcome, fill
 
 
-def _call_result(probability, direction, fill):
+def _grades(market, due, index, ticker, item, terms, budget):
+    current = _grade(market, index, ticker, item, terms, budget)
+    original = current if due is market else _grade(due, index, ticker, item, terms, budget)
+    fill = original[1]
+    _require(fill.status != "completed" or fill.label_available_at == due.evidence.cutoff,
+             "Expected a grade available at the scheduled fifth decision")
+    return current, original
+
+
+def _call_result(probability, direction, fill, *, compact=False):
     positive = probability >= .5
     known = direction in ("rise", "flat", "fall")
     result = {"direction": direction, "correct": (direction == "rise") == positive if known else None,
-              "result": "non_call", "net_pnl": None, "execution": None}
+              "result": "non_call", "net_pnl": None}
+    if not compact:
+        result["execution"] = fill.report() if positive else None
     if positive:
-        result.update(result=fill.status, execution=fill.report())
+        result["result"] = fill.status
         if fill.status == "completed":
             outcome = "win" if fill.profit > 0 else "loss" if fill.profit < 0 else "breakeven"
             result.update(result=outcome, net_pnl=float(fill.profit))
     return result
 
 
-def _sale_result(item, fill):
+def _sale_result(item, fill, *, compact=False):
     """Score the simulated sale independently of the direction call or a funding filter."""
     completed = fill.status == "completed"
     rose = fill.sale_above_entry if completed else None
@@ -131,8 +150,35 @@ def _sale_result(item, fill):
         "sale_above_entry": rose, "net_win": won,
         "profit_correct": correct(item.profit_probability, won),
         "sale_rise_correct": correct(item.sale_rise_probability, rose),
-        **fill.sale_fields(),
+        **({} if compact else fill.sale_fields()),
     }
+
+
+class _DueStats:
+    """Reconcile only the original disjoint scores and calls, without changing the review."""
+
+    def __init__(self):
+        self.prices, self.calls = _Directions(), _Ledger()
+        self.changed_direction = self.changed_calls = 0
+
+    def add(self, probability, current, original):
+        direction, fill = original
+        self.prices.add(probability, direction)
+        self.changed_direction += direction != current[0]
+        if probability >= .5:
+            self.calls.pair(probability, direction, fill)
+            later = current[1]
+            self.changed_calls += (fill.status, fill.profit) != (later.status, later.profit)
+
+    def report(self, prior, counts, priced):
+        prices = self.prices.report(prior)
+        money = _amounts(self.calls, counts, priced)
+        direction = ("known", "correct", "unknown", "unfilled", "accuracy", "brier")
+        sales = ("offered", "completed", "wins", "unfilled", "skipped", "unresolved", "net")
+        return {
+            "scored": {**{k: prices[k] for k in direction}, "changed": self.changed_direction},
+            "calls": {**{k: money[k] for k in sales}, "changed": self.changed_calls},
+        }
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -225,9 +271,9 @@ class ForecastHistory:
         latest = len(market.sessions) - 1
         self._check(market, latest)
         issuer = _issuer(market, ticker)
-        position = bisect_right(self._schedule, latest - HORIZON)
+        position = bisect_right(self._schedule, len(_mature_sessions(market)) - 1 - HORIZON)
         result = {"status": "no_mature_window", "signal_date": None, "end_date": None,
-                  "probability": None, "normal": None, "doubled": None, "reservation_id": None,
+                  "probability": None, "normal": None, "doubled": None, "reservation_id": None, "due_date": None,
                   "scope": "Last elapsed scheduled window. May overlap other outcomes.",
                   "reference_per_offer": self.study_capital / 10, "currency": market.evidence.currency}
         if not position:
@@ -247,7 +293,11 @@ class ForecastHistory:
         result.update(status=item.status, probability=item.probability)
         if item.sizing is None:
             return result
+        due = _due_market(market, index)
+        original = {"cutoff": due.evidence.cutoff.isoformat(), "normal": None, "doubled": None}
+        result["due_date"] = original
         if self.profit_reference is not None:
+            original["sale_forecast"] = {}
             result["sale_forecast"] = {
                 "profit_probability": item.profit_probability,
                 "sale_rise_probability": item.sale_rise_probability,
@@ -256,11 +306,13 @@ class ForecastHistory:
         normal = _terms(market, None, self.study_capital)
         budget = _decimal(self.study_capital) / 10
         for name, terms in (("normal", normal), ("doubled", replace(normal, multiple=2))):
-            outcome, fill = _grade(market, index, ticker, item, terms, budget)
+            current, first = _grades(market, due, index, ticker, item, terms, budget)
             if item.probability is not None:
-                result[name] = _call_result(item.probability, outcome, fill)
+                result[name] = _call_result(item.probability, *current)
+                original[name] = _call_result(item.probability, *first, compact=True)
             if self.profit_reference is not None:
-                result["sale_forecast"][name] = _sale_result(item, fill)
+                result["sale_forecast"][name] = _sale_result(item, current[1])
+                original["sale_forecast"][name] = _sale_result(item, first[1], compact=True)
         normal.check(market, None, self.study_capital)
         return result
 
@@ -280,14 +332,16 @@ class ForecastHistory:
         groups = ("scored", "calls")
         prices = {c: {k: _Directions() for k in groups} for c in cases}
         books = {c: {k: _Ledger() for k in groups} for c in cases}
+        original = {c: _DueStats() for c in cases}
         budget = _decimal(capital) / 10
         counts = Counter(scheduled=len(self._schedule))
+        elapsed = len(_mature_sessions(market))
         previous_end = -1
         for index in self._schedule:
             if index + 1 <= previous_end:
                 continue
             previous_end = index + HORIZON
-            mature = previous_end < len(market.sessions)
+            mature = previous_end < elapsed
             counts["windows"] += 1
             counts["mature" if mature else "pending"] += 1
             if index not in self._records:
@@ -313,8 +367,11 @@ class ForecastHistory:
             counts["positive_calls" if p >= .5 else "negative_predictions"] += 1
             if not mature:
                 continue
+            due = _due_market(market, index)
             for case, terms in cases.items():
-                outcome, fill = _grade(market, index, ticker, item, terms, budget)
+                current, first = _grades(market, due, index, ticker, item, terms, budget)
+                original[case].add(p, current, first)
+                outcome, fill = current
                 for group in groups if p >= .5 else ("scored",):
                     prices[case][group].add(p, outcome)
                     books[case][group].pair(p, outcome, fill)
@@ -332,6 +389,7 @@ class ForecastHistory:
             "reference_per_offer": float(budget), "cost_bps": normal.bps,
             "coverage": {key: counts[key] for key in fields.split()},
             "direction": metrics, "economics": money,
+            "due_date": {case: stats.report(self._prior, counts, priced) for case, stats in original.items()},
             "price_outcomes": {c: {k: books[c][k].price_outcomes(money[c][k]["net"] is not None)
                                    for k in groups} for c in cases},
             "review": _review(issuer, counts, metrics, money, normal.bps),

@@ -120,7 +120,17 @@ The verdict checks for positive mean net cash, no fewer wins than Hold,
 higher equal-date returns than both alternatives, a gain over Hold at
 doubled costs, at least one earlier sale, complete reviewed pairs and
 lower prediction error than both zero change and the historical mean.
-One failed check fails the review. Missing evidence cannot pass.
+The verdict has ten checks per period. For `year_coverage` to pass,
+each signal year needs at least one annual-positive offer with both Hold
+and Book proceeds observed under each cost schedule. The two schedules
+can have different fills. Unfilled or skipped offers supply no pair.
+An unresolved offer or missing proceeds in either schedule leave coverage
+unknown for that period.
+
+If doubled-cost evidence is incomplete, an apparent gain over Hold stays
+unknown. An observed tie or loss still fails that check. Any failed check
+makes the verdict `failed`. With no failures, a missing check yields
+`insufficient_evidence`. Only 20 passes yield `met_in_sample`.
 
 Each offer has a separate budget. The funded accounts shown elsewhere
 on the page use their original exits. Even a passing historical check

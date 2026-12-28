@@ -24,7 +24,7 @@ from .economics import (
     _size,
     _terms,
 )
-from .evidence import EvidenceMarket, _require
+from .evidence import Evidence, EvidenceMarket, _require
 from .issuer_outcomes import IssuerOutcomes
 from .listing_continuity import ListingContinuity
 from .replay import _wilson
@@ -405,6 +405,18 @@ class _Schedule:
         }
 
 
+def _due_market(market, index):
+    """Limit the original grade to the fifth decision, even on a later same-day review."""
+    end = index + HORIZON
+    _require(end < len(_mature_sessions(market)), "The forecast window has not matured")
+    terminal = market.at(end)
+    if terminal.cutoff != terminal.standard_decision:
+        terminal = Evidence(terminal._source, terminal.as_of, None)
+    if terminal is market.evidence:
+        return market
+    return terminal.market(market.min_turnover, selector=market.selector)
+
+
 def _grade(market, day, period, watch, reservation, cases, budget, schedules):
     view = market._outcome_market(period[-1])
     probabilities, arms = reservation["probabilities"], reservation["shortlists"]
@@ -465,6 +477,8 @@ def audit_shortlists(market: EvidenceMarket, schedule: dict[date, dict | None], 
     cases = {"normal": normal, "doubled": replace(normal, multiple=2)}
     budget = _decimal(capital) / 10
     disjoint, combined = _Schedule(), _Schedule()
+    if _windows is not None:
+        due_disjoint, due_combined = _Schedule(), _Schedule()
     previous_end = -1
     for day in sorted(schedule):
         index = positions[day]
@@ -485,15 +499,31 @@ def audit_shortlists(market: EvidenceMarket, schedule: dict[date, dict | None], 
         continuity = combined.record(day, watch, reservation, mature, still_open=day in open_dates)
         if len(books) == 2:
             disjoint.record(day, watch, reservation, mature, still_open=day in open_dates)
-        outcomes = None
+        due_books = []
+        if _windows is not None:
+            due_books = [due_combined, due_disjoint][:len(books)]
+            for book in due_books:
+                book.record(day, watch, reservation, mature, still_open=day in open_dates)
+        outcomes = due_outcomes = None
+        due_market = market
         if reservation is not None and mature:
-            outcomes = _grade(market, day, period, watch, reservation, cases, budget, books)
+            # A registered review always runs at a standard decision. Reuse the
+            # exact fills for a window maturing now, even across repeated ranks.
+            if due_books:
+                due_market = _due_market(market, index)
+            if due_market is not market:
+                due_outcomes = _grade(due_market, day, period, watch, reservation, cases, budget, due_books)
+                outcomes = _grade(market, day, period, watch, reservation, cases, budget, books)
+            else:
+                outcomes = due_outcomes = _grade(market, day, period, watch, reservation, cases, budget,
+                                                books + due_books)
         if _windows is not None:
             _windows.add(index, watch, reservation, outcomes, market=market, cases=cases,
+                         due_market=due_market, due_grades=due_outcomes,
                          mature=mature, disjoint=len(books) == 2,
                          still_open=day in open_dates, continuity=continuity)
     normal.check(market, None, capital)
-    return {
+    result = {
         "policy": POLICY, "horizon_sessions": HORIZON, "slots": _SLOTS, "threshold": .5,
         "reference_per_slot": float(budget), "currency": market.evidence.currency, "prior": prior,
         "verified_accuracy": False, "verified_forward": False,
@@ -507,3 +537,10 @@ def audit_shortlists(market: EvidenceMarket, schedule: dict[date, dict | None], 
             "Direction ignores early sales. Only completed simulated fills contribute after-cost wins.",
         ],
     }
+    if _windows is not None:
+        result["due_date_comparison"] = {
+            "disjoint": due_disjoint.report(prior, normal.bps is not None),
+            "all": due_combined.report(prior, normal.bps is not None),
+        }
+        result["outcome_revisions"] = _windows.revisions
+    return result

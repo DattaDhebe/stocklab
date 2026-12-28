@@ -190,6 +190,8 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
 
             Count open, missed and pending signals before quoting disjoint.calls. Separate direction
             from net wins. Use listing_continuity to compare the first pick and top three.
+            Compare due_date_comparison at each fifth decision with the latest outcomes.
+            Inspect outcome_revisions for missing sales and net win reversals.
             Check issuer_outcomes for concentration and the range after excluding one issuer.
             Compare normal and doubled costs, coverage and limitations. Display filters
             leave study totals unchanged. This review cannot verify accuracy or place trades.
