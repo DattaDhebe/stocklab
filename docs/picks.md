@@ -10,6 +10,44 @@ forecast calendar or rankings changed during the calculation, it stops.
 To use a newer report, load an updated snapshot and rerun the comparison.
 Each decision still uses only information available by its own cutoff.
 
+## Check the next session
+
+An upcoming dividend can change the terms of a simulated entry even
+when the price trend is unchanged. Try this example in an empty folder.
+It uses fictional prices and exchange sessions.
+
+```sh
+stocklab demo --format entry-review --market india --output actions.json
+stocklab pick-stocks --evidence actions.json --as-of 2025-12-30 --affordable-first --pick-dashboard actions.stocklab.html
+stocklab pick-stocks --evidence actions.json --as-of 2025-12-30 --affordable-first --require-entry-review
+```
+
+Open `actions.stocklab.html` to compare the previous and current reviews.
+The first screen has four matches. Adding the filter leaves one.
+
+| Fictional listing | What changed or was missing on December 30 | Filter result |
+| --- | --- | --- |
+| `NSE:ALPHA` | The reviewed inventory covers December 31 | Covered |
+| `NSE:SPL_WAVE` | A dividend with a December 31 ex-date was known at the cutoff | Blocked |
+| `NSE:SPL_FLAT` | The review expired at the decision time | Unavailable |
+| `NSE:SPL_THIN` | No review was supplied | Unavailable |
+
+Try `--market us`, `uk` or `japan` in a fresh file to compare local clocks
+and lot sizes. The watchlist can differ across venues.
+
+The default screen shows the check alongside each signal. With
+`--require-entry-review` or MCP `require_entry_review=true`, only covered
+matches proceed to the affordability check and display limit. A new
+review can invalidate a saved shortlist slot. `entry_checks` counts all
+matches after the other filters, gives the reasons for missing coverage
+and shows up to five examples. The original direction counts still cover
+the full universe. CSV inputs have no dated review and cannot use this filter.
+
+Read `previous.entry_review` and `current.entry_review` at their own
+decision times. A covered status checks the [supplied inventory](evidence.md#review-upcoming-corporate-actions)
+only. It says nothing about gains, liquidity or execution. An announcement
+can still arrive later. Recheck at each [paper proposal](portfolio_risk.md#check-action-coverage-before-sizing).
+
 ## Check which picks fit a budget
 
 Try a one-slot shortlist using the fictional US forecast book. Run

@@ -332,6 +332,12 @@ For the [three return estimates](stop_correction.md), add
 active sales, forecast errors and account outcomes. It should explain
 why a missing or inactive estimate limits the comparison.
 
+For [next-session checks](picks.md#check-the-next-session), ask the agent
+to compare `pick_stocks()` with `pick_stocks(require_entry_review=True)`
+on the same dated inputs. Report the local session date, known actions,
+expiry and exclusion counts. Keep the price direction and original
+forecasts separate. Check the paper book's proposal flag independently.
+
 For a [budget review](picks.md#check-which-picks-fit-a-budget), ask
 for `pick_stocks(affordable_first=True, capital=1700, limit=1, basis="technical", direction="rise")`.
 Have the agent give the original rank, affordable quantity, target

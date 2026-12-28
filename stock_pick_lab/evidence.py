@@ -283,6 +283,8 @@ _FIELDS = {
                  "calendar_expires_at calendar_received_at calendar_review"),
     "listings": "ticker issuer from through known_at eligible lot_size sector sector_index",
     "sector_reviews": "ticker issuer sector sector_index received_at reviewed_at expires_at",
+    "entry_reviews": ("ticker issuer from through received_at reviewed_at expires_at "
+                      "source_expires_at basis_expires_at complete"),
     "bars": "ticker issuer date open high low close volume received_at revision limit_down limit_up withdrawn",
     "actions": ("ticker issuer kind ex_date known_at numerator denominator amount pay_date settled_at "
                 "settlement_reviewed_at"),
@@ -385,7 +387,9 @@ class _Manifest:
             self.listings.append((*self._key(row), _clock(row["known_at"]), start, end,
                                   row["eligible"], _lot(row.get("lot_size", self.profile["lot_size"])),
                                   _label(row["sector"]) if "sector" in row else None, index))
+        from .entry_review import parse_entry_reviews
         from .sectors import parse_reviews
+        self.entry_reviews = parse_entry_reviews(data.get("entry_reviews", []), self._key)
         self.sector_reviews = parse_reviews(data.get("sector_reviews", []), self.exchange)
         self.indices.update(r.sector_index for r in self.sector_reviews)
         for row in data["bars"]:

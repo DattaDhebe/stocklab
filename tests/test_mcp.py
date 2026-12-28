@@ -30,6 +30,29 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
             subprocess.check_output([*CLI, "screen", *self.snapshot, "--limit", "3"], timeout=30)
         )
 
+    async def test_entry_checks_and_coverage_filter_match_cli(self):
+        from tests.test_entry_reviews import review, tape
+
+        data = tape()
+        review(data)
+        path = Path(self.snapshot[1]).with_name("review.json")
+        path.write_text(json.dumps(data), encoding="utf-8")
+        flags = ["--evidence", str(path), "--as-of", data["sessions"][-2]["date"]]
+        params = StdioServerParameters(command=CLI[0], args=[*CLI[1:], "serve", *flags])
+        async with stdio_client(params) as streams, ClientSession(*streams) as client:
+            await client.initialize()
+            tool, = [t for t in (await client.list_tools()).tools if t.name == "pick_stocks"]
+            self.assertTrue(tool.annotations.readOnlyHint)
+            self.assertIn("entry_checks", tool.outputSchema["required"])
+            self.assertIn("entry_review", tool.outputSchema["$defs"]["Signal"]["required"])
+            expected = json.loads(await asyncio.to_thread(
+                subprocess.check_output, [*CLI, "pick-stocks", *flags, "--require-entry-review"], timeout=30))
+            result = await client.call_tool(tool.name, {"require_entry_review": True})
+            self.assertFalse(result.isError)
+            self.assertEqual(result.structuredContent, expected)
+            self.assertEqual(expected["entry_checks"]["covered"], 1)
+            self.assertTrue((await client.call_tool(tool.name, {"require_entry_review": 1})).isError)
+
     async def test_slot_study_compares_ranked_purchases_read_only(self):
         from tests.test_slot_replay import arguments
 
@@ -216,6 +239,7 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
                             "prior_sale": "any", "prior_sale_accuracy": "any", "prior_profit_accuracy": "any",
                             "horizon": "any", "horizon_filter": "any", "feedback_filter": "any",
                             "order_size": None, "affordable_first": True, "keep_slots": None,
+                            "require_entry_review": False,
                             "sector_review": "any", "call_filter": "any", "rsi_trend": "any",
                             "profit_filter": "any", "min_profit_probability": None, "max_stop_sigma": 4.0,
                             "news_days": 7, "report_days": 90, "compare_sessions": 5, "gross_move_pct": .4,
@@ -237,6 +261,7 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
             ("pick_stocks", {"call_filter": "called"}),
             ("pick_stocks", {"rsi_trend": "buy"}),
             ("pick_stocks", {"affordable_first": 1}),
+            ("pick_stocks", {"require_entry_review": True}),
             ("pick_stocks", {"affordable_first": True, "keep_slots": ["bad"]}),
             ("pick_stocks", {"feedback_filter": "trade"}),
             ("pick_stocks", {"feedback_filter": "reviewed", "horizon": "swing"}),
@@ -297,7 +322,8 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
             if name in {"compare_strategies", "paper_plan", "data_health", "explain_rejection", "pick_stocks"}:
                 flags = []
                 for k, v in args.items():
-                    if v is not None:
+                    # False is the default for CLI switches with no argument.
+                    if v is not None and v is not False:
                         flags.append(f"--{k.replace('_', '-')}")
                         if v is not True:
                             flags.append(str(v))

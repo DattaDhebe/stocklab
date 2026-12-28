@@ -137,8 +137,30 @@ def _summary(output, market):
     }
 
 
+def _entry_demo(evidence):
+    before, signal, entry = evidence["sessions"][-3:]
+    for session in (before, signal, entry):
+        session.update(calendar_known_at=before["open"], calendar_expires_at=entry["decision"])
+    reviews = evidence["entry_reviews"] = []
+    for listing in evidence["listings"]:
+        identity = {k: listing[k] for k in ("issuer", "ticker")}
+        symbol = identity["ticker"].split(":")[1]
+        if symbol == "SPL_WAVE":
+            evidence["actions"].append({**identity, "kind": "dividend", "amount": 1,
+                                        "known_at": signal["decision"], "ex_date": entry["date"]})
+        if symbol == "SPL_THIN":
+            continue
+        for origin, target in ((before, signal), (signal, entry)):
+            expiry = origin["decision"] if symbol == "SPL_FLAT" and target is entry else target["close"]
+            reviews.append({**identity, "from": target["date"], "through": target["date"], "complete": True,
+                            "received_at": origin["close"], "reviewed_at": origin["actions_reviewed_at"],
+                            "expires_at": expiry, "source_expires_at": target["decision"],
+                            "basis_expires_at": target["decision"]})
+    return {"format": "entry-review", "as_of": signal["date"], "entry_date": entry["date"]}
+
+
 def write_evidence_demo(output: Path, market: str, *, interrupted=False, market_filter=False, slot_study=False,
-                        bonus_replay=False) -> dict:
+                        bonus_replay=False, entry_review=False) -> dict:
     """Wrap the same raw demo panel in a fictional receipt and disclosure history."""
     if market not in DEMO_MARKETS:
         raise ValueError(f"unknown demo market, choose from {', '.join(DEMO_MARKETS)}")
@@ -205,6 +227,7 @@ def write_evidence_demo(output: Path, market: str, *, interrupted=False, market_
         "sessions": sessions, "listings": listings, "bars": bars, "actions": [],
         "filings": filings, "sentiment": sentiment,
     }
+    entry_info = _entry_demo(evidence) if entry_review else {}
     bonus = {}
     if bonus_replay:
         entry, ex = sessions[_BONUS_SIGNAL + 1:_BONUS_SIGNAL + 3]
@@ -228,6 +251,6 @@ def write_evidence_demo(output: Path, market: str, *, interrupted=False, market_
         json.dump(evidence, file, indent=2, allow_nan=False)
         file.write("\n")
     return {**_summary(output, market), "format": "evidence", "currency": currency,
-            "listings": len(listings), "rows": len(bars), **bonus,
+            "listings": len(listings), "rows": len(bars), **bonus, **entry_info,
             **({"gap_date": _DAYS[-11].isoformat()} if interrupted else {}),
             "unit_scale": scale, "lot_size": lot, "cost_bps": costs}

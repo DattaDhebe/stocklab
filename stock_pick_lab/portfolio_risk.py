@@ -13,6 +13,7 @@ from .arithmetic import research_arithmetic
 from .calendar_receipts import PreciseReceipt, parse_receipt
 from .economics import _SALE_PRECISION, _venue_terms
 from .entry_history import EntryHistory
+from .entry_review import review_entries
 from .evidence import EvidenceMarket, _clock, _require, _unique
 from .proposal_volume import ProposalVolume
 from .provenance import implementation_pin
@@ -71,7 +72,7 @@ def _validate(data, market):
         fields = _POSITION | {"stop", "entry_cost", "exit_cost"} if proposal else _POSITION
         if sizing:
             fields = _POSITION | ({"stop"} if proposal else set(_BASIS))
-        optional = {"entry_history"} if proposal else set()
+        optional = {"entry_history", "require_entry_review"} if proposal else set()
         if sizing and not proposal:
             optional = {"opened_at", "entry_print"}
         _require(isinstance(row, dict) and fields <= row.keys() <= fields | optional,
@@ -93,6 +94,7 @@ def _validate(data, market):
         qty = row["quantity"]
         _require(type(qty) is int and 1 <= qty <= 10**12, "Use positive whole shares")
         if proposal:
+            _require(type(row.get("require_entry_review", False)) is bool, "Use a boolean require_entry_review")
             _require(ticker in evidence.lots and qty % evidence.lots[ticker] == 0,
                      "Proposal must use a known whole lot")
         if proposal and not sizing:
@@ -278,12 +280,15 @@ def _review(market, data, prior_risk_id):
     if fees and any("opened_at" in item or "entry_print" in item for item in data["positions"]):
         trades = TradeAudit(data["positions"], session, _clock(data["snapshots"][0]["compared_at"]))
         terms["positions"] = [{k: v for k, v in row.items() if k != "entry_print"} for row in data["positions"]]
+    proposal = data.get("proposal", {})
+    proposal_ticker = proposal.get("ticker")
+    require_review = proposal.get("require_entry_review", False)
     history = None
-    if "entry_history" in data.get("proposal", {}):
-        history = EntryHistory(data["proposal"], _clock(data["snapshots"][0]["compared_at"]), sizing=bool(fees))
+    if "entry_history" in proposal:
+        history = EntryHistory(proposal, _clock(data["snapshots"][0]["compared_at"]), sizing=bool(fees))
         # Pin the complete input but do not publish raw retained decisions or IDs.
-        terms["proposal"] = {k: v for k, v in data["proposal"].items() if k != "entry_history"}
-    volume = ProposalVolume(data["proposal"], history, session) if fees and "proposal" in data else None
+        terms["proposal"] = {k: v for k, v in proposal.items() if k != "entry_history"}
+    volume = ProposalVolume(proposal, history, session) if fees and proposal else None
     previous = sources = original_levels = original_selection = None
     missing = {}
     if fees:
@@ -309,7 +314,6 @@ def _review(market, data, prior_risk_id):
         _require(original_levels is None or levels == original_levels, "Keep carried protection terms unchanged")
         original_levels = levels
         selections = {item["ticker"]: item["selection"] for item in snapshot["listings"] if "selection" in item}
-        proposal_ticker = data.get("proposal", {}).get("ticker")
         _require(selections.keys() <= {proposal_ticker} and
                  (original_selection is None or original_selection == selections),
                  "Keep the same selection evidence on the proposal only")
@@ -317,6 +321,14 @@ def _review(market, data, prior_risk_id):
         reasons = eligibility.copy()
         proposal_reasons = proposal_issues.copy()
         diagnostics = {}
+        receipt = [chain, snapshot]
+        if require_review:
+            # A later review cannot supply coverage for an earlier proposal.
+            entry_review = review_entries(evidence, cutoff=compared, tickers=[proposal_ticker])[proposal_ticker]
+            diagnostics["entry_review"] = entry_review
+            receipt.append(entry_review["review_id"])
+            if entry_review["status"] != "covered":
+                proposal_reasons.append(f"{proposal_ticker}/entry_review_{entry_review['status']}")
         disputes, invalid = [], set()
         if trades:
             diagnostics["trade_audit"], disputes, invalid = trades.check(pair, sizes, bars)
@@ -388,7 +400,7 @@ def _review(market, data, prior_risk_id):
         if reasons and incomplete_at is None:
             incomplete_at = pair["compared_at"]
         status = "suspended" if first else "withheld" if incomplete_at else "clear"
-        chain = _digest([chain, snapshot])
+        chain = _digest(receipt)
         sizing = {}
         if fees:
             check, quantity = joint_check(data, status, balances, protected, fees.bps is not None)
@@ -446,7 +458,14 @@ def review_risk(market: EvidenceMarket, path: Path, *, prior_risk_id: str | None
             ctx.prec = _SALE_PRECISION
             ctx.traps[Inexact] = True
             result = _review(frozen, data, prior_risk_id)
-        _require(frozen.reproject().evidence.input_id == original, "Market evidence changed during risk review")
+        final = frozen.reproject().evidence
+        _require(final.input_id == original, "Market evidence changed during risk review")
+        # Prospective reviews deliberately sit outside the market evidence ID.
+        if data.get("proposal", {}).get("require_entry_review"):
+            ticker = data["proposal"]["ticker"]
+            for row in result["reviews"]:
+                current = review_entries(final, cutoff=_clock(row["compared_at"]), tickers=[ticker])[ticker]
+                _require(current == row["entry_review"], "Entry evidence changed during risk review")
         return result
     except (AttributeError, Inexact, InvalidOperation, KeyError, OverflowError, RecursionError, TypeError):
         raise ValueError("Malformed paper account or quote reports") from None

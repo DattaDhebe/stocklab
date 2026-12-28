@@ -189,6 +189,25 @@ class RenameReview(_Report):
     limitations: list[str]
 
 
+class EntryReview(_Fields):
+    status: Literal["covered", "blocked", "unavailable"]
+    reason: str
+    session: str | None
+    expires_at: str | None
+    actions: list[dict]
+    review_id: str
+
+
+class EntryChecks(_Fields):
+    required: bool
+    examined: int
+    covered: int
+    excluded: int
+    reasons: dict[str, int]
+    examples: list[dict[str, str]]
+    trading_authority: Literal[False]
+
+
 class RiskObservation(_Fields):
     risk_id: str
     compared_at: str
@@ -232,6 +251,14 @@ class VolumeRiskObservation(SizedRiskObservation):
     proposal_volume: ProposalVolume
 
 
+class EntryRiskObservation(RiskObservation):
+    entry_review: EntryReview
+
+
+class SizedEntryRiskObservation(SizedRiskObservation):
+    entry_review: EntryReview
+
+
 class PortfolioRisk(_Report):
     kind: Literal["portfolio_risk"]
     format: Literal[1, 2]
@@ -242,7 +269,8 @@ class PortfolioRisk(_Report):
     status: Literal["clear", "suspended", "withheld"]
     first_breaches: dict[str, str]
     first_incomplete_at: str | None
-    reviews: list[VolumeRiskObservation | TradeRiskObservation | IncompleteHoldingObservation
+    reviews: list[SizedEntryRiskObservation | EntryRiskObservation
+                  | VolumeRiskObservation | TradeRiskObservation | IncompleteHoldingObservation
                   | SizedRiskObservation | RiskObservation]
     limitations: list[str]
 
@@ -290,6 +318,7 @@ class RsiMomentum(_Fields):
 
 class Signal(_Fields):
     date: str
+    entry_review: EntryReview | None
     sector: str | None
     sector_index: str | None
     sector_review: Literal["current", "pending", "expired", "conflict", "unreviewed"]
@@ -363,6 +392,7 @@ def _pick_schema(schema):
 
 class Picks(_Report):
     model_config = ConfigDict(json_schema_extra=_pick_schema)
+    entry_checks: EntryChecks
     signal_date: str
     previous_date: str | None
     matched: int

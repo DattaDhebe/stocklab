@@ -342,6 +342,22 @@ other holdings can increase the loss. Use the [funded replay](economics.md)
 for simulated fills and actual reservation limits. Neither command places
 orders.
 
+## Check action coverage before sizing
+
+Set `"require_entry_review": true` inside `proposal` in either paper
+book format. Load the same [dated inventory](evidence.md#review-upcoming-corporate-actions)
+as the screen. Each quote comparison checks the current trading session
+against the previous completed session using only reviews and announcements
+visible at `compared_at`. The check expires no later than the current close.
+At the close it cannot roll the proposal into tomorrow.
+
+Inspect `reviews[].entry_review` and `proposal_reasons`. A blocked or
+unavailable review withholds the new quantity. Holding marks, stops and
+loss limits still run. A clear account can have an unavailable proposal.
+The risk ID binds each requested review so a changed visible record can
+invalidate a saved prefix. Leave the flag out to run the existing account
+checks alone. A shortlist filter does not set this book field for you.
+
 ## Review retained entry decisions
 
 After restoring a partial account history, add the following field inside

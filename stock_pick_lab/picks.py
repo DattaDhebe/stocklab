@@ -11,6 +11,7 @@ from typing import Literal, get_args
 from .arithmetic import research_arithmetic
 from .coverage import _DECISION_GAPS, decision_gap
 from .economics import _terms
+from .entry_review import filter_entries, review_entries
 from .evidence import EvidenceMarket, _clock, _require
 from .feedback_picks import FEEDBACK_FILTERS, FeedbackFilter, FeedbackIndex
 from .forecast_calendar import forecast_calendar, window_digest
@@ -84,6 +85,8 @@ def _view(market, index, basis, history, report_days, news_days):
     rows = market._current() if current else market.candidates(index)
     reports = disclosure_updates(market, index, report_days=report_days, news_days=news_days)
     forecasts = history.at(market, index) if history else {}
+    entries = (review_entries(market.evidence if current else market.at(index))
+               if isinstance(market, EvidenceMarket) else {})
     # Use each decision's own adjusted closes. A later split or correction
     # must not change the historical observation.
     series = market.signal_series(index) if isinstance(market, EvidenceMarket) else market.series
@@ -114,6 +117,7 @@ def _view(market, index, basis, history, report_days, news_days):
             "screen_score": r["score"], "reasons": r["reasons"],
             "sector": r.get("sector"), "sector_index": r.get("sector_index"),
             "sector_review": r.get("sector_review", "unreviewed"),
+            "entry_review": entries.get(key),
             "stop_distance": stop_distance(r) if not blocked else None,
             "rsi_momentum": rsi_feature(closes),
             "features": {**{k: features.get(k) for k in _FIELDS},
@@ -283,10 +287,13 @@ def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticke
                 news_days: int = 7, min_rise_probability: float | None = None, reward_risk: float = 2.0,
                 capital: float = 100000.0, cost_bps: float | None = None,
                 gross_move_pct: float | None = None, affordable_first: bool = False,
-                keep_slots: list[str] | None = None) -> dict:
+                keep_slots: list[str] | None = None, require_entry_review: bool = False) -> dict:
     """Research only. Compare the same issuer without retroactively changing either screen."""
     _require(type(limit) is int and 1 <= limit <= 50, "Choose a limit from 1 to 50")
     _require(type(affordable_first) is bool, "Use a boolean affordable_first flag")
+    _require(type(require_entry_review) is bool, "Use a boolean require_entry_review flag")
+    _require(not require_entry_review or isinstance(market, EvidenceMarket),
+             "Use dated evidence to require an entry review")
     requested = requested_slots(keep_slots, limit, affordable_first)
     _require(basis in BASES and direction in DIRECTIONS and change in CHANGES, "Unknown comparison filter")
     _require(updated in UPDATES, "Unknown report filter")
@@ -452,6 +459,8 @@ def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticke
     else:
         matches.sort(key=lambda item: item["current"]["forecast"]["model_rank"])
 
+    matches, entry_checks = filter_entries(matches, require_entry_review)
+
     def levels_for(symbol, index=latest, table=current):
         return _levels(market, table[symbol][0], index, reward_risk=reward_risk,
                        capital=capital, cost_bps=cost_bps, gross_move_pct=gross_move_pct)
@@ -512,10 +521,11 @@ def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticke
         **({"joint_policy": history.joint_policy} if history and history.joint_policy else {}),
         "scenario_inputs": {"capital": capital, "reward_risk": reward_risk, "cost_bps": terms.bps,
                             "gross_move_pct": gross_move_pct},
-        "current_gap": gap, "previous_gap": past_gap, "direction_counts": dict(groups),
+        "entry_checks": entry_checks, "current_gap": gap, "previous_gap": past_gap, "direction_counts": dict(groups),
         "universe": len(current), "matched": len(matches), "matches": shown, "verified_accuracy": False,
         "warnings": [
             "Direction is a research signal. Only a recorded external model supplies a probability.",
+            "Entry reviews check supplied action coverage only. Missing announcements cannot establish safety.",
             "An 80% profitable-fill rate after costs is an unverified hypothesis, separate from price direction.",
             "A non-rise includes flat prices. A downside signal never opens a short position.",
             "Targets illustrate risk multiples. The five-session economic simulation has no profit target.",
@@ -530,6 +540,8 @@ def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticke
               if history and history.horizon_models_id else []),
         ],
     }
+    if require_entry_review:
+        report["filters"]["require_entry_review"] = True
     if affordable_first:
         report["filters"]["affordable_first"] = True
         report["affordability"] = affordability

@@ -564,6 +564,56 @@ for the listed issuer. A disputed holding cannot establish room for
 additional sector exposure. The [notice comparison](notices.md#when-another-review-names-a-different-issuer)
 also checks identity at each review close.
 
+## Review upcoming corporate actions
+
+Use the optional `entry_reviews` array for an explicit review of the
+announcements available before a proposed entry. Record the announcements
+themselves in `actions`. Keep the historical session's `actions_reviewed_at`
+separate. A review of completed history cannot establish future coverage.
+
+This fictional record covers one local effective date.
+
+```json
+{
+  "ticker": "NSE:ALPHA",
+  "issuer": "demo-india-ALPHA",
+  "from": "2025-12-31",
+  "through": "2025-12-31",
+  "received_at": "2025-12-30T15:30:00+05:30",
+  "reviewed_at": "2025-12-30T15:32:00+05:30",
+  "expires_at": "2025-12-31T15:30:00+05:30",
+  "source_expires_at": "2025-12-31T15:35:00+05:30",
+  "basis_expires_at": "2025-12-31T15:35:00+05:30",
+  "complete": true
+}
+```
+
+All fields are required. Use an offset on every clock. Record receipt
+before or at review and set each expiry after review. The three expiries
+bound the inventory review, the underlying data source and the applicable
+price or accounting basis. A `complete` value of true records the supplier's
+claim for the inclusive date interval. StockLab cannot verify that claim.
+
+1. Supply the next session with explicit `calendar_known_at` and
+   `calendar_expires_at` valid at the decision. StockLab uses the next
+   supplied session within seven exchange-local calendar days. It never
+   infers a weekday opening or substitutes a later session for a gap.
+2. Both sessions need an unambiguous eligible listing with the same
+   issuer and lot size. The latest review visible by the cutoff must
+   cover the entry date. Identical copies count once. Conflicting ties,
+   a newer incomplete review or a newer expired review prevent coverage.
+3. A known split, bonus or dividend on that next session blocks the
+   entry check even if another deadline is earlier. Later ex-dates,
+   later announcements and dividend settlement details stay outside
+   this check. The result expires at the earliest of the session close,
+   the calendar expiry and the three receipt expiries. Expiry is exclusive.
+4. Compare `review_id` for changes in the applicable records. These checks
+   have their own identifier so adding an advance review leaves historical
+   bar adjustments and recorded forecasts unchanged. An implementation
+   update still requires the usual replay compatibility checks.
+
+See the [working example](picks.md#check-the-next-session).
+
 ## Preserve payment and action receipts
 
 An optional `settlement_reviewed_at` must be at or after the payment
