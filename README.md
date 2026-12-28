@@ -12,10 +12,12 @@ Do the three highest-ranked stocks still beat the full group when trading costs 
 
 ### Open your first dashboard
 
+**[Get StockLab v0.2.0](https://github.com/DattaDhebe/stocklab/releases/tag/v0.2.0)** · [What's new and how to upgrade](docs/releases.md). To try it without Python, extract the offline ZIP and open `index.html`.
+
 In a Python 3.11+ virtual environment, install StockLab and generate a dashboard with fictional US prices.
 
 ```sh
-python -m pip install "https://github.com/DattaDhebe/stocklab/archive/refs/heads/main.zip"
+python -m pip install "https://github.com/DattaDhebe/stocklab/releases/download/v0.2.0/stock_pick_lab-0.2.0-py3-none-any.whl"
 stocklab dashboard --demo us
 ```
 
