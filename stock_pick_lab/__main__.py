@@ -264,7 +264,7 @@ def parser():
             sub.add_argument("--rsi-momentum", action="store_true",
                              help="Test five-session RSI changes against the recovered sale comparison")
             sub.add_argument("--funded-horizons", action="store_true",
-                             help="Compare separate shared-cash accounts for original and confirmed forecasts")
+                             help="Compare original and confirmed accounts, including cash per pick at both costs")
             sub.add_argument("--slot-study", action="store_true",
                              help="Test probability and cost checks before taking three funded offers")
             sub.add_argument("--market-filter", action="store_true",

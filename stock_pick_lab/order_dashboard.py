@@ -7,7 +7,7 @@ from decimal import Decimal
 from fractions import Fraction
 from hashlib import sha256
 from html import escape
-from math import ceil, isfinite
+from math import ceil, isfinite, ulp
 from pathlib import Path
 
 _CAUSES = {
@@ -525,22 +525,101 @@ at doubled costs. Shared, added and omitted purchases compare each list with its
 <p class="hint">These marks cannot establish a realized gain or a full return.</p></section>"""
 
 
+def _cost_window(row):
+    return tuple(row[k] for k in ("cohort", "horizon", "allocation", "review", "stop",
+                                  "first_signal", "last_signal", "planned_dates", "due"))
+
+
 def _cost_panels(report, cases, currency):
     study = (report.get("slot_review") or {}).get("cost_comparisons")
     if study is None:
         return [""] * len(cases)
 
-    def key(row):
-        return tuple(row[k] for k in ("cohort", "horizon", "allocation", "review", "stop",
-                                      "first_signal", "last_signal", "planned_dates", "due"))
-
     settings = study["settings"]
-    by_setting = {key(s): s for s in settings}
+    by_setting = {_cost_window(s): s for s in settings}
     if (study["policy"] != "shortlist-costs-v1" or study["training_allowed"] is not False
-            or len(by_setting) != len(settings) or set(by_setting) != set(map(key, cases))):
+            or len(by_setting) != len(settings) or set(by_setting) != set(map(_cost_window, cases))):
         raise ValueError("Expected matching shortlist cost settings")
     panels = {k: _shortlist_costs(s, currency) for k, s in by_setting.items()}
-    return [panels[key(case)] for case in cases]
+    return [panels[_cost_window(case)] for case in cases]
+
+
+def _check_rank_cash(side, book, ranks):
+    if not book["complete"] or book["reasons"].get("quantity_unavailable"):
+        if side is not None:
+            raise ValueError("Unexpected proposal cash for an unavailable account")
+        return
+    sales = book["sales"]
+    if (ranks != book["considered"] or _count(side["reserved"]) != book["reserved"]
+            or _count(side["skipped"]) + side["reserved"] != ranks
+            or _count(side["unfilled"]) != book["unfilled"] or _count(side["completed"]) != sales["completed"]
+            or side["unfilled"] + side["completed"] != side["reserved"]
+            or type(side["net"]) not in (int, float) or not isfinite(side["net"]) or side["net"] != sales["net_pnl"]
+            or (not side["completed"] and side["net"])):
+        raise ValueError("Proposal totals differ from the settled account")
+    amount = side["per_rank"]
+    if not ranks:
+        if amount is not None:
+            raise ValueError("Unexpected cash per rank for an empty shortlist")
+    elif (type(amount) not in (int, float) or not isfinite(amount)
+          or abs(side["net"] / ranks - amount) > ulp(amount)):
+        raise ValueError("Inconsistent cash per ranked proposal")
+
+
+def _proposal_panel(account, ranks, currency):
+    title = '<section class="slot-marks"><h3>Net cash per ranked proposal</h3>'
+    normal, doubled, change = account["normal"], account["doubled"], account["change_per_rank"]
+    if not ranks or normal is None or doubled is None:
+        if change is not None:
+            raise ValueError("Unexpected cash change without two settled accounts and ranked proposals")
+        message = ("Unknown proposal count" if ranks is None else "No ranked proposals" if not ranks else
+                   "Both accounts must settle and all required quantity estimates must be available")
+        return title + f'<p class="warning">{message}. Comparison unavailable.</p></section>'
+
+    a, b = normal["per_rank"], doubled["per_rank"]
+    # Each reported amount was rounded separately after exact division.
+    if (type(change) not in (int, float) or not isfinite(change)
+            or abs(b - a - change) > ulp(a) + ulp(b) + ulp(change)):
+        raise ValueError("Inconsistent proposal cash change")
+    scale = Fraction(max(abs(a), abs(b)) or 1)
+    cards = []
+    for label, side in (("Normal costs", normal), ("Doubled costs", doubled)):
+        amount = side["per_rank"]
+        counts = _facts([("Reserved orders", side["reserved"]), ("Skipped proposals", side["skipped"]),
+                         ("Unfilled orders", side["unfilled"]), ("Completed sales", side["completed"])])
+        idle = "<p>No completed sales</p>" if not side["completed"] else ""
+        cards.append(f"""<div class="mark-bars"><div class="line"><b>{label}</b>
+<b>{_number(amount, signed=True)} {escape(currency)}</b></div>
+{_mark_axis(amount, scale)}{counts}{idle}</div>""")
+    count = "1 ranked proposal" if ranks == 1 else f"{ranks:,} ranked proposals"
+    return title + f"""<p>Both simulations divide the net gain or loss by {count},
+including skipped proposals and unfilled orders. Costs can change which orders fill.</p>
+<div class="mark-grid">{''.join(cards)}</div>
+<p>Doubled minus normal per proposal · <b>{_number(change, signed=True)} {escape(currency)}</b></p></section>"""
+
+
+def _proposal_panels(funded, cases, names, currency):
+    if "proposal_cash" not in funded:
+        return [{} for _ in cases]
+    by_cost = {(_cost_window(c), c["costs"]): c for c in cases}
+    settings = funded["proposal_cash"]
+    expected = {(_cost_window(row), cost) for row in settings for cost in ("normal", "doubled")}
+    if len(expected) != 2 * len(settings) or len(by_cost) != len(cases) or expected != by_cost.keys():
+        raise ValueError("Expected paired proposal cash windows")
+    panels = {}
+    for row in settings:
+        window, ranks = _cost_window(row), row["ranks"]
+        if ranks is not None:
+            _count(ranks)
+        # These two accounts replace the original shortlist before sizing.
+        if row["accounts"].keys() != set(names) - {"qualified", "affordable"}:
+            raise ValueError("Expected the original shortlist accounts")
+        panels[window] = {}
+        for name, account in row["accounts"].items():
+            for cost in ("normal", "doubled"):
+                _check_rank_cash(account[cost], by_cost[window, cost][name], ranks)
+            panels[window][name] = _proposal_panel(account, ranks, currency)
+    return [panels[_cost_window(case)] for case in cases]
 
 
 _STRESS_STYLE = """
@@ -893,7 +972,7 @@ The selected account keeps its original quantities. {intro}</p>
 </div>{replay}</div></section>"""
 
 
-def _panel(case, name, currency, benchmark, first, preview="", costs="", stress=""):
+def _panel(case, name, currency, benchmark, first, preview="", costs="", stress="", proposal=""):
     order, book = case["order_review"][name], case[name]
     if (order["reconciled"] is not True or order["completed"] != book["sales"]["completed"]
             or order["considered"] != book["considered"] or order["reserved"] != book["reserved"]
@@ -913,6 +992,7 @@ def _panel(case, name, currency, benchmark, first, preview="", costs="", stress=
     return f"""<article{'' if first else ' hidden'}>
 <div class="line"><h2>{heading}</h2>{badge}</div><p>{escape(span)}</p>{warning}
 <div class="grid">{_flow(order)}{_performance(case, book, benchmark)}</div>
+{proposal}
 {_market_panel(case, name, currency)}
 {preview}
 {_slot_panel(case, currency)}{_slot_marks(case, currency)}{costs}{stress}
@@ -1363,7 +1443,9 @@ def _page(report):
     previews = [_slot_preview(case, funded.get("slot_screen") or {}, currency) for case in cases]
     costs = _cost_panels(report, cases, currency)
     stress = [_stress_panel(case, currency) for case in cases]
-    panels = "".join(_panel(case, name, currency, benchmark, i == 0 and name == names[0], previews[i], costs[i], stress[i])
+    proposals = _proposal_panels(funded, cases, names, currency)
+    panels = "".join(_panel(case, name, currency, benchmark, i == 0 and name == names[0],
+                           previews[i], costs[i], stress[i], proposals[i].get(name, ""))
                      for i, case in enumerate(cases) for name in names)
     study = funded.get("account_dependence")
     if study is not None:
@@ -1375,7 +1457,7 @@ def _page(report):
         style += _SHORTLIST_STYLE
     if any(stress):
         style += _STRESS_STYLE
-    if any(costs) or any("affordable_vs_original" in (case.get("slot_marks") or {}) for case in cases):
+    if any(proposals) or any(costs) or any("affordable_vs_original" in (c.get("slot_marks") or {}) for c in cases):
         style += _MARK_STYLE
     if any("lot_test" in order for case in cases for order in case["order_review"].values()):
         style += _LOT_STYLE

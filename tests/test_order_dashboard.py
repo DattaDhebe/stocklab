@@ -7,8 +7,12 @@ from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from stock_pick_lab.economics import _terms
+from stock_pick_lab.horizon_funding import FundingOptions, compare_accounts
 from stock_pick_lab.order_dashboard import write_order_dashboard
 from tests.test_dashboard import _Page
+from tests.test_evidence import fixture
+from tests.test_horizon_funding import market, offer
 from tests.test_order_review import account, bar, history
 
 
@@ -29,6 +33,25 @@ def _report(*, mode="closed", **params):
             "order_review": {"original": book.order_report()}}
     return {"context": day.context(), "funded": {"currency": "USD", "initial_cash": 100000,
                                                 "order_review": True, "scenarios": [case]}}
+
+
+def _proposal_report(mode="closed"):
+    data = fixture(count=270)
+    data["cost_bps"] = 80
+    # Only the smaller doubled-cost order fits on the first opening.
+    data["bars"][253 * 2]["volume"] = 7800
+    if mode == "halted":
+        data["bars"][269 * 2]["volume"] = 80
+    view = market(data)
+    batches = {i: [offer(view, i, score="below_prior")] for i in (252, 254)}
+    if mode == "empty":
+        batches = {252: [], 254: []}
+    if mode == "missing":
+        del batches[254]
+    terms = {k: _terms(view, None, 100000, i) for i, k in enumerate(("normal", "doubled"), 1)}
+    funded = compare_accounts(view, (252, 254), {"swing": batches}, {"swing": 15}, terms,
+                              100000, FundingOptions(), 0, set(), order_review=True)
+    return {"context": view.context(), "funded": funded}
 
 
 def _lot_report(mode="closed"):
@@ -99,6 +122,63 @@ class OrderDashboardTests(unittest.TestCase):
         self.assertIsNone(write_order_dashboard(report, self.path))
         self.assertEqual(report, original)
         return self.path.read_text(encoding="utf-8")
+
+    def test_cash_per_rank_pairs_same_account_in_both_cost_tabs(self):
+        report = _proposal_report()
+        report["funded"]["scenarios"].reverse()
+        html = self.render(report)
+        self.assertNotIn("XNAS:007.A", html)
+        self.assertNotIn("CITY", html)
+        doubled, idle, normal, other = html.split("<article")[1:]
+        for panel in (normal, doubled):
+            section = panel.split("Net cash per ranked proposal")[1].split("</section>")[0]
+            for piece in ("2 ranked proposals", "Normal costs", "Doubled costs", "+10.43", "-33.87",
+                          "-44.30", "USD", "Reserved", "Skipped", "Unfilled", "Completed"):
+                self.assertIn(piece, section)
+            self.assertEqual(section.count('class="mark-axis"'), 2)
+            first, second = section.split("Doubled costs")
+            self.assertIn("Reserved orders</dt><dd>2", first)
+            self.assertIn("Unfilled orders</dt><dd>1", first)
+            self.assertIn("Reserved orders</dt><dd>1", second)
+            self.assertIn("Skipped proposals</dt><dd>1", second)
+        for panel in (idle, other):
+            section = panel.split("Net cash per ranked proposal")[1].split("</section>")[0]
+            self.assertIn("0.00", section)
+            self.assertIn("No completed sales", section)
+            self.assertNotIn("-33.87", section)
+
+    def test_cash_per_rank_separates_unfinished_missing_empty_and_legacy(self):
+        for mode, message in (("halted", "Both accounts must settle"), ("missing", "Unknown proposal count"),
+                              ("empty", "No ranked proposals")):
+            self.path = self.path.with_name(mode + ".html")
+            article = self.render(_proposal_report(mode)).split("<article")[1]
+            section = article.split("Net cash per ranked proposal")[1].split("</section>")[0]
+            self.assertIn(message, section)
+            self.assertNotIn("mark-axis", section)
+            self.assertNotIn("0.00", section)
+        self.path = self.path.with_name("legacy.html")
+        self.assertNotIn("Net cash per ranked proposal", self.render(_report()))
+
+    def test_cash_per_rank_rejects_inconsistent_windows_counts_or_money(self):
+        report = _proposal_report()
+        for field, value in (("duplicate", None), ("due", None), ("ranks", 1), ("reserved", True),
+                             ("skipped", 1), ("unfilled", 0), ("completed", 0), ("net", 0.0),
+                             ("per_rank", float("nan")), ("per_rank", 0.0), ("change_per_rank", 0.0)):
+            broken = deepcopy(report)
+            settings = broken["funded"]["proposal_cash"]
+            row, = settings
+            account = row["accounts"]["original"]
+            if field == "duplicate":
+                settings.append(row)
+            elif field in ("due", "ranks"):
+                row[field] = value
+            elif field == "change_per_rank":
+                account[field] = value
+            else:
+                account["normal"][field] = value
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                write_order_dashboard(broken, self.path)
+            self.assertFalse(self.path.exists())
 
     def test_shortlist_costs_use_one_common_close_and_all_three_comparisons(self):
         report = _cost_report()

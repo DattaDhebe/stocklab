@@ -38,6 +38,10 @@ Open **orders.stocklab.html** locally. Choose **Swing** and **Original**,
 then switch costs and accounts. The fictional US example at normal costs
 has a useful surprise. The account loses money and still beats its index.
 
+Compare [cash per pick](confirmation.md#what-did-each-pick-earn) across
+costs before drawing conclusions from the closed sales. The two accounts
+can fill different orders from the same original shortlist.
+
 | From signal to sale | Result in the example |
 | --- | --- |
 | Considered | 12 offers |

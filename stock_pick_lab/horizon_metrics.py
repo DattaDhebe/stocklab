@@ -2,7 +2,7 @@
 
 import re
 from dataclasses import dataclass
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from math import isfinite
 from sys import float_info
 
@@ -67,6 +67,13 @@ def _number(value):
     _require(type(value) in (float, int) and -float_info.max <= value <= float_info.max,
              "Expected a finite number")
     return Decimal(str(value))
+
+
+def _net_pnl(sale):
+    """Read booked cash after _check_exit. Compact observations carry only a numeric P&L."""
+    if "sale_labels" in sale:
+        return Decimal(sale["sale_labels"]["economic"]["net_pnl"])
+    return _number(sale.get("net_pnl"))
 
 
 def _ratio(total, count):
@@ -247,15 +254,18 @@ def summarize(observations) -> dict:
             continue
 
         _check_exit(sale)
-        pnl, change = _number(sale.get("net_pnl")), _number(sale.get("net_return"))
+        pnl, change = _net_pnl(sale), _number(sale.get("net_return"))
         win, rose = sale.get("win"), sale.get("sale_rise")
         _require(type(rose) is bool and win is (pnl > 0) and (change > 0) == win
                  and (change < 0) == (pnl < 0), "Inconsistent sale labels")
         wins += win
         losses += pnl < 0
         rises += rose
-        gains += max(pnl, 0)
-        lost += max(-pnl, 0)
+        # Receipts allow 512 fractional places. Preserve cancellations even
+        # when a compact observation also contributes a large cash amount.
+        with localcontext(prec=900):
+            gains += max(pnl, 0)
+            lost += max(-pnl, 0)
         win_returns += max(change, 0)
         loss_returns += min(change, 0)
         returns += change

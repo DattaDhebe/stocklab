@@ -57,6 +57,61 @@ and how many the volume limit allows. That day cannot supply a final
 price for the whole holding. In the Japan demo, look for
 `size_below_lot` when the budget cannot buy a whole lot.
 
+## What did each pick earn?
+
+The account can make money on a handful of sales while most of its
+picks never reach the market. Use `funded.proposal_cash` to measure
+what the whole shortlist contributed in local currency. Each row
+matches the same signal dates, horizon, allocation, stop and notice
+timing under normal and doubled costs.
+
+Continue the example above or open the [order dashboard](order_review.md).
+
+```python
+for group in funded["proposal_cash"]:
+    print(group["horizon"], group["cohort"], group["ranks"], "original picks")
+    for name, pair in group["accounts"].items():
+        for cost in ("normal", "doubled"):
+            side = pair[cost]
+            if side is None:
+                print(name, cost, "unavailable")
+                continue
+            print(name, cost, side["per_rank"], "per pick", side["per_order"], "per order",
+                  side["per_sale"], "per sale", side["per_date"], "per scheduled signal date")
+        print(name, "Change per pick", pair["change_per_rank"], funded["currency"])
+```
+
+In a separate fictional example, the opening volume allowed 78 shares.
+Ordinary costs left room in the budget for 79, so the first order
+failed. Higher costs reduced the order to 78 shares. That purchase
+blocked a second pick in the same stock two sessions later.
+
+| Cost assumption | Picks | Skipped | Reserved | Unfilled | Sold | Net cash | Cash per pick |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Normal | 2 | 0 | 2 | 1 | 1 | +20.85 | +10.43 |
+| Doubled | 2 | 1 | 1 | 0 | 1 | −67.75 | −33.87 |
+
+Both accounts sold at a higher price than they paid. The second
+account lost money after costs. The change was −44.30 per pick.
+The accounts bought on different dates, so comparing only purchases
+they shared would miss both outcomes.
+
+Each average divides ending cash less starting cash by a different count.
+Use `ranks` for every recorded pick before filters, `reserved` for
+orders with a positive quantity, `completed` for closed sales and
+`planned_dates` for scheduled signal dates including empty lists.
+The averages for orders and sales can cover different samples across costs.
+Accounts that replace the shortlist have their own [comparison](slot_study.md).
+
+An empty denominator gives a null average. A confirmed refusal contributes
+zero cash per order and supplies no sale or direction grade. The account
+must reach its scheduled end even if every pick was skipped. An unfinished
+account or unavailable quantity estimate leaves that side null. A missing
+batch also leaves the total pick count unknown. The change always subtracts
+normal from doubled and needs both sides and at least one pick.
+Check drawdown and benchmark returns in the matching scenarios. Repeated
+picks can overlap and do not establish independent performance.
+
 ## Which decisions can change?
 
 1. Keep the original top three in their recorded order, including empty

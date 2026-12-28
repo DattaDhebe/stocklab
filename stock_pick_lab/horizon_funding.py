@@ -20,6 +20,7 @@ from .lot_sensitivity import compare_lots
 from .market_filter import TIMINGS, FilterHistory, MarketDecisions
 from .notices import _schedule
 from .opening_audit import OpeningLedger, attach_refusals, compare_openings
+from .proposal_cash import proposal_cash
 from .quantity_accounts import QuantityAudit, check_inputs
 from .quantity_metrics import attach_stress
 from .research import protection_levels
@@ -471,10 +472,9 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
     training_spacing = training_spacing or gross_correction or account_dependence or recency or breadth_gap
     _require(type(opening_cap) is bool, "Expected an explicit opening price flag")
     quantity_model = quantity_pools is not None
-    if quantity_model or opening_cap or forecast_deviation or training_spacing or market_filter or slot_history is not None:
-        _require(terms.keys() == {"normal", "doubled"}
-                 and terms["normal"].multiple == 1 and replace(terms["normal"], multiple=2) == terms["doubled"],
-                 "Supply matched ordinary and doubled terms")
+    _require(terms.keys() == {"normal", "doubled"}
+             and terms["normal"].multiple == 1 and replace(terms["normal"], multiple=2) == terms["doubled"],
+             "Supply matched ordinary and doubled terms")
     if quantity_model:
         _require(callable(getattr(quantity_pools, "estimate", None)), "Supply annual quantity estimates")
     recover_sales = (recover_sales or rsi_momentum or positive_feedback or forecast_deviation or training_spacing
@@ -631,6 +631,7 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
         "policy": _POLICY, "comparison_id": identity, "initial_cash": capital, "currency": market.evidence.currency,
         "notice_count": len(notices), "notice_input_supplied": options.notices is not None,
         "split_on": split, "scenarios": scenarios,
+        "proposal_cash": proposal_cash(pairs, scenarios, offers),
         "verified_accuracy": False, "automatic_promotion": False, "trading_authority": False,
         "limitations": [
             "Historical simulations on the original shortlist. Unobserved executions and daily bar order are unknown.",

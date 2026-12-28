@@ -443,6 +443,12 @@ For a [shared account comparison](confirmation.md), add
 The `replay_horizons` tool then advertises a `funded` field. The account
 settings and any issuer notice file are fixed at startup.
 
+> What did we earn per pick after costs, including every skipped pick?
+> Use [funded.proposal_cash](confirmation.md#what-did-each-pick-earn).
+> Compare cash per pick with cash per reserved order and per closed sale.
+> Show how many orders went unfilled. If doubling costs changed which
+> purchases filled, explain the effect on later picks. Flag any missing results.
+
 > Would requiring a second positive forecast have reduced our drawdown?
 > Compare the original and confirmed accounts for both holding periods.
 > Show what the second opinion vetoed, which later purchases became

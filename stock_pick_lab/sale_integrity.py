@@ -120,13 +120,24 @@ def check_incomplete(sale):
                  "Execution without a purchase")
 
 
+def _sum_bounds(values):
+    """Enclose a sum of nonnegative amounts rounded separately for display."""
+    low = high = 0
+    for value in values:
+        left, right = _bounds(value)
+        low += max(0, left)
+        high += right
+    return low, high
+
+
 def _bill(value):
     # Only the lines map permits custom names. Both invoices are also
     # verified against the original terms before releasing any cash.
     return (type(value) is dict and value.keys() == {"lines", "total"} and _nonnegative(value["total"])
             and type(value["lines"]) is dict
             and all(type(k) is str and k and _nonnegative(v)
-                    for k, v in value["lines"].items()))
+                    for k, v in value["lines"].items())
+            and _matches(value["total"], *_sum_bounds(value["lines"].values())))
 
 
 def _date(value):
@@ -134,8 +145,16 @@ def _date(value):
     return _day(value)
 
 
+def _return_matches(value, amount, base, rounding=0):
+    """Check the cash implied by a displayed return and a positive debit interval."""
+    low, high = _bounds(value)
+    small, large = base
+    return (low * (small if low >= 0 else large) <= amount + rounding
+            and high * (large if high >= 0 else small) >= amount - rounding)
+
+
 def _grade(sale):
-    """Keep exact booked labels and displayed returns on the same side of zero."""
+    """Reconcile a detached receipt and bound the quote-to-currency conversion."""
     labels = sale["sale_labels"]
     _require(labels.keys() == {"version", "price_rise", "gross_price_pnl", "charges", "settled_income",
                                "price", "economic"} and _same(labels["version"], 1) and type(labels["price"]) is dict,
@@ -159,9 +178,35 @@ def _grade(sale):
                           (labels["economic"].get("net_return_pct"), net)):
         _require(type(value) in (float, int) and -float_info.max <= value <= float_info.max
                  and (value > 0) == (amount > 0) and (value < 0) == (amount < 0), "Inconsistent sale return")
+    buy, sell = sale["buy_charges"]["total"], sale["sell_charges"]["total"]
+    low, high = _sum_bounds((buy, sell))
+    _require(low <= fees <= high and sale["costs"] == float(fees) and sale["distributions"] == float(income),
+             "Costs or distributions differ from the settled sale")
+
+    debit = _bounds(sale["outlay"])
+    fee_low, fee_high = _bounds(buy)
+    entry_low, entry_high = _bounds(sale["entry"])
+    quantity = sale["quantity"]
+    # The receipt omits the venue scale. Bound the purchase using both the
+    # original debit less its fee and the supported range of quote units.
+    principal = (max(debit[0] - fee_high, entry_low * quantity / 10**9),
+                 min(debit[1] - fee_low, entry_high * quantity * 10**9))
+    proceeds = principal[1] + gross
+    _require(principal[0] <= principal[1] and proceeds > 0 and proceeds >= _bounds(sell)[0],
+             "Inconsistent purchase debit or sale proceeds")
+    # Execution compares exact fractions. Billing a recurring sale price
+    # rounds its turnover once at the research precision of 80 digits.
+    rounding = proceeds / 10**79
+    _require(_matches(sale["net_pnl"], net - rounding, net + rounding)
+             and _return_matches(sale["gross_return"], gross, principal, rounding)
+             and _return_matches(sale["net_return"], net, debit, rounding)
+             and _return_matches(labels["price"]["net_return_pct"], 100 * price, debit)
+             and _return_matches(labels["economic"]["net_return_pct"], 100 * net, debit),
+             "Cash or returns differ from the settled sale")
+    return (principal[0] / (entry_high * quantity), principal[1] / (entry_low * quantity)), income
 
 
-def _shares(sale, purchase, exit_day):
+def _shares(sale, purchase, exit_day, scale, income):
     """Follow protected prices at each ex-date and quantities after purchase."""
     changes = sale.get("adjustments")
     _require(type(changes) is list and len(changes) <= 90, "Invalid exit adjustments")
@@ -169,6 +214,7 @@ def _shares(sale, purchase, exit_day):
     stop, target = sale["initial_stop"], sale["initial_target"]
     _require(stop < target, "Invalid original protection")
     adjustments = {}
+    credits = []
     for item in changes:
         _require(type(item) is dict and _price(item.get("stop")) and _price(item.get("target")),
                  "Invalid exit adjustment")
@@ -191,6 +237,10 @@ def _shares(sale, purchase, exit_day):
                      and _price(item.get("amount")) and _nonnegative(item.get("credit")),
                      "Invalid sale distribution")
             deduction = Fraction(str(item["amount"]))
+            amount = before * deduction
+            _require(_matches(item["credit"], amount * scale[0], amount * scale[1]),
+                     "Dividend credit differs from entitled shares")
+            credits.append(item["credit"])
         for level, adjusted in ((stop, item["stop"]), (target, item["target"])):
             low, high = _bounds(level)
             _require(_matches(adjusted, (low - deduction) / ratio, (high - deduction) / ratio),
@@ -199,6 +249,8 @@ def _shares(sale, purchase, exit_day):
         _require(_same(item.get("shares_after"), shares if before else 0), "Inconsistent post-action quantity")
         adjustments[day] = shares, stop, target
     _require(shares == sale["exit_quantity"], "Partial or inconsistent sale quantity")
+    low, high = _sum_bounds(credits)
+    _require(low <= income <= high, "Settled income differs from the dividend credits")
     return adjustments
 
 
@@ -338,9 +390,9 @@ def check_receipt(sale, *, funded=False):
              and type(sale["sale_labels"]) is dict
              and type(sale["sale_labels"].get("economic")) is dict,
              "Unverified exit labels or billing")
-    _grade(sale)
+    scale, income = _grade(sale)
     check_price_direction(sale)
-    _trail(sale, start, end, funded, _shares(sale, start, end))
+    _trail(sale, start, end, funded, _shares(sale, start, end, scale, income))
 
 
 def _execution(lot, sale, period, funded, adverse):

@@ -70,6 +70,7 @@ Try asking the agent to look for **contradictory signals** before summarizing a 
 | Why did a price almost halve overnight? | [Replay a bonus issue](docs/slot_study.md#when-the-share-count-changes). Compare the quoted price with the value of the changed share count and see why the sale remains unresolved. |
 | Did two strategies count the same holding twice? | [Check historical outcomes across strategies](docs/outcome_links.md). See overlap, unresolved identities and when each outcome entered training. |
 | Why did the account stay in cash? | [Open the order dashboard](docs/order_review.md). Follow signals through sizing, fees and fills. Compare original returns with a correction learned from earlier sales. |
+| What did the whole shortlist earn? | [Compare cash per pick](docs/confirmation.md#what-did-each-pick-earn) at normal and doubled costs, including skipped picks and unfilled orders. |
 | Did one stock or quarter drive the result? | [Replay the account without it](docs/account_dependence.md). See how many picks repeat across settings and how the remaining positions change. |
 | Which picks fit my budget? | [Compare whole lots before filling the shortlist](docs/picks.md#check-which-picks-fit-a-budget). See why the second stock can take the first slot. |
 | Did a better forecast earn more after costs? | [Compare three return estimates](docs/stop_correction.md) on the same sales, then check the effect on cash and drawdown. |

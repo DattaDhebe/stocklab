@@ -301,6 +301,8 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
             full-path exclusions, profitable fills and benchmark matches under both cost assumptions.
             Compare first_per_issuer with all offers and paired_advantage_pp with zero on each target.
             Show unresolved bounds, scored counts and overlap before interpreting a difference.
+            In funded.proposal_cash compare per_rank at both costs. Show skipped, unfilled and completed
+            counts. A null side has no settled comparison. A refused order cannot earn a win.
             Inspect walk_forward for prior error corrections, training dates and matched sales.
             Use annual_updates to separate changes in ranked inputs from changes in the correction.
             Show added and removed offers even if the kept rate stays flat. These are proposed trades.
