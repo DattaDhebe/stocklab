@@ -301,6 +301,8 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
             Compare first_per_issuer with all offers and paired_advantage_pp with zero on each target.
             Show unresolved bounds, scored counts and overlap before interpreting a difference.
             Inspect walk_forward for prior error corrections, training dates and matched sales.
+            Compare profit_brier_change with its unresolved bounds and the equal-date change in by_date.
+            Report calibration_gap_pp on each model's kept sales separately, including the first-offer subset.
             If peer_momentum is present, compare adjusted subsets with their original forecasts.
             If rsi_momentum is present, compare matched profit and direction errors with the score correction.
             Read feedback_review for earlier positive calls, unknown tests and matched account outcomes.

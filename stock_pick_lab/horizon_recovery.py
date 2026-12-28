@@ -76,6 +76,7 @@ class Recovery:
     def observe(self, view, row, period, terms, capital, levels, entry, earlier, refit, *,
                 retry_after_receipt=False, window=None):
         original = entry["original"]
+        original_view = view
         forecast = entry["forecast"]
         prefix = None
         if not original["coverage"]["complete"]:
@@ -91,7 +92,8 @@ class Recovery:
             self.identifiers.append(_digest(record))
         outcomes = original if prefix is None else prefix
         if view is not None and window is None:
-            window = _TrainingWindow(view, row, period, terms, capital, levels, retry_after_receipt)
+            window = _TrainingWindow(view, row, period, terms, capital, levels, retry_after_receipt,
+                                     original_view=original_view)
         for cost in self.expanded:
             observation = (forecast, outcomes[cost], original["benchmark"][cost])
             self.expanded[cost].append(observation)

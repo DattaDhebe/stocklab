@@ -18,7 +18,7 @@ from .horizon_metrics import summarize
 from .horizon_model import _measurements
 from .horizon_recovery import Recovery
 from .horizon_sale import replay_sale
-from .horizon_walk import WalkForward, _TrainingWindow
+from .horizon_walk import AdjustedSales, WalkForward, _TrainingWindow
 from .peer_context import peer_context
 from .peer_learning import PeerWalk
 from .peer_metrics import PeerComparison
@@ -91,6 +91,7 @@ class _FirstOffers:
         self.length = length
         self.views = {v: _Vintage() for v in _VIEWS}
         self.until = {}
+        self.scores = AdjustedSales()
         self.previous = None
         self.selections = []
         self.mature = self.outside = self.overlapping = self.unknown = 0
@@ -123,8 +124,10 @@ class _FirstOffers:
             self.selections.append((day.isoformat(), rank, issuer, ticker, release))
         return selected
 
-    def include(self, item):
+    def include(self, item, decision):
         self.mature += 1
+        original = item["original"]
+        self.scores.observe(decision, original if original["coverage"]["complete"] else None)
         for name, view in self.views.items():
             view.include(item["forecast"], item[name])
 
@@ -135,6 +138,7 @@ class _FirstOffers:
             "unknown_release_overlaps": self.unknown, "outside_calendar": self.outside,
             "mature": self.mature, "pending": count - self.mature - self.outside,
             "selection_digest": _digest([self.length, self.selections]),
+            "walk_forward": self.scores.report(),
             **{name: view.report() for name, view in self.views.items()},
         }
 
@@ -417,7 +421,7 @@ def _observe(market, i, name, audit, ranked, terms, history, batches, context, i
             audit.peer_comparison.add(decision, entry["original"])
         audit.include(entry)
         if rank in selected:
-            audit.first.include(entry)
+            audit.first.include(entry, projected[rank])
 
 
 @research_arithmetic()

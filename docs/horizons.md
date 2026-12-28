@@ -328,6 +328,13 @@ for name in ("swing", "positional"):
         print(cost, "Matched sales", comparison["completed"],
               "Change in squared error", change["gross_mse_change_pp2"])
         print("Added sales", change["added"]["count"], "Removed sales", change["removed"]["count"])
+        print("Change in profit Brier score", change["profit_brier_change"],
+              "Missing outcome range", change["profit_brier_bounds"])
+        print("By signal date", comparison["by_date"])
+        for model in ("original", "score"):
+            kept = comparison["models"][model]["kept"]
+            print(model, kept["count"], kept["mean_profit_probability_pct"],
+                  kept["net_win_rate_pct"], kept["calibration_gap_pp"])
 ```
 
 ### Which sales can teach the next forecast?
@@ -349,6 +356,12 @@ for warmup. Adjustments start in a later year with at least 300 sales from
 120 distinct signal dates. Those counts measure sample size. Overlapping
 positions still share market conditions.
 
+The replay checks the issued estimates, training counts and last release
+against the current signal. It also checks the original window for gaps
+and replays unresolved outcomes against the appropriate interruption
+time. An unresolved receipt from another simulation could otherwise
+hide a sale from the next fit.
+
 ### What does the comparison measure?
 
 Each date contributes one unit of weight divided among its eligible sales.
@@ -369,8 +382,8 @@ A missed or empty date has no substitute. Each mature detail includes
 the estimate and training counts that applied on its own signal date.
 
 Read `normal`, `doubled` and `by_signal_year` within `walk_forward`.
-Only adjustment-eligible completed sales enter these comparisons.
-Each cost case scores all four estimates on identical sales. A negative
+Each cost case scores all four estimates on identical completed sales
+that were eligible for an adjustment. A negative
 `gross_mse_change_pp2` means the score adjustment reduced mean squared
 gross-return error in squared percentage points. Positive bias means the
 forecast was too high. Check Brier scores, profit factor and the signed
@@ -390,6 +403,42 @@ prediction is wrong or every one is right. They exclude abstentions,
 unfilled entries, unavailable paths and pending windows. Show those
 counts alongside the bounds. These scenarios are descriptive and do
 not provide a confidence interval or independent validation.
+
+### Check the stocks each model kept
+
+Lower probability error across a whole market can coincide with losses
+on the stocks a model picks. Check both results, even if the average
+error improves.
+
+1. **Count the offers.** Within `walk_forward.normal` and
+   `walk_forward.doubled`, reconcile `adjusted_offers` with `dispositions`.
+   Skips, unfilled entries, unresolved outcomes and excluded paths stay
+   separate. Find warmup, abstentions and insufficient history under
+   `mature_forecasts`. Pending windows have no grade.
+2. **Compare the same sales.** In `score_minus_original`, a negative
+   `profit_brier_change` or `sale_rise_brier_change` means a smaller
+   average squared probability error for that target. StockLab subtracts
+   the errors before rounding. Each target's `_brier_bounds` allows an
+   unresolved offer to end with either label or no graded sale for both
+   models. A range across zero leaves the direction of the difference
+   uncertain. A missing comparison returns `null`.
+3. **Give each date equal weight.** In `by_date`, each date with scored
+   sales contributes one average error. A date with an unresolved offer
+   or excluded path remains `incomplete` for counting winning opportunities,
+   even if a winner is visible. Its known sales still enter error measures.
+   On the remaining dates, compare `no_sales`, `no_net_wins` and
+   `with_net_win`. Check whether the screen selected any of the winners.
+4. **Inspect each selection.** In `models.original.kept` and
+   `models.score.kept`, `calibration_gap_pp` is mean predicted chance of
+   profit minus the observed net win rate, in percentage points. A positive
+   gap means the model overestimated its win rate. Each model has its own
+   denominator. Flat sales count as non-wins. Read `profit_brier`, net
+   returns, average loss and sample size together.
+5. **Check timing and costs.** Repeat by signal year and under
+   `first_per_issuer.walk_forward`, which scores the same fitted models on
+   fewer offers. It never refits from the subset. Signal years can share
+   holding windows. Keep these retrospective comparisons separate from
+   an independent holdout. Use a funded replay to measure account drawdown.
 
 ## Check whether repeat picks matter
 

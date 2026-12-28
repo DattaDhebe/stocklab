@@ -6,8 +6,8 @@ from decimal import localcontext
 
 from .arithmetic import research_arithmetic
 from .evidence import _require
-from .horizon_comparison import _prediction
-from .horizon_metrics import _estimate, _probability, _ratio
+from .horizon_comparison import _prediction, _sensitivity
+from .horizon_metrics import _estimate, _probability
 from .horizon_walk import _Decision
 from .peer_metrics import _Calls, _disposition
 
@@ -42,27 +42,6 @@ def _paired(day, forecast, earlier, refit):
         _require(fit.status == "adjusted" or models["score"] == models["original"],
                  "Unsupported correction must retain the frozen forecast")
     return estimates
-
-
-def _sensitivity(total, n, unknown):
-    """Each uncertain sale can add no grade, a negative grade or a positive grade.
-
-    For exactly k more sales, the k smallest individual minima attain the
-    lower endpoint. Use the k largest maxima for the upper endpoint. Search
-    all k with a nonempty denominator, including zero for an observed sample.
-    """
-    def endpoint(upper):
-        numerator = best = total
-        count = n
-        values = sorted((row[int(upper)] for row in unknown), reverse=upper)
-        for size, change in enumerate(values, n + 1):
-            numerator += change
-            difference = numerator * count - best * size
-            if not count or (difference > 0 if upper else difference < 0):
-                best, count = numerator, size
-        return _ratio(best, count)
-
-    return {"observed": _ratio(total, n), "lower": endpoint(False), "upper": endpoint(True)}
 
 
 class _Sample:

@@ -46,9 +46,13 @@ class HistoricalHorizonTests(unittest.TestCase):
             self.assertEqual(section["reservations"], 12)
             self.assertEqual((first["reservations"], first["overlapping"]), (3, 9))
             self.assertEqual((first["mature"], first["pending"], first["outside_calendar"]), (3, 0, 0))
+            self.assertEqual(sum(first["walk_forward"]["mature_forecasts"].values()), first["mature"])
+            self.assertEqual(first["walk_forward"]["by_signal_year"], {})
+            self.assertIsNone(first["walk_forward"]["normal"]["score_minus_original"]["profit_brier_change"])
             preview = partial[name]["first_per_issuer"]
             self.assertEqual((preview["reservations"], preview["overlapping"]), (3, 9))
             elapsed = 2 if name == "swing" else 0
+            self.assertEqual(sum(preview["walk_forward"]["mature_forecasts"].values()), elapsed)
             self.assertEqual((preview["mature"], preview["pending"], preview["outside_calendar"]),
                              (elapsed, 3 - elapsed, 0))
             self.assertRegex(first["selection_digest"], r"^[a-f0-9]{64}$")

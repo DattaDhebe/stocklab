@@ -1,16 +1,39 @@
 """Incremental statistics on the same completed sales for four frozen model rules."""
 
 from dataclasses import dataclass, field
+from datetime import date
 from decimal import Decimal, localcontext
 from math import isfinite
 
 from .arithmetic import research_arithmetic
 from .evidence import _require
 from .horizon_metrics import _check_exit, _number, _ratio
+from .sale_integrity import check_incomplete
 
 _MODELS = ("prior", "original", "offset", "score")
 _HALF = Decimal(".5")
 _ZERO = Decimal(0)
+
+
+def _sensitivity(total, n, unknown):
+    """Each uncertain sale can add no grade, a negative grade or a positive grade.
+
+    For exactly k more sales, the k smallest individual minima attain the
+    lower endpoint. Use the k largest maxima for the upper endpoint. Search
+    all k with a nonempty denominator, including zero for an observed sample.
+    """
+    def endpoint(upper):
+        numerator = best = total
+        count = n
+        values = sorted((row[int(upper)] for row in unknown), reverse=upper)
+        for size, change in enumerate(values, n + 1):
+            numerator += change
+            difference = numerator * count - best * size
+            if not count or (difference > 0 if upper else difference < 0):
+                best, count = numerator, size
+        return _ratio(best, count)
+
+    return {"observed": _ratio(total, n), "lower": endpoint(False), "upper": endpoint(True)}
 
 
 def _prediction(row):
@@ -83,11 +106,71 @@ class _Model:
     sale_rise: _Event = field(default_factory=_Event)
     profit: _Event = field(default_factory=_Event)
     kept: _Economics = field(default_factory=_Economics)
+    kept_expected_wins: Decimal = _ZERO
+    kept_squared_error: Decimal = _ZERO
 
-    def report(self, n):
+    def add_kept(self, change, pnl, probability):
+        self.kept.add(change, pnl)
+        self.kept_expected_wins += probability
+        self.kept_squared_error += (probability - int(pnl > 0)) ** 2
+
+    def report(self, n, *, calibration=False):
+        kept = self.kept.report()
+        if calibration:
+            # Subtract counts before scaling. Displayed percentages can round to a tie.
+            with localcontext(prec=3300):
+                gap = self.kept_expected_wins - self.kept.wins
+                kept.update(mean_profit_probability_pct=_ratio(100 * self.kept_expected_wins, self.kept.count),
+                            calibration_gap_pp=_ratio(100 * gap, self.kept.count),
+                            profit_brier=_ratio(self.kept_squared_error, self.kept.count))
         return {"gross_mse_pp2": _ratio(self.squared, n), "gross_bias_pp": _ratio(self.bias, n),
                 "sale_rise": self.sale_rise.report(n), "profit": self.profit.report(n),
-                "kept": self.kept.report()}
+                "kept": kept}
+
+
+@dataclass
+class _Date:
+    """One original signal date, independent of the number of matched sales."""
+
+    incomplete: bool = False
+    sales: int = 0
+    winner: bool = False
+    selected: set = field(default_factory=set)
+    errors: dict = field(default_factory=lambda: {key: [_ZERO, _ZERO] for key in ("original", "score")})
+
+    def add(self, estimates, rise, profit):
+        self.sales += 1
+        self.winner |= profit
+        for key, errors in self.errors.items():
+            _, p, q, kept = estimates[key]
+            errors[0] += (p - int(rise)) ** 2
+            errors[1] += (q - int(profit)) ** 2
+            if profit and kept:
+                self.selected.add(key)
+
+
+def _by_date(days):
+    # Keep a known label in the error comparison, but never classify an
+    # interrupted date as one on which the screen missed every winning sale.
+    complete = [d for d in days if not d.incomplete]
+    winners = [d for d in complete if d.winner]
+    scored = [d for d in days if d.sales]
+    report = {
+        "dates": len(days), "incomplete": len(days) - len(complete),
+        "no_sales": sum(not d.sales for d in complete),
+        "no_net_wins": sum(d.sales > 0 and not d.winner for d in complete),
+        "with_net_win": len(winners), "scored_dates": len(scored), "score_minus_original": {},
+    }
+    for key in ("original", "score"):
+        selected = sum(key in d.selected for d in winners)
+        report[key] = {"selected_winner_dates": selected, "missed_winner_dates": len(winners) - selected}
+    for i, target in enumerate(("sale_rise", "profit")):
+        for key in ("original", "score"):
+            total = sum(d.errors[key][i] / d.sales for d in scored)
+            report[key][target + "_brier"] = _ratio(total, len(scored))
+        delta = sum((d.errors["score"][i] - d.errors["original"][i]) / d.sales for d in scored)
+        report["score_minus_original"][target + "_brier_change"] = _ratio(delta, len(scored))
+    return report
 
 
 class Comparison:
@@ -98,10 +181,38 @@ class Comparison:
         self._models = {key: _Model() for key in _MODELS}
         self._groups = {key: _Economics() for key in ("added", "removed", "shared", "none")}
         self._difference = _ZERO
+        self._missing = dict.fromkeys(("skipped", "unfilled", "unresolved", "excluded"), 0)
+        self._uncertain = {"sale_rise": [], "profit": []}
+        self._days = {}
 
     @research_arithmetic()
-    def add(self, predictions, sale):
+    def observe(self, predictions, sale, *, signal=None):
+        """Retain every adjusted offer. None denotes a failed coverage check."""
+        _require(signal is None or type(signal) is date, "Expected the original signal date")
+        if sale is None:
+            self._missing["excluded"] += 1
+            self._days.setdefault(signal, _Date()).incomplete = True
+            return
+        _require(isinstance(sale, dict), "Expected a matched disposition")
+        status = sale.get("status")
+        if status == "completed":
+            return self.add(predictions, sale, signal=signal)
+        check_incomplete(sale)
+        if status == "unresolved":
+            prior = _prediction(predictions["original"])
+            revised = _prediction(predictions["score"])
+            with localcontext(prec=3300):
+                for i, target in enumerate(self._uncertain, 1):
+                    a, b = prior[i], revised[i]
+                    losses = [(b - label) ** 2 - (a - label) ** 2 for label in (0, 1)]
+                    self._uncertain[target].append((min(losses), max(losses)))
+        self._missing[status] += 1
+        self._days.setdefault(signal, _Date()).incomplete |= status == "unresolved"
+
+    @research_arithmetic()
+    def add(self, predictions, sale, *, signal=None):
         """Validate the entire matched observation before touching any accumulator."""
+        _require(signal is None or type(signal) is date, "Expected the original signal date")
         _require(isinstance(predictions, dict) and predictions.keys() == self._models.keys(),
                  "Expected prior, original, offset and score forecasts on every sale")
         estimates = {name: _prediction(predictions[name]) for name in _MODELS}
@@ -119,7 +230,7 @@ class Comparison:
                 model.sale_rise.add(rise, gross > 0)
                 model.profit.add(profit, pnl > 0)
                 if kept:
-                    model.kept.add(change, pnl)
+                    model.add_kept(change, pnl, profit)
             before, after = estimates["original"][3], estimates["score"][3]
             if before:
                 group = "shared" if after else "removed"
@@ -127,17 +238,29 @@ class Comparison:
                 group = "added" if after else "none"
             self._groups[group].add(change, pnl)
             self._difference += squared["score"] - squared["original"]
+            self._days.setdefault(signal, _Date()).add(estimates, gross > 0, pnl > 0)
             self._completed += 1
 
     @research_arithmetic()
     def report(self) -> dict:
         """Return new JSON-safe summaries. Each kept group uses its own cash results."""
         n = self._completed
+        changes = {}
+        with localcontext(prec=3300):
+            dated = _by_date(self._days.values()) if None not in self._days else None
+            for target, unknown in self._uncertain.items():
+                before = getattr(self._models["original"], target)
+                after = getattr(self._models["score"], target)
+                delta = _sensitivity(after.squared - before.squared, n, unknown)
+                changes[target + "_brier_change"] = delta["observed"]
+                changes[target + "_brier_bounds"] = [delta["lower"], delta["upper"]] if n or unknown else None
         return {
-            "completed": n,
-            "models": {key: model.report(n) for key, model in self._models.items()},
+            "completed": n, "adjusted_offers": n + sum(self._missing.values()),
+            "by_date": dated,
+            "dispositions": {"completed": n, **self._missing},
+            "models": {key: model.report(n, calibration=True) for key, model in self._models.items()},
             "score_minus_original": {
-                "paired": n, "gross_mse_change_pp2": _ratio(self._difference, n),
+                "paired": n, "gross_mse_change_pp2": _ratio(self._difference, n), **changes,
                 **{key: group.report() for key, group in self._groups.items()},
             },
         }

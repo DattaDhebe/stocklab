@@ -2,6 +2,7 @@
 
 import json
 import unittest
+from dataclasses import replace
 from datetime import date, timedelta
 from decimal import Decimal, Inexact, localcontext
 
@@ -60,6 +61,116 @@ class HorizonWalkTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             walk.begin(start)
 
+    def test_record_rejects_a_forged_release_or_support_before_counting_the_sale(self):
+        start = date(2022, 1, 1)
+        signal = date(2023, 1, 1)
+        terminal = signal + timedelta(days=15)
+        for changes in ({"through": None}, {"through": signal}, {"through": terminal}, {"through": start},
+                        {"sales": 2}, {"dates": 2}, {"sales": True}, {"dates": 1.0},
+                        {"status": "adjusted"}, {"status": "warmup_year"}, {"status": "abstained"}):
+            with self.subTest(changes=changes):
+                walk = WalkForward()
+                self.record(walk, start, [VIEW])
+                walk.begin(signal)
+                decision = walk.project(.55, .55, FORECAST)
+                self.assertEqual((decision.sales, decision.dates, decision.status), (1, 1, "insufficient_history"))
+                before = walk.report()
+                with self.assertRaises(ValueError):
+                    walk.record(replace(decision, **changes), terminal, VIEW)
+                self.assertEqual(walk.report(), before)
+                # A rejected record cannot claim the signal's terminal date or
+                # leave a sale in the future training queue.
+                walk.record(decision, terminal + timedelta(days=1), VIEW)
+                walk.begin(terminal + timedelta(days=2))
+                self.assertEqual((walk.fit.sales, walk.fit.dates), (2, 2))
+
+    def test_admission_requires_a_later_year_even_after_warmup_support_is_met(self):
+        walk = WalkForward()
+        for i in range(120):
+            self.record(walk, date(2022, 1, 1) + timedelta(days=i), [VIEW] * 3)
+        signal = date(2022, 12, 1)
+        walk.begin(signal)
+        warm = walk.project(.55, .55, FORECAST)
+        self.assertEqual((warm.status, warm.sales, warm.dates), ("warmup_year", 360, 120))
+        before = walk.report()
+        with self.assertRaises(ValueError):
+            walk.record(replace(warm, status="adjusted"), signal + timedelta(days=15), VIEW)
+        self.assertEqual(walk.report(), before)
+        walk.begin(date(2023, 1, 1))
+        self.assertEqual(walk.fit.sales, 360)
+        eligible = walk.project(.55, .55, FORECAST)
+        self.assertEqual(eligible.status, "adjusted")
+        before = walk.report()
+        with self.assertRaises(ValueError):
+            walk.record(replace(eligible, status="insufficient_history"), date(2023, 1, 16), VIEW)
+        self.assertEqual(walk.report(), before)
+
+    def test_changing_a_projection_before_scoring_does_not_rewrite_training_errors(self):
+        walk = WalkForward()
+        signal = date(2024, 9, 12)
+        walk.begin(signal)
+        projection = walk.project(.5, .55, FORECAST)
+        baseline = walk.report()
+        for actual in (replace(projection, models=None, status="abstained"),
+                       replace(projection, feature=Decimal("1.25"))):
+            with self.assertRaises(ValueError):
+                walk.record(actual, signal + timedelta(days=15), VIEW)
+        projection.models["original"]["profit"] = Decimal(".41")
+        with self.assertRaises(ValueError):
+            walk.record(projection, signal + timedelta(days=15), VIEW)
+        self.assertEqual(walk.report(), baseline)
+
+    def test_adjusted_denominators_include_unresolved_missing_and_refused_offers(self):
+        walk = WalkForward()
+        for i in range(120):
+            self.record(walk, date(2021, 1, 1) + timedelta(days=i), [VIEW] * 3)
+        self.record(walk, date(2022, 1, 1), [
+            VIEW, dict(VIEW, normal={"status": "unresolved"}, doubled={"status": "unfilled"}),
+            dict(VIEW, coverage={"complete": False})])
+        self.record(walk, date(2022, 1, 2), [dict(VIEW, normal={"status": "skipped"},
+                                                     doubled={"status": "unresolved"})])
+        report = walk.report()
+        normal = report["normal"]
+        self.assertEqual(normal, report["by_signal_year"]["2022"]["normal"])
+        self.assertEqual(normal["dispositions"], {"completed": 1, "unresolved": 1, "unfilled": 0,
+                                                  "skipped": 1, "excluded": 1})
+        self.assertEqual(normal["adjusted_offers"], 4)
+        self.assertEqual(report["doubled"]["dispositions"]["unfilled"], 1)
+        paired = normal["score_minus_original"]
+        self.assertEqual(paired["paired"], 1)
+        self.assertEqual(paired["profit_brier_bounds"], [-.27, .03])
+        self.assertEqual(paired["sale_rise_brier_bounds"], [-.12, .08])
+        self.assertEqual(report["released_sales"], 360)
+
+    def test_one_vote_per_adjusted_signal_date_and_incomplete_winners_stay_separate(self):
+        walk = WalkForward()
+        for i in range(120):
+            self.record(walk, date(2021, 1, 1) + timedelta(days=i), [VIEW] * 3)
+        day = date(2022, 1, 1)
+        flat = dict(SALE, win=False, net_pnl=0, net_return=0)
+        self.record(walk, day, [VIEW, VIEW, VIEW])
+        self.record(walk, day + timedelta(days=1), [dict(VIEW, normal=flat)])
+        self.record(walk, day + timedelta(days=2), [VIEW, dict(VIEW, normal={"status": "unresolved"})])
+        self.record(walk, day + timedelta(days=3), [dict(VIEW, normal={"status": "unfilled"})])
+        self.record(walk, day + timedelta(days=4), [VIEW, dict(VIEW, coverage={"complete": False})])
+        full = walk.report()["normal"]
+        daily = full["by_date"]
+        self.assertEqual(daily["dates"], 5)
+        self.assertEqual(daily["incomplete"], 2)
+        self.assertEqual((daily["no_sales"], daily["no_net_wins"], daily["with_net_win"]), (1, 1, 1))
+        self.assertEqual(daily["score"]["selected_winner_dates"], 1)
+        self.assertEqual(daily["original"]["missed_winner_dates"], 1)
+        # Each of four dates with sales has one vote on error, even though
+        # only one has all three outcomes. Unknown labels never enter the mean.
+        self.assertEqual(daily["scored_dates"], 4)
+        self.assertEqual(daily["original"]["profit_brier"], .31)
+        self.assertEqual(daily["score"]["profit_brier"], .19)
+        self.assertEqual(daily["score_minus_original"]["profit_brier_change"], -.12)
+        self.assertEqual(full["score_minus_original"]["profit_brier_change"], -.17)
+        doubled = walk.report()["doubled"]["by_date"]
+        self.assertEqual((doubled["incomplete"], doubled["with_net_win"]), (1, 4))
+        self.assertEqual(doubled, walk.report()["by_signal_year"]["2022"]["doubled"]["by_date"])
+
     def test_original_errors_not_corrected_errors_and_year_warmup(self):
         walk = WalkForward()
         start = date(2022, 1, 1)
@@ -98,12 +209,21 @@ class HorizonWalkTests(unittest.TestCase):
         walk = WalkForward()
         for i in range(120):
             self.record(walk, date(2021, 1, 1) + timedelta(days=i), [VIEW] * 3)
+        costly = dict(SALE, win=False, net_pnl=-1., net_return=-.01)
         self.record(walk, date(2022, 1, 1),
-                    [dict(VIEW, normal={"status": "unresolved"}), dict(VIEW, doubled={"status": "unfilled"})])
+                    [dict(VIEW, normal={"status": "unresolved"}, doubled=costly),
+                     dict(VIEW, doubled={"status": "unfilled"})])
         walk.begin(date(2022, 1, 17))
         self.assertEqual(walk.report()["released_sales"], 361)
         self.assertEqual(walk.report()["normal"]["completed"], 1)
         self.assertEqual(walk.report()["doubled"]["completed"], 1)
+        report = walk.report()
+        for cost, profit in (("normal", -.27), ("doubled", .33)):
+            change = report[cost]["score_minus_original"]
+            self.assertEqual(change, report["by_signal_year"]["2022"][cost]["score_minus_original"])
+            self.assertEqual(change["paired"], 1)
+            self.assertEqual(change["sale_rise_brier_change"], -.12)
+            self.assertEqual(change["profit_brier_change"], profit)
 
     def test_abstentions_and_incomplete_paths_never_create_labels(self):
         walk = WalkForward()

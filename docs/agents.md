@@ -326,6 +326,15 @@ ask the following with the same tool enabled.
 > compare matched errors and after-cost results. Explain any warmup,
 > missing sessions or unresolved outcomes. Keep the original call visible.
 
+For a [selection check](horizons.md#check-the-stocks-each-model-kept),
+use the same tool and compare only dates eligible for an adjustment.
+
+> Did the adjusted model reduce net-profit error on the same sales?
+> Does the conclusion change when each date gets one vote or when you
+> keep only the first offer per issuer? Show the number of scored sales,
+> missing outcomes, and the predicted and measured win rate for each
+> model's own selections. Explain what happened after doubling costs.
+
 Add `--peer-momentum` to compare [market and peer adjustments](horizons.md#test-market-and-peer-momentum).
 Add `--recover-sales` for [exits before a price interruption](recovery.md).
 Add `--positive-feedback` to enable [earlier positive call comparisons](feedback_review.md)

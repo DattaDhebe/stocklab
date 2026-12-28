@@ -5,6 +5,8 @@ import unittest
 from datetime import date, timedelta
 
 from stock_pick_lab.horizon_replay import _FirstOffers
+from stock_pick_lab.horizon_walk import WalkForward
+from tests.test_horizon_walk import FORECAST, VIEW
 
 
 def rows(*pairs):
@@ -18,6 +20,36 @@ def reserve(audit, index, *pairs, end=200):
 
 
 class FirstOffersTests(unittest.TestCase):
+    def test_first_forecast_uses_the_full_walk_and_keeps_its_year_and_costs(self):
+        walk = WalkForward()
+        for i in range(120):
+            day = date(2021, 1, 1) + timedelta(days=i)
+            walk.begin(day)
+            for _ in range(3):
+                walk.record(walk.project(.55, .55, FORECAST), day + timedelta(days=15), VIEW)
+        first = _FirstOffers(15)
+        for i in range(2):
+            day = date(2022, 1, 1) + timedelta(days=i)
+            walk.begin(day)
+            selected = first.reserve(i, day, rows(("A", "ALPHA")), 90)
+            decision = walk.project(.55, .55, FORECAST)
+            original = dict(VIEW, benchmark={"normal": None, "doubled": None})
+            if not i:
+                original["doubled"] = {"status": "unresolved"}
+            walk.record(decision, day + timedelta(days=15), original)
+            if selected:
+                first.include({"original": original, "latest": original, "forecast": FORECAST}, decision)
+        self.assertEqual(walk.report()["normal"]["completed"], 2)
+        subset = first.report()["walk_forward"]
+        self.assertEqual(subset["mature_forecasts"], {"adjusted": 1})
+        self.assertEqual(subset["by_signal_year"]["2022"]["normal"], subset["normal"])
+        self.assertEqual(subset["normal"]["score_minus_original"]["profit_brier_change"], -.27)
+        change = subset["doubled"]["score_minus_original"]
+        self.assertIsNone(change["profit_brier_change"])
+        self.assertEqual(change["profit_brier_bounds"], [-.27, .33])
+        walk.begin(date(2022, 2, 1))
+        self.assertEqual(walk.fit.sales, 362)
+
     def test_session_boundaries_do_not_move_with_renames_repeats_or_the_year(self):
         short, long = _FirstOffers(15), _FirstOffers(90)
         for audit in (short, long):
