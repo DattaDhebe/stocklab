@@ -322,7 +322,7 @@ _FIELDS = {
                 "publication_id document_id sha256 "
                 "revision period scope "
                 "basis currency " + " ".join(_AMOUNTS)),
-    "sentiment": ("ticker issuer published_at received_at verification_received_at id score revision "
+    "sentiment": ("ticker issuer published_at received_at verification_received_at id score revision withdrawn "
                   "publication_id document_id sha256"),
 }
 
@@ -351,8 +351,14 @@ def _disclosure(row, kind, zone):
         available = max(received, second)
         receipts = {"received_at": received, "verification_received_at": second}
     if kind == "sentiment":
-        return available, _label(row["id"]), _revision(row), {
-            "published_at": published, "score": _number(row["score"], -1, 1), **receipts}
+        revision = _revision(row)
+        if "withdrawn" in row:
+            _require(row["withdrawn"] is True and revision > 0 and "score" not in row,
+                     "A news withdrawal requires a later revision and no score")
+            claim = {"withdrawn": True}
+        else:
+            claim = {"score": _number(row["score"], -1, 1)}
+        return available, _label(row["id"]), revision, {"published_at": published, **claim, **receipts}
     reviewed = _clock(row["reviewed_at"])
     end = _day(row["period_end"])
     _require(end <= published.astimezone(zone).date() and available <= reviewed
@@ -478,6 +484,10 @@ def _reports(events, issuers, sources):
         if kind == "filings":
             filings[ticker][key] = latest
         else:
+            # Retain the receipt history, but exclude a resolved withdrawal
+            # from the mean. A disputed withdrawal is still a news conflict.
+            if latest and latest[1].get("withdrawn"):
+                continue
             # Valid corrections can move a publication out of the lookback.
             # On a dispute, every possible publication time must be outside.
             published = (latest[1]["published_at"] if latest

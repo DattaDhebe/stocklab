@@ -332,7 +332,7 @@ publication, receipt and any required review for `known_at`.
 | `actions` for a bonus issue | `kind` of `bonus`, `ex_date`, `known_at`, positive integer `numerator` and `denominator` | The numerator counts additional shares for each denominator of existing shares. A 1 for 1 issue doubles the share basis of the signal history. |
 | `actions` for cash | `kind` of `dividend`, `ex_date`, `known_at`, positive `amount` per share in quote units | Earlier signal prices scale by (previous close − amount) / previous close. To recognize payment supply `pay_date` and an actual `settled_at` receipt on or after that local date. Include `settlement_reviewed_at` if a separate review is required. Cash stays unresolved through the instant before that review. |
 | `filings` | `period_end`, `period` of `annual`, `half_year` or `quarter`, `scope`, `currency`, `basis`, `published_at`, `received_at`, `reviewed_at` | The latest reviewed period supplies financial ratios. Conflicting or stale results remain unknown. |
-| `sentiment` | Event `id`, `published_at`, `received_at`, numeric `score` from −1 to 1 | Mean and count of distinct supplied scores published in the trailing 168 hours. Missing evidence yields null. |
+| `sentiment` | Event `id`, `published_at`, `received_at`, numeric `score` from −1 to 1 or a dated withdrawal | Mean and count of distinct active scores published in the trailing 168 hours. Missing evidence yields null. |
 
 Only one action per listing and ex-date is supported. A known future
 action has no effect until its ex-date is a completed session. Raw execution
@@ -416,6 +416,14 @@ A disputed news story suppresses the average if any claimed publication
 time falls inside the lookback. Once all those times are outside, other
 stories can contribute again. Claims on another ticker or an unrelated
 issuer's distinct story never supply a score.
+
+For a [corrected headline](news_feeds.md) that drops an issuer, append
+the next positive `revision` with `"withdrawn": true` and omit `score`.
+Keep the story ID, listing, issuer, publication time and required source
+links. Give the correction its own later receipt. A resolved withdrawal
+removes just this story from the active mean. The original receipt stays
+in historical reaction studies. A later scored revision can restore the
+story. Gaps, ties and conflicting claims still withhold the comparison.
 
 ### Track changes to a published statement
 

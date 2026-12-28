@@ -4,6 +4,12 @@ Use `extend-evidence` with authorized local [evidence exports](evidence.md).
 It combines two version 1 JSON files for one venue. Keep each import and its
 result private. The importer never connects to a provider.
 
+For reviewed RSS and Atom snapshots, use [import-news](news_feeds.md).
+Both commands check input bytes again before publishing the new file
+and before accepting an identical retry. Use stable regular files on a
+local filesystem that supports hard links. These checks cannot lock out
+a writer after the final check. Close active exports first.
+
 ## Try a repeated export
 
 Run in an empty directory. These commands use fictional Japanese prices.

@@ -21,6 +21,7 @@ from .evidence import (
     _unique,
     _validate_structure,
 )
+from .stable_input import file_identity, read_snapshot, verify_snapshots
 
 _LIMIT = 64 * 1024 * 1024
 
@@ -30,24 +31,48 @@ def _canonical(data):
 
 
 def _read(path):
-    with Path(path).open("rb") as source:
-        raw = source.read(_LIMIT + 1)
-    _require(len(raw) <= _LIMIT, "Use a bounded evidence file up to 64 MiB")
+    raw, receipt = read_snapshot(path, _LIMIT)
     obj = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=_unique, parse_float=checked_float)
     _validate_structure(obj)
-    return obj, hashlib.sha256(raw).hexdigest()
+    return obj, receipt
 
 
 def _profile(data):
     return _canonical({k: v for k, v in data.items() if k not in _FIELDS})
 
 
-def _publish(output, content):
+def _check_retry(output, content, sources):
+    _require(not output.is_symlink() and output.is_file(),
+             "Retry output must be an existing regular file")
+    different = "Output contains different evidence. Choose a new file."
+    changed = "Retry output changed during validation. Try again."
+    try:
+        with output.open("rb") as existing:
+            info = os.fstat(existing.fileno())
+            identity = file_identity(info)
+            _require(info.st_size == len(content), different)
+            chunk = 64 * 1024
+            for start in range(0, len(content), chunk):
+                expected = content[start:start + chunk]
+                _require(existing.read(len(expected)) == expected, different)
+            _require(not existing.read(1), different)
+    except OSError:
+        raise ValueError(changed) from None
+    verify_snapshots(sources)
+    try:
+        # Recheck the file we compared after the potentially lengthy source reads.
+        _require(file_identity(output.lstat()) == identity, changed)
+    except OSError:
+        raise ValueError(changed) from None
+
+
+def _publish(output, content, sources):
     """Link a finished file without replacing a previous writer's result."""
     from .study import _outside_forecast_book
 
     _outside_forecast_book(output)
     output = Path(output)
+    sources = tuple(sources)
     with NamedTemporaryFile(dir=output.parent, delete=False) as tmp:
         name = tmp.name
         try:
@@ -59,14 +84,11 @@ def _publish(output, content):
             os.unlink(name)
             raise
     try:
+        verify_snapshots(sources)
         os.link(name, output)
         return True
     except FileExistsError:
-        _require(not output.is_symlink() and output.is_file(),
-                 "Retry output must be an existing regular file")
-        with output.open("rb") as existing:
-            _require(existing.read(len(content) + 1) == content,
-                     "Output contains different evidence. Choose a new file.")
+        _check_retry(output, content, sources)
         return False
     finally:
         os.unlink(name)
@@ -191,8 +213,8 @@ def _latest(source):
 def extend_evidence(base: Path, batch: Path, output: Path) -> dict:
     """Accept an overlapping or incremental local export with the same profile."""
     try:
-        data, base_id = _read(base)
-        incoming, batch_id = _read(batch)
+        data, base_source = _read(base)
+        incoming, batch_source = _read(batch)
         before = _latest(_Manifest(data))
         previous = before.input_id
         groups, updates = _extend(data, incoming, before._source.zone)
@@ -207,7 +229,7 @@ def extend_evidence(base: Path, batch: Path, output: Path) -> dict:
         latest = _latest(source)
         content = _canonical(data) + b"\n"
         _require(len(content) <= _LIMIT, "Combined evidence exceeds 64 MiB")
-        report = {"format": 1, "base_id": base_id, "batch_id": batch_id,
+        report = {"format": 1, "base_id": base_source.sha256, "batch_id": batch_source.sha256,
                   "output_id": hashlib.sha256(content).hexdigest(), "groups": groups,
                   "previous_cutoff": before.cutoff.isoformat(), "previous_input_id": previous,
                   "health": latest.health(), "gaps": _gaps(latest)}
@@ -215,7 +237,7 @@ def extend_evidence(base: Path, batch: Path, output: Path) -> dict:
         raise ValueError("Unknown timezone or missing IANA database. Install tzdata.") from None
     except (KeyError, TypeError, AttributeError, OverflowError, RecursionError):
         raise ValueError("Invalid evidence field or date outside the calendar") from None
-    written = _publish(output, content)
+    written = _publish(output, content, (base_source, batch_source))
     return {**report, "written": written,
             "added": sum(g["new"] for g in groups.values()) if written else 0,
             "updated": updates if written else 0}

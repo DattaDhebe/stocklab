@@ -1,0 +1,87 @@
+"""Bounded, byte-exact reads for local inputs that must survive validation."""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import stat
+from collections.abc import Iterable
+from dataclasses import dataclass, field
+from io import BytesIO
+from pathlib import Path
+
+_CHUNK = 64 * 1024
+_CHANGED = "Input changed during validation. Retry with stable local files."
+
+
+def file_identity(info: os.stat_result) -> tuple[int, ...]:
+    """Compare an open regular file with the path naming it, ignoring access time."""
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError("Supply a regular local input file")
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+@dataclass(frozen=True)
+class Snapshot:
+    path: Path = field(repr=False)
+    limit: int
+    sha256: str
+    _identity: tuple[int, ...]
+
+    def check(self) -> None:
+        """Hash again without holding another copy in memory."""
+        if _scan(self.path, self.limit, None) != self:
+            raise ValueError(_CHANGED)
+
+    def _check_identity(self) -> None:
+        try:
+            if file_identity(self.path.stat()) != self._identity:
+                raise ValueError(_CHANGED)
+        except OSError:
+            raise ValueError("Local input is no longer available") from None
+
+
+def _scan(path: Path, limit: int, buffer: BytesIO | None) -> Snapshot:
+    if type(limit) is not int or limit < 0:
+        raise ValueError("Supply a nonnegative byte limit")
+    try:
+        info = path.stat()
+        identity = file_identity(info)
+        if info.st_size > limit:
+            raise ValueError(f"Input exceeds the limit of {limit} bytes")
+        digest = hashlib.sha256()
+        with path.open("rb") as source:
+            if file_identity(os.fstat(source.fileno())) != identity:
+                raise ValueError(_CHANGED)
+            remaining = info.st_size
+            while remaining:
+                chunk = source.read(min(remaining, _CHUNK))
+                if not chunk:
+                    raise ValueError(_CHANGED)
+                remaining -= len(chunk)
+                digest.update(chunk)
+                if buffer is not None:
+                    buffer.write(chunk)
+            if source.read(1) or file_identity(os.fstat(source.fileno())) != identity:
+                raise ValueError(_CHANGED)
+    except OSError:
+        raise ValueError("Cannot read local input file") from None
+    receipt = Snapshot(path, limit, digest.hexdigest(), identity)
+    receipt._check_identity()
+    return receipt
+
+
+def read_snapshot(path: str | Path, limit: int) -> tuple[bytes, Snapshot]:
+    """Read at most limit bytes plus a one-byte probe for unexpected growth."""
+    with BytesIO() as buffer:
+        receipt = _scan(Path(path), limit, buffer)
+        return buffer.getvalue(), receipt
+
+
+def verify_snapshots(receipts: Iterable[Snapshot]) -> None:
+    """Check bytes, then catch earlier files replaced while checking later ones."""
+    receipts = tuple(receipts)
+    for receipt in receipts:
+        receipt.check()
+    for receipt in receipts:
+        receipt._check_identity()

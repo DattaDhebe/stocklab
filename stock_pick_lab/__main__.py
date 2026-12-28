@@ -106,6 +106,12 @@ def parser():
     extend.add_argument("--base", type=Path, required=True)
     extend.add_argument("--batch", type=Path, required=True)
     extend.add_argument("--output", type=Path, required=True)
+    news = commands.add_parser("import-news", help="Add reviewed local RSS or Atom stories to new evidence")
+    news.add_argument("--base", type=Path, required=True)
+    news.add_argument("--plan", type=Path, required=True)
+    news.add_argument("--output", type=Path, required=True)
+    news.add_argument("--fork-history", action="store_true",
+                      help="Allow earlier claims in a separate retrospective study")
     release = commands.add_parser("verify-release", help="Compare an economic record with a retained wheel offline")
     release.add_argument("--record", required=True, type=Path, help="Economic snapshot, study or forecast plan")
     release.add_argument("--wheel", required=True, type=Path, help="Local Stock Pick Lab wheel")
@@ -490,6 +496,9 @@ def run(args):
     if args.command == "extend-evidence":
         from .collection import extend_evidence
         return extend_evidence(args.base, args.batch, args.output)
+    if args.command == "import-news":
+        from .news_import import import_news
+        return import_news(args.base, args.plan, args.output, fork_history=args.fork_history)
     if args.command == "verify-release":
         from .release import verify_release
         return verify_release(args.record, args.wheel)

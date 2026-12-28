@@ -263,6 +263,12 @@ to show the calls with no matching lot, disputed receipts and after-fee
 results. A version 1 sales file stays independent even when the server also
 loads a forecast book. Its `decisions` field is null.
 
+When a headline changes, use a [reviewed news import](news_feeds.md)
+before starting the read-only server. Compare
+`pick_stocks(basis="reports", compare_sessions=1)` with the combined
+screen. Include `lost_signals` and the dates of the underlying reports.
+A withdrawn score can disappear without a new scored item arriving.
+
 For a [disclosure review](reactions.md), start the server with dated
 evidence and `--reactions --reaction-limit 10`. This enables
 `review_reactions()`. The limit applies separately to each source and

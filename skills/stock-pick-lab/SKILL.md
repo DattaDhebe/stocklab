@@ -8,6 +8,8 @@ license: MIT
 
 Use the connected StockLab tools for research only. Never place trades, request brokerage credentials, or imply a promised return. If the tools are missing, say which connection is needed. Never fabricate results.
 
+For a corrected headline, compare `pick_stocks(basis="reports", compare_sessions=1)` with the combined screen. Show the two news counts, means and lost signals. A lost signal alone cannot distinguish a withdrawal from expiry. Check the dated evidence before attributing the change. Use only supplied scores. The local `import-news` command prepares evidence outside the read-only server.
+
 1. Check `data_health()` and `market_overview()`. State the venue, decision time, selector, price units and benchmark. Label synthetic observations. Distinguish supplied coverage from the whole exchange. Withhold a current assessment on stale or incomplete data. Keep venues and currencies separate.
 2. Use `screen_stocks(limit=5)` or the requested limit. Preserve `WATCH`, `NO_TRADE` and empty lists. Inspect a specific exclusion with `explain_rejection(ticker="XNAS:SPL_FALL")`. Use exact qualified tickers including leading zeros. Scores express relative order only.
 3. Use `analyze_stock` for measurements, contrary evidence and dated disclosures. Report missing facts as unavailable. Use `paper_plan` to discuss a hypothetical next open, lot size, stop and exit. Keep the optional two-risk target separate from the five-session economic policy. Daily candles cannot prove intraday sequencing.
