@@ -174,6 +174,18 @@ class IncompleteHoldingObservation(SizedRiskObservation):
     missing_holding_fields: dict[str, list[Literal["entry", "entry_cost", "stop"]]]
 
 
+class TradeAudit(_Fields):
+    retained: int
+    checked: int
+    pending: int
+    forming: int
+    conflicts: int
+
+
+class TradeRiskObservation(SizedRiskObservation):
+    trade_audit: TradeAudit
+
+
 class PortfolioRisk(_Report):
     kind: Literal["portfolio_risk"]
     format: Literal[1, 2]
@@ -184,7 +196,7 @@ class PortfolioRisk(_Report):
     status: Literal["clear", "suspended", "withheld"]
     first_breaches: dict[str, str]
     first_incomplete_at: str | None
-    reviews: list[IncompleteHoldingObservation | SizedRiskObservation | RiskObservation]
+    reviews: list[TradeRiskObservation | IncompleteHoldingObservation | SizedRiskObservation | RiskObservation]
     limitations: list[str]
 
 

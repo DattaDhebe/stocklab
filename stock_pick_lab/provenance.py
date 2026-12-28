@@ -12,7 +12,7 @@ _MODULES = (
     "__init__", "account_dependence", "archive", "arithmetic", "calendar_receipts", "charges", "coverage",
     "calendar_worksheet", "data", "demo", "direction", "disclosure_sources", "updates",
     "breadth_input", "breadth_fit", "breadth_study", "spaced_alternative", "market_coverage",
-    "outcome_links", "exit_history",
+    "outcome_links", "exit_history", "trade_bars",
     "screen_forecasts", "slot_screen", "slot_metrics", "slot_review", "entry_history", "quote_disputes",
     "action_audit", "action_scenario",
     "economics", "evidence", "forecast_calendar", "forecast_codec", "forecast_sales", "forecast_windows",

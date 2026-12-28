@@ -94,6 +94,8 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
             Use only for an explicitly requested paper account review. Report the first breach,
             missing evidence and carried triggers. For version 2, report missing_holding_fields
             when present, joint_quantity and each available next_lot_limits. Null means unknown.
+            If trade_audit is present, distinguish pending trades from conflicts with closed bars.
+            Explain which price or size was disputed and keep the first loss breach visible.
             Never treat a clear check as an order or fill.
             """
             return saved_risk

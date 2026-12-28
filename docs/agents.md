@@ -390,6 +390,10 @@ to review that paper account. A general stock screen needs no balances.
 > Review my paper account. Which holding details are missing? Show any
 > loss limit reached on both feeds, even if you cannot calculate a size.
 
+> Check my paper account against completed intraday bars. Which trades
+> are still pending verification? Show when any price or volume conflict
+> first blocked sizing and which stops were independently observed.
+
 > Revisa mi cartera simulada. ¿Falta algún precio de entrada, comisión o
 > nivel de salida? Indica si ambas fuentes confirman un límite de pérdidas.
 

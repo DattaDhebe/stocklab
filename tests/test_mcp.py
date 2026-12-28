@@ -54,6 +54,44 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("horizon_models", result.structuredContent)
         self.assertEqual(original, saved())
 
+    async def test_trade_bar_audit_matches_the_read_only_risk_review(self):
+        async def cli(*args):
+            return json.loads(await asyncio.to_thread(subprocess.check_output, [*CLI, *args], timeout=90))
+
+        root = Path(self.snapshot[1]).parent
+        evidence, risk = root / "market.json", root / "trade prints.json"
+        for kind, path in (("risk-trades", risk), ("evidence", evidence)):
+            await cli("demo", "--format", kind, "--market", "uk", "--output", str(path))
+        original = {path: path.read_bytes() for path in (risk, evidence)}
+        inputs = ["--evidence", str(evidence), "--as-of", "2025-12-31", "--risk-book", str(risk)]
+        report = await cli("review-risk", *inputs)
+        params = StdioServerParameters(command=CLI[0], args=[*CLI[1:], "serve", *inputs])
+        async with stdio_client(params) as streams, ClientSession(*streams) as client:
+            await client.initialize()
+            tool, = [t for t in (await client.list_tools()).tools if t.name == "review_risk"]
+            self.assertTrue(tool.annotations.readOnlyHint)
+            self.assertEqual(tool.inputSchema["properties"], {})
+            self.assertIn('"trade_audit"', json.dumps(tool.outputSchema))
+            result = await client.call_tool(tool.name, {})
+            self.assertFalse(result.isError)
+            self.assertEqual(result.structuredContent, report)
+            first, forming, final = result.structuredContent["reviews"]
+            self.assertEqual(first["trade_audit"], {"retained": 2, "checked": 1, "pending": 1,
+                                                    "forming": 0, "conflicts": 0})
+            self.assertEqual(forming["trade_audit"]["forming"], 1)
+            self.assertEqual(forming["trade_audit"]["pending"], 1)
+            self.assertEqual([r["status"] for r in (first, forming, final)], ["clear", "clear", "withheld"])
+            self.assertGreater(first["joint_quantity"], 0)
+            self.assertGreater(forming["joint_quantity"], 0)
+            self.assertIsNone(final["joint_quantity"])
+            self.assertEqual(final["trade_audit"]["pending"], 0)
+            self.assertEqual(final["trade_audit"]["conflicts"], 1)
+            self.assertTrue(any(reason.endswith("/primary_size_above_volume") for reason in final["reasons"]))
+            self.assertFalse(result.structuredContent["first_breaches"])
+            for side in ("primary", "secondary"):
+                self.assertIn("equity", final[side])
+        self.assertEqual(original, {path: path.read_bytes() for path in original})
+
     async def test_incomplete_holding_and_paired_outcome_clocks_match_cli(self):
         from tests.test_outcome_links import link, paired_book, paired_sale
 

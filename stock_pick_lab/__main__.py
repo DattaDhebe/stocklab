@@ -81,7 +81,7 @@ def parser():
     demo.add_argument("--compress", action="store_true", help="Store fictional forecast reservations as gzip")
     demo.add_argument("--format", choices=("csv", "evidence", "forecasts", "funded", "joint", "intraday",
                                           "stops", "stop-controls", "horizons", "horizon-replay", "interrupted",
-                                          "quotes", "risk", "risk-sizing", "sales", "forecast-sales", "sale-chain",
+                                          "quotes", "risk", "risk-sizing", "risk-trades", "sales", "forecast-sales", "sale-chain",
                                           "minute-panel", "renames", "market-replay", "slot-replay", "bonus-replay"),
                       default="csv")
     minutes = commands.add_parser("audit-intraday", help="Verify a recorded setup against local minute bars")
@@ -425,9 +425,10 @@ def run(args):
         if args.format == "quotes":
             from .quotes import write_quote_demo
             return write_quote_demo(args.output, args.market)
-        if args.format in {"risk", "risk-sizing"}:
+        if args.format in {"risk", "risk-sizing", "risk-trades"}:
             from .portfolio_risk import write_risk_demo
-            return write_risk_demo(args.output, args.market, sizing=args.format == "risk-sizing")
+            return write_risk_demo(args.output, args.market, sizing=args.format != "risk",
+                                   trades=args.format == "risk-trades")
         if forecast_demo:
             from .forecasts import write_forecast_demo
             return write_forecast_demo(args.output, args.market, funded=args.format == "funded",

@@ -45,6 +45,43 @@ class RiskInterfaceTests(unittest.TestCase):
     def invoke(self, *args):
         return run(self.cli.parse_args(list(args)))
 
+    def test_trade_demo_withholds_sizes_only_after_the_completed_bar_disputes_a_print(self):
+        for venue in ("india", "uk", "japan", "us"):
+            with self.subTest(venue=venue):
+                evidence = self.root / f"{venue} evidence.json"
+                sizing = self.root / f"{venue} sizing.json"
+                trades = self.root / f"{venue} trades.json"
+                for kind, path in (("risk-trades", trades), ("evidence", evidence), ("risk-sizing", sizing)):
+                    demo = self.invoke("demo", "--market", venue, "--format", kind, "--output", str(path))
+                    if kind == "risk-trades":
+                        self.assertEqual(demo["format"], kind)
+                        self.assertIs(demo["synthetic"], True)
+                original = {path: path.read_bytes() for path in (evidence, sizing, trades)}
+                ordinary = self.invoke("review-risk", *_inputs(evidence, sizing))["reviews"]
+                self.assertTrue(all("trade_audit" not in row for row in ordinary))
+                report = self.invoke("review-risk", *_inputs(evidence, trades))
+                self.assertEqual(report["format"], 2)
+                self.assertIs(report["synthetic"], True)
+                self.assertIs(report["trading_authority"], False)
+                self.assertEqual(report["first_breaches"], {})
+                self.assertEqual(report["status"], "withheld")
+                first, forming, closed = report["reviews"]
+                audit = {"retained": 2, "checked": 1, "pending": 1, "forming": 0, "conflicts": 0}
+                self.assertEqual(first["trade_audit"], audit)
+                self.assertEqual(forming["trade_audit"], {**audit, "forming": 1})
+                for row, control in zip((first, forming), ordinary[:2], strict=True):
+                    self.assertEqual(row["status"], "clear")
+                    self.assertGreater(row["joint_quantity"], 0)
+                    self.assertEqual(row["joint_quantity"], control["joint_quantity"])
+                for field, count in (("retained", 2), ("checked", 2), ("pending", 0), ("conflicts", 1)):
+                    self.assertEqual(closed["trade_audit"][field], count)
+                self.assertTrue(any(r.endswith("/primary_size_above_volume") for r in closed["reasons"]))
+                self.assertEqual(closed["status"], "withheld")
+                self.assertIsNone(closed["joint_quantity"])
+                for side in ("primary", "secondary"):
+                    self.assertEqual(closed[side]["equity"], ordinary[-1][side]["equity"])
+                self.assertEqual(original, {path: path.read_bytes() for path in original})
+
     def test_sizing_demo_uses_each_venues_lots_and_both_quote_reports(self):
         expected = {"india": [103, 101, 37], "uk": [101, 99, 36],
                     "japan": [100, 100, 0], "us": [105, 103, 38]}

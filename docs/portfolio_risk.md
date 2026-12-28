@@ -110,6 +110,52 @@ the proposed new position.
 | `max_trade_risk_bps`, `max_open_risk_bps`, `max_exposure_bps` | Three additional integer limits, each 1 to 10,000 basis points of current marked equity. |
 | Evidence manifest | Supply the [venue cost assumptions](economics.md) for future transactions. Include explicit zero rates when appropriate. Missing costs leave the stop budget unknown. |
 
+### Check reported trades against intraday bars
+
+Reuse the UK `market.json` from the sizing example. This fictional book
+records an exchange trade available at purchase and a later trade from
+the primary source.
+
+```sh
+stocklab demo --format risk-trades --market uk --output trades.json
+stocklab review-risk --evidence market.json --as-of 2025-12-31 --risk-book trades.json
+```
+
+Read `reviews[].trade_audit` for cumulative counts at each comparison.
+
+| Evidence available | Retained | Checked | Pending | Forming | Conflicts | Status | `joint_quantity` |
+| --- | ---: | ---: | ---: | ---: | ---: | --- | ---: |
+| Entry bar complete | 2 | 1 | 1 | 0 | 0 | `clear` | 101 |
+| Later bar still forming | 2 | 1 | 1 | 1 | 0 | `clear` | 99 |
+| Completed bar received | 2 | 2 | 0 | 1 | 1 | `withheld` | `null` |
+
+The primary trade exceeds the completed bar's entire volume. Look for
+`/primary_size_above_volume` in the last review's `reasons`. Both current
+balances remain visible and no loss limit was breached. The earlier
+reviews stay clear because the completed bar was unavailable then.
+
+| Optional version 2 input | What to supply |
+| --- | --- |
+| `positions[].opened_at` | Purchase time in this session, no later than the first comparison. Required for the other trade fields. Each holding quote needs `event_at > opened_at`. |
+| `positions[].entry_print` | An object with `event_at`, `received_at`, raw `price` and whole-share `quantity`. Use a session trade with `event_at <= received_at <= opened_at`. |
+| `trade_size` on a holding quote in either report | Actual positive whole-share trade size. Supply `event_at` and a valid quote pair. Never substitute the holding quantity or lot size. |
+| `snapshots[].trade_bars` | A nonempty array. Each bar needs matching `ticker`, `issuer`, `opened_at`, interval `start` and `end`, raw `low` and `high`, reported `volume`, `observed_at` and `received_at`. Completed intervals for a holding must not overlap. |
+
+Include known UTC offsets on all trade timestamps. A trade stays pending until a bar covers
+`start <= event_at < end` and satisfies
+`end <= observed_at <= received_at <= compared_at`. A bar observed
+early stays incomplete even if delivered late. Supply a fresh observation
+after it closes. StockLab checks each price and totals the reported
+sizes for each feed within the interval. Both feeds may report the same
+trade, so their sizes stay separate. The entry trade has its own check.
+If a feed's total exceeds the bar volume, every observation in that
+group counts as disputed. A conflict blocks sizing for the remaining history.
+
+Bars cannot prove a fill, trigger a pending exit or establish the order
+of stop touches. Independent stop checks and confirmed suspensions still apply. Keep
+the original trade records and bars when [verifying a restart](#verify-a-restart)
+with `--prior-risk-id`. The risk ID covers both.
+
 ### What if a holding is missing an entry price, fee or stop?
 
 Keep each key in the existing position and set only the unknown values
@@ -140,7 +186,10 @@ leg. For a holding it sells at the lower of the mark and the stop,
 less slippage and sale charges. For a proposal it prices a purchase
 at the current quote plus slippage and applies the full stop cost.
 When charges depend on session totals, the proposal reserves the larger
-of a same-session or separate-session bill. Existing holdings are
+of a same-session or separate-session bill. Positions with `opened_at`
+use the same conservative rule for a future stop. The calculation
+uses the actual entry basis. If that basis is missing, a session charge
+can leave the stop proceeds unknown. Other positions are treated as
 carried in from the prior session.
 
 1. For each position, `mark_to_stop` measures further loss from the

@@ -9,20 +9,25 @@ def money(value):
     return format(value, "f").rstrip("0").rstrip(".") if value % 1 else str(int(value))
 
 
-def _holding(mark, terms):
+def _holding(mark, terms, *, opened_today):
     """Use the worse of entry and mark for open risk, only the mark for further loss."""
     price = Decimal(mark["raw_price"])
     units = terms.scale * mark["quantity"]
     paid = (None if mark["entry"] is None or mark["entry_cost"] is None
             else mark["entry"] * units + mark["entry_cost"])
     mark["entry_debit"] = None if paid is None else money(paid)
-    if mark["stop"] is None:
+    session_bill = opened_today and terms.charges and terms.charges.session
+    if mark["stop"] is None or (session_bill and mark["entry"] is None):
         mark.update(stop_proceeds=None, mark_to_stop=None, open_risk=None)
         return None, None
     value = price * units
     gross = min(price, mark["stop"]) * (1 - terms.slip) * units
     fee = (terms.charges.assess("sell", gross, terms.multiple).total
            if terms.charges else gross * terms.sell_cost)
+    if session_bill:
+        # Reserve the larger incremental bill if the stop could occur today.
+        same_day = terms.charges.sale_after_buy(mark["entry"] * units, gross, terms.multiple)
+        fee = max(fee, same_day.total)
     proceeds = gross - fee
     downside = max(0, value - proceeds)
     reserve = None if paid is None else max(downside, paid - proceeds)
@@ -72,10 +77,10 @@ def stop_scenario(data, prices, balance, terms, lot, available):
     """Price all current stops first. Retain missing costs as an unknown reserve."""
     holdings = balance["positions"]
     reserve = downside = Decimal(0)
-    for mark in holdings:
+    for mark, position in zip(holdings, data["positions"], strict=True):
         mark["stop_reached"] = None if mark["stop"] is None else prices[mark["ticker"]] <= mark["stop"]
         if terms.bps is not None:
-            committed, further = _holding(mark, terms)
+            committed, further = _holding(mark, terms, opened_today="opened_at" in position)
             reserve = None if reserve is None or committed is None else reserve + committed
             downside = None if downside is None or further is None else downside + further
         for key in ("stop", "entry", "entry_cost"):
