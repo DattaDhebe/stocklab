@@ -12,6 +12,8 @@ With `--rank-review --release-before YYYY-MM-DD` in a historical replay, inspect
 
 Check `overlap` in each ranking period and cost. Report qualifying dates and disjoint windows, then compare first and repeat offers in `profit_first` and `direction_first`. Give known no-fills and unresolved counts separately. Use `win_bounds_pct` for the impact of missing outcomes on profitability and `rise_bounds_pct` for price direction. Treat overlapping signals as potentially dependent.
 
+For `--paired-orders --release-before YYYY-MM-DD`, read `replay_horizons().paired_orders`. Start with swing top three by period, year and cost. Compare the price and order estimates of a net gain. Check `complete_schedule`, `unscored_dates` and `overall.both_complete` before reporting differences. Give `paired_sales` separately with its denominator. A shared unresolved order can cancel in the cash difference while both cash means stay unknown. Keep dates with no purchases visible. Never imply these isolated orders establish a funded return or live accuracy.
+
 For a corrected headline, compare `pick_stocks(basis="reports", compare_sessions=1)` with the combined screen. Show the two news counts, means and lost signals. A lost signal alone cannot distinguish a withdrawal from expiry. Check the dated evidence before attributing the change. Use only supplied scores. The local `import-news` command prepares evidence outside the read-only server.
 
 1. Check `data_health()` and `market_overview()`. State the venue, decision time, selector, price units and benchmark. Label synthetic observations. Distinguish supplied coverage from the whole exchange. Withhold a current assessment on stale or incomplete data. Keep venues and currencies separate.

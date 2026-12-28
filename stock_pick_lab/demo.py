@@ -56,17 +56,19 @@ _SLOT_SERIES = (
 )
 _END = date(2025, 12, 31)
 _DAYS = [d for d in (_END - timedelta(days=i) for i in reversed(range(630))) if d.weekday() < 5]
+# More than two earlier years give the order example a separate sale history.
+_PAIRED_DAYS = [d for d in (_END - timedelta(days=i) for i in reversed(range(1120))) if d.weekday() < 5]
 _BONUS_SIGNAL = _DAYS.index(date(2025, 8, 20))
 _BONUS_NAMES = ("SPL_CREST", "SPL_MESA", "SPL_SUMMIT", "SPL_BONUS")
 
 
-def _generate(market: str, series=_SERIES) -> Iterator[Bar]:
+def _generate(market: str, series=_SERIES, *, days=_DAYS) -> Iterator[Bar]:
     venue, seed = _PROFILES[market]
     index = DEMO_MARKETS[market].split(":")[1]
     rng = Random(seed)
     previous = {}
     shocks = {}
-    for i, day in enumerate(_DAYS):
+    for i, day in enumerate(days):
         common_move = rng.uniform(-0.006, 0.006)
         for symbol, base, drift, amplitude, phase, noise, volume in series:
             cycle = amplitude * sin(tau * i / 150 + phase)
@@ -164,7 +166,7 @@ def _entry_demo(evidence):
 
 
 def write_evidence_demo(output: Path, market: str, *, interrupted=False, market_filter=False, slot_study=False,
-                        bonus_replay=False, entry_review=False) -> dict:
+                        bonus_replay=False, entry_review=False, paired=False) -> dict:
     """Wrap the same raw demo panel in a fictional receipt and disclosure history."""
     if market not in DEMO_MARKETS:
         raise ValueError(f"unknown demo market, choose from {', '.join(DEMO_MARKETS)}")
@@ -176,7 +178,8 @@ def write_evidence_demo(output: Path, market: str, *, interrupted=False, market_
     venue = _PROFILES[market][0]
     sessions, bars, listings, filings, sentiment = [], [], [], [], []
     receipts = {}
-    for day in _DAYS:
+    days = _PAIRED_DAYS if paired else _DAYS
+    for day in days:
         start = datetime.combine(day, opening, zone)
         end = datetime.combine(day, closing, zone)
         if day == date(2025, 12, 24):
@@ -188,6 +191,14 @@ def write_evidence_demo(output: Path, market: str, *, interrupted=False, market_
             "decision": (end + timedelta(minutes=5)).isoformat(),
         })
     panel = _bonus_bars(market) if bonus_replay else _generate(market, _SERIES + _SLOT_SERIES if slot_study else _SERIES)
+    if paired:
+        # Same seeded generator, with different phases to give the two rankings
+        # meaningful choices. Scale fictional prices to keep a whole lot affordable.
+        series = [_SERIES[0]]
+        symbols = ("SPL_GLASS", "SPL_PINE", "SPL_CLAY", "SPL_IRON", "SPL_DRIFT", "SPL_WAVE", "SPL_TURN", "SPL_FLAT")
+        for j, symbol in enumerate(symbols):
+            series.append((symbol, (12 + j) / scale, .0013, .032, j * .8, .006 + .001 * j, 800000))
+        panel = _generate(market, series, days=days)
     for bar in panel:
         if interrupted and bar.symbol == "ALPHA" and bar.date == _DAYS[-11]:
             continue
@@ -197,7 +208,7 @@ def write_evidence_demo(output: Path, market: str, *, interrupted=False, market_
             "open": bar.open, "high": bar.high, "low": bar.low, "close": bar.close,
             "volume": bar.volume,
         })
-        if bar.date != _DAYS[0] or bar.exchange == "INDEX":
+        if bar.date != days[0] or bar.exchange == "INDEX":
             continue
         i = len(listings)
         listings.append({
@@ -255,6 +266,7 @@ def write_evidence_demo(output: Path, market: str, *, interrupted=False, market_
         json.dump(evidence, file, indent=2, allow_nan=False)
         file.write("\n")
     return {**_summary(output, market), "format": "evidence", "currency": currency,
-            "listings": len(listings), "rows": len(bars), **bonus, **entry_info,
+            "listings": len(listings), "rows": len(bars), "sessions": len(days),
+            "first_date": str(days[0]), **bonus, **entry_info,
             **({"gap_date": _DAYS[-11].isoformat()} if interrupted else {}),
             "unit_scale": scale, "lot_size": lot, "cost_bps": costs}

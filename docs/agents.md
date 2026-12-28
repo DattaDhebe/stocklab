@@ -381,6 +381,14 @@ three stocks. Ask the agent to distinguish these outcomes.
 > How many offers repeated an issuer? Compare first offers with
 > repeats, and show how many windows share no sessions.
 
+With `--horizon-replay --paired-orders --release-before YYYY-MM-DD`, use
+the [paired ranking report](paired_orders.md) to ask
+
+> Which names moved into the first three when the ranking considered order
+> size and fees? Report how many dates were scored. Show any shared
+> unresolved orders and explain which differences can still be calculated.
+> Compare the original and doubled costs on the same names.
+
 For the earlier account, ask
 
 > At the chosen cutoff, how many forecasts were already due and how many

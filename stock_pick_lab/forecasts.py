@@ -39,29 +39,39 @@ def _now():
     return datetime.now(UTC)
 
 
-def _save(path, data):
+def _save(path, data, *, check=None):
     raw = _encode(data) + b"\n"
     _require(len(raw) <= _LIMIT, "Forecast file exceeds 16 MB")
-    return _save_bytes(path, raw)
+    return _save_bytes(path, raw, check=check)
 
 
-def _save_bytes(path, raw):
-    with open(path, "xb", opener=lambda p, f: os.open(p, f, 0o600)) as stream:
-        stream.write(raw)
-        stream.flush()
+def _save_bytes(path, raw, *, check=None):
+    digest = hashlib.sha256(raw).hexdigest()
+    # Encoding, compression and exclusive creation can all consume the
+    # remaining window. Avoid a deferred buffer flush on a failed clock check.
+    if check:
+        check()
+    with open(path, "xb", buffering=0, opener=lambda p, f: os.open(p, f, 0o600)) as stream:
+        if check:
+            check()
+        if stream.write(raw) != len(raw):
+            raise OSError("Incomplete forecast write")
+        if check:
+            check()
         os.fsync(stream.fileno())
-    return hashlib.sha256(raw).hexdigest()
+    return digest
 
 
-def _save_record(path, record, plan):
+def _save_record(path, record, plan, *, check=None):
     if "reservation_encoding" not in plan:
-        return _save(path, record), None
+        return _save(path, record, check=check), None
     raw = _encode(record) + b"\n"
     _require(len(raw) <= _LIMIT, "Forecast file exceeds 16 MB")
     stored = forecast_codec.compress(raw, limit=len(raw))
-    digest = _save_bytes(path, stored)
+    original = hashlib.sha256(raw).hexdigest()
+    digest = _save_bytes(path, stored, check=check)
     return digest, {"encoding": _GZIP, "stored_bytes": len(stored), "stored_sha256": digest,
-                    "original_bytes": len(raw), "original_sha256": hashlib.sha256(raw).hexdigest()}
+                    "original_bytes": len(raw), "original_sha256": original}
 
 
 def _spec(market, windows, model, trained, prior, capital, cadence, reference=None, joint=False, horizons=None,
@@ -452,6 +462,48 @@ def forecast_status(market: EvidenceMarket, book: Path, study_id: str, *,
         raise ValueError("Malformed forecast, snapshot or study") from None
 
 
+def _write_reservation(market, days, index, plan, paths, present, record, started):
+    """Check one original recording window through each irreversible operation."""
+    body, marker = paths
+    pending = marker.with_suffix(".pending")
+    captured = _record_clock(record["snapshot"]["captured_utc"])
+    last = started
+    state = "Preserve any incomplete reservation file."
+
+    def check():
+        nonlocal last
+        current = _now()
+        try:
+            _require(current >= last, "Reversed forecast recording clock")
+            _deadline(market, days, index, captured, started, current)
+        except ValueError as exc:
+            raise ValueError(f"{exc}. {state}") from None
+        last = current
+        return current
+
+    check()
+    body_hash, storage = _save_record(body, record, plan, check=check)
+    state = "The reservation file was written without a receipt."
+    receipt = _marker(market, days, index, record, check(), storage)
+
+    # The pending marker keeps readers from grading a partially verified pair.
+    check()
+    pending.touch(mode=0o600, exist_ok=False)
+    state = "The pending marker blocks grading. Preserve the interrupted files."
+    check()
+    expected = present | _versions((body, pending))
+    receipt_hash = _save(marker, receipt, check=check)
+    check()
+    expected.update(_versions((marker,)))
+    _confirm_writes(body.parent, expected, {body: body_hash, marker: receipt_hash})
+    check()
+    pending.unlink()
+    # Publication cannot be rolled back safely. An exact retry may only read it.
+    state = "The reservation and receipt were published. Verify timing independently."
+    check()
+    return receipt, storage
+
+
 def reserve_forecast(market: EvidenceMarket, book: Path, study_id: str,
                      snapshot: Path, forecasts: Path) -> dict:
     """Reserve each signal once. An identical completed retry reads the original marker."""
@@ -478,29 +530,10 @@ def reserve_forecast(market: EvidenceMarket, book: Path, study_id: str,
             previous_storage = capacity.get("storage")
             capacity = _capacity(capacity["used_rows"] + len(record["snapshot"]["candidates"]),
                                  capacity["used_bytes"] + len(_encode(record)) + 1)
-            # Recheck after assembling the whole population, before touching the book.
-            ready = _now()
-            _deadline(market, days, index, _record_clock(record["snapshot"]["captured_utc"]), started, ready)
-            body_hash, storage = _save_record(paths[0], record, plan)
-            # An interrupted write or a deadline crossed during the flush must never grade.
-            saved = _now()
-            _require(saved >= ready, "Reversed forecast save clock")
-            receipt = _marker(market, days, index, record, saved, storage)
+            receipt, storage = _write_reservation(market, days, index, plan, paths, present, record, started)
             if storage is not None:
                 capacity = _capacity(capacity["used_rows"], capacity["used_bytes"],
                                      previous_storage["stored_bytes"] + storage["stored_bytes"])
-            pending = paths[1].with_suffix(".pending")
-            # Leave the sentinel on any failure. Both the original and the final clock
-            # check must succeed before a reader can accept the completion record.
-            pending.touch(mode=0o600, exist_ok=False)
-            expected = present | _versions((paths[0], pending))
-            receipt_hash = _save(paths[1], receipt)
-            expected.update(_versions((paths[1],)))
-            _confirm_writes(book, expected, {paths[0]: body_hash, paths[1]: receipt_hash})
-            finished = _now()
-            _require(finished >= _record_clock(receipt["completed_utc"]), "Reversed forecast completion clock")
-            _deadline(market, days, index, _record_clock(record["snapshot"]["captured_utc"]), started, finished)
-            pending.unlink()
         return {"date": day.isoformat(), "study_id": study_id, "reservation_id": _digest(receipt),
                 "recorded_utc": receipt["completed_utc"], "reused": reuse,
                 "eligible": len(record["probabilities"]),
@@ -676,12 +709,12 @@ def review_forecasts(market: EvidenceMarket, book: Path, study_id: str, *,
 
 def write_forecast_demo(output: Path, venue: str, *, funded=False, joint=False, stops=False, horizons=False,
                         replay=False, interrupted=False, compress=False, market_filter=False, slot_study=False,
-                        bonus_replay=False) -> dict:
+                        bonus_replay=False, paired=False) -> dict:
     """Create a complete fictional book. Accept only the built-in market generator."""
     from .demo import write_evidence_demo
     from .evidence import load_evidence
 
-    replay = replay or interrupted or market_filter or slot_study or bonus_replay
+    replay = replay or interrupted or market_filter or slot_study or bonus_replay or paired
     _require(not (replay and stops), "Choose one fictional study")
     horizons = horizons or replay
     joint = joint or stops
@@ -695,12 +728,12 @@ def write_forecast_demo(output: Path, venue: str, *, funded=False, joint=False, 
         cadence, last_date = HORIZON, demo["as_of"]
     else:
         demo = write_evidence_demo(evidence, venue, interrupted=interrupted, market_filter=market_filter,
-                                   slot_study=slot_study, bonus_replay=bonus_replay)
-        cadence, last_date = 1, demo["last_date"]
+                                   slot_study=slot_study, bonus_replay=bonus_replay, paired=paired)
+        cadence, last_date = HORIZON if paired else 1, demo["last_date"]
     market = load_evidence(evidence, _day(last_date)).market(selector="full")
     _require(market.evidence._source.profile["synthetic"] is True, "Expected built-in fictional evidence")
     days = market.sessions
-    windows = demo["windows"] if stops else 6
+    windows = demo["windows"] if stops else 8 if paired else 6
     delay = 90 if replay else HORIZON
     base = len(days) - 2 - (windows - 1) * cadence - delay
     training = market.at(base).market(selector="full")
@@ -722,7 +755,14 @@ def write_forecast_demo(output: Path, venue: str, *, funded=False, joint=False, 
     if horizons:
         from .horizons import fictional_models
         profiles = folder / "demo.horizons.json"
-        _save(profiles, fictional_models(days[base]))
+        models = fictional_models(days[base])
+        if paired:
+            # Illustrate disagreement between a trend signal and a lower-volatility
+            # signal. The example uses fixed fictional coefficients and no outcomes.
+            for name, profile in models["models"].items():
+                profile["sale_rise"] = [.65, 0., 0., 0., -.08, 0., 0.]
+                profile["model_id"] = _digest(["fictional-volatility-v1", name, profile])
+        _save(profiles, models)
     result = prepare_forecasts(training, book, windows, model, days[base], .5, cadence=cadence,
                                profit_reference=reference, joint=joint, horizon_models=profiles, compress=compress)
     plan, digest = _load_plan(book / _PLAN)
@@ -760,7 +800,8 @@ def write_forecast_demo(output: Path, venue: str, *, funded=False, joint=False, 
         _save(receipt, _marker(market, days, i, record, decision, storage))
     return {"synthetic": True, "study_id": result["study_id"], "as_of": last_date,
             **({"gap_date": demo["gap_date"]} if interrupted else {}),
-            **({"first_signal": str(days[base + 1]), "last_signal": str(days[base + windows]),
+            **({"release_before": str(days[base + 1 + 5 * cadence])} if paired else {}),
+            **({"first_signal": str(days[base + 1]), "last_signal": str(days[base + 1 + (windows - 1) * cadence]),
                 "windows": windows} if replay else {}),
             **({"base": demo["base"], "windows": windows, "first_signal": demo["first_signal"],
                 "holdout_start": demo["holdout_start"]} if stops else {}),

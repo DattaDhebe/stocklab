@@ -297,6 +297,9 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
         if "rank_review" in horizon_replay:
             replay_schema = create_model("Rank" + replay_schema.__name__, __base__=replay_schema,
                                          rank_review=(schema.RankReview, ...))
+        if "paired_orders" in horizon_replay:
+            replay_schema = create_model("Paired" + replay_schema.__name__, __base__=replay_schema,
+                                         paired_orders=(schema.PairedReview, ...))
         if "market_review" in horizon_replay:
             replay_schema = create_model("Market" + replay_schema.__name__, __base__=replay_schema,
                                          market_review=(schema.MarketReview, ...))
@@ -342,6 +345,9 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
             Compare original and rolling errors on matched sales. Report withheld and pending offers.
             Use release_review.funded for the earlier account. Ordinary accounts can cross the boundary.
             In rank_review compare purchase mean_cash per slot with direction, uniform selection and cash.
+            In paired_orders compare price and order rankings of net gains. Show missing and unscored dates,
+            both costs, and the full difference separately from the complete pairs in paired_sales.
+            A shared unresolved order can cancel in a difference while both cash amounts remain unknown.
             Show complete and incomplete choice dates. A date with a winner can still lose money.
             Report actual wins and completed sales separately. Reconstructed picks are historical only.
             Use overlap to separate first offers from repeated issuers. Give qualifying dates,

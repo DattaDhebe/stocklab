@@ -122,13 +122,32 @@ class CompressedForecastTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             forecasts.forecast_status(c.market, c.book, c.study_id)
 
+    def test_expired_during_compression_leaves_book_untouched(self):
+        c = self.case
+        start = c.market.at(253).cutoff
+        compress = forecasts.forecast_codec.compress
+
+        def slow_compress(*args, **kwargs):
+            result = compress(*args, **kwargs)
+            clock.return_value = start + timedelta(seconds=301)
+            return result
+
+        with (patch.object(forecasts, "_now", return_value=start) as clock,
+              patch.object(forecasts.forecast_codec, "compress", slow_compress),
+              self.assertRaisesRegex(ValueError, "deadline")):
+            forecasts.reserve_forecast(c.view(253), c.book, c.study_id, *c.inputs(253))
+        self.assertEqual(list(c.book.iterdir()), [c.book / "plan.study.json"])
+
     def test_compression_failure_and_late_write_cannot_grade(self):
         c = self.case
         with patch("stock_pick_lab.forecast_codec.compress", side_effect=ValueError), self.assertRaises(ValueError):
             c.reserve(253)
         self.assertEqual(list(c.book.iterdir()), [c.book / "plan.study.json"])
         t = c.market.at(253).cutoff
-        clock = [t, t, t, t + timedelta(seconds=301)]
+
+        def clock():
+            return t + timedelta(seconds=301) if self.receipt.exists() and self.receipt.stat().st_size else t
+
         with patch.object(forecasts, "_now", side_effect=clock), self.assertRaises(ValueError):
             forecasts.reserve_forecast(c.view(253), c.book, c.study_id, *c.inputs(253))
         self.assertTrue(self.receipt.with_suffix(".pending").exists())

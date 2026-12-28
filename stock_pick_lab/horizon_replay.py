@@ -449,7 +449,7 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
                     gross_correction: bool = False, order_review: bool = False, account_dependence: bool = False,
                     stop_correction: bool = False, recency: bool = False, market_filter: bool = False,
                     breadth_gap: bool = False, slot_study: bool = False, profit_review: bool = False,
-                    release_before: date | None = None, rank_review: bool = False) -> dict:
+                    release_before: date | None = None, rank_review: bool = False, paired_orders: bool = False) -> dict:
     """Check original ranked names on two historical evidence vintages. No change to forward grades."""
     _require(isinstance(market, EvidenceMarket) and isinstance(history, ForecastHistory)
              and history.horizon_models_id, "Supply a dated book with frozen horizon forecasts")
@@ -462,6 +462,8 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
     _require(type(profit_review) is bool, "Expected an explicit profit review flag")
     _require(type(rank_review) is bool and (not rank_review or type(release_before) is date),
              "Use --release-before with --rank-review to separate historical windows")
+    _require(type(paired_orders) is bool and (not paired_orders or type(release_before) is date),
+             "Use --release-before with --paired-orders to separate historical windows")
     _require(type(forecast_deviation) is bool, "Expected an explicit forecast deviation flag")
     _require(type(training_spacing) is bool, "Expected an explicit training spacing flag")
     _require(type(gross_correction) is bool, "Expected an explicit gross return correction flag")
@@ -493,12 +495,12 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
     capital = history.study_capital
     terms = {name: _terms(market, None, capital, j) for j, name in enumerate(_COSTS, 1)}
     orders = pools = None
-    if quantity_model:
+    if quantity_model or paired_orders:
         from .quantity_fits import build_pools
-        from .quantity_picks import QuantityIndex
-
-        orders = _quantity_index if _quantity_index is not None else QuantityIndex()
         pools = build_pools(market, history, retry_after_receipt=retry_after_receipt)
+    if quantity_model:
+        from .quantity_picks import QuantityIndex
+        orders = _quantity_index if _quantity_index is not None else QuantityIndex()
     plan = calendar = ()
     if (positive_feedback or forecast_deviation or training_spacing or quantity_model or opening_cap or profit_review
             or release_before is not None):
@@ -669,7 +671,8 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
                                              original_span=history.horizon_calendar_sessions,
                                              replay_id=identifier, peer_momentum=peer_momentum,
                                              recover_sales=recover_sales, rsi_momentum=rsi_momentum,
-                                             positive_feedback=positive_feedback, quantity_pools=pools,
+                                             positive_feedback=positive_feedback,
+                                             quantity_pools=pools if quantity_model else None,
                                              opening_cap=opening_cap, forecast_deviation=forecast_deviation,
                                              training_spacing=training_spacing, gross_correction=gross_correction,
                                              stop_correction=stop_correction, recency=recency,
@@ -760,6 +763,14 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
         report["evidence_id"] = _digest([report["evidence_id"], choices["method"], choices["review_id"]])
         report["limitations"].append(
             "Rank comparisons use standalone reservations. Reconstructed names below third place are historical only.")
+    if paired_orders:
+        from .paired_replay import compare_orders
+        paired = compare_orders(market, history, terms, pools, release_before, locked, _PERIODS,
+                                detail_limit, retry_after_receipt)
+        report["paired_orders"] = paired
+        report["evidence_id"] = _digest([report["evidence_id"], paired["method"], paired["review_id"]])
+        report["limitations"].append(
+            "Paired rankings compare isolated orders. Read the missing dates and annual support before using a mean.")
     if orders is not None:
         orders.bind(pools, report)
     return report

@@ -943,6 +943,82 @@ class RankReview(_Fields):
     trading_authority: Literal[False]
 
 
+class PairedList(_Fields):
+    selected_places: int
+    completed: int
+    unfilled: int
+    unresolved: int
+    cash_dates: int
+    return_dates: int
+    mean_net_cash: float | None
+    mean_return_pct: float | None
+    mean_win_pct: float | None
+
+
+class PairedDifference(_Fields):
+    cash_dates: int
+    mean_net_cash: float | None
+    mean_return_pp: float | None
+    mean_win_pp: float | None
+
+
+class PairedResults(_Fields):
+    dates: int
+    price: PairedList
+    order: PairedList
+    difference: PairedDifference
+
+
+class PairedCoverage(PairedResults):
+    membership_changed_dates: int
+    common_places: int
+    both_complete: int
+    paired_sales: PairedResults
+
+
+class PairedDepth(_Fields):
+    overall: PairedCoverage
+    by_signal_year: dict[str, PairedCoverage]
+    all_years_positive: bool
+
+
+class PairedCost(_Fields):
+    top_1: PairedDepth
+    top_3: PairedDepth
+    benchmark_dates: int
+    mean_benchmark_return_pct: float | None
+
+
+class PairedPeriod(_Fields):
+    mature_dates: int
+    scored_mature_dates: int
+    complete_schedule: bool
+    pending_dates: int
+    missing_dates: int
+    open_dates: int
+    outside_calendar_dates: int
+    unscored_dates: int
+    normal: PairedCost
+    doubled: PairedCost
+
+
+class PairedHorizon(_Fields):
+    status: Literal["failed", "insufficient_evidence", "met_in_sample"]
+    horizon_sessions: Literal[15, 90]
+    recorded_dates: int
+    withheld_dates: int
+    released: PairedPeriod
+    later: PairedPeriod
+    details: list[dict]
+
+
+class PairedReview(RankReview):
+    method: Literal["paired-order-profit-v1"]
+    pools: dict
+    swing: PairedHorizon
+    positional: PairedHorizon
+
+
 class ProfitPeriods(_Fields):
     all: dict
     main: dict

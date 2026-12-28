@@ -454,20 +454,30 @@ stock-pick-lab reserve-forecast --evidence today.evidence.json --selector full -
 ```
 
 Finish within five minutes of the original snapshot and strictly more than
-30 seconds before the eligible opening. A receipt requires a completed
-write and a second clock check. Before confirming a write, the recorder
-checks the new bytes, earlier file identities and interruption marker.
-Use one writer per book. These checks cannot make external concurrent
-writes atomic. The command reuses an identical completed
-reservation and refuses changed scores. It stores the original snapshot,
-WATCH scores, four ordered lists and completion receipt in the book. Keep
-the returned `reservation_id` for external witnessing.
+30 seconds before the eligible opening. The recorder checks its clock
+after input validation and compression, around each file write and
+before and after removing the `.pending` marker. Time spent syncing
+files and checking the new bytes, earlier file identities and interruption
+marker counts toward the same deadline. A clock that moves backwards
+also stops the attempt. Use one writer per book. These checks cannot
+make external concurrent writes atomic.
+
+The book stores the original snapshot, WATCH scores, four ordered lists
+and a completion receipt. Keep the returned `reservation_id` for external
+witnessing. An exact retry reads the completed pair without writing, even
+after the deadline. A changed score fails.
 
 Keep this directory private and dedicated to one study. Each input or
 reservation file is limited to 16 MB. A mismatched pair, leftover
 `.pending` marker or unrecognized file blocks grading. Preserve interrupted
 attempts and investigate the original storage and clock evidence. Do not
 delete markers, edit timestamps or backfill a missed forecast.
+
+If removing the final marker takes too long, the command reports that
+the reservation and receipt were already published. Both files remain
+unchanged and readable. Keep the error with the study. A successful
+retry only confirms that the files match. Independently verify the
+publication time before counting that forecast as timely.
 
 ## Audit as new sessions arrive
 

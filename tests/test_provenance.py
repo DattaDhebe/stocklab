@@ -31,6 +31,7 @@ class ImplementationTests(unittest.TestCase):
         baseline = provenance._source_hash(source)
         self.assertEqual(baseline, provenance._source_hash(lambda _: b"first\r\nsecond\r\n"))
         expected = {"provenance", "snapshot", "archive", "study", "forecasts", "shortlist",
+                    "paired_orders", "paired_replay",
                     "arithmetic", "charges", "coverage", "data", "direction", "economics", "evidence",
                     "funding", "history", "profit_metrics", "profit_reference", "ranking", "replay",
                     "research", "validation", "rsi_metrics", "rsi_momentum", "intraday", "minute_account",

@@ -1696,6 +1696,13 @@ def _page(report):
         style += _BREADTH_STYLE
     if any(report.get(key) is not None for key in ("stop_review", "recency_review", "breadth_review")):
         style += _STOP_STYLE
+    if report.get("paired_orders") is not None:
+        from .paired_dashboard import PAIRED_STYLE, render_paired_orders
+
+        if report["paired_orders"]["currency"] != currency:
+            raise ValueError("Expected the same currency for paired orders and funded accounts")
+        panels += render_paired_orders(report["paired_orders"])
+        style += PAIRED_STYLE
     token = b64encode(sha256(_SCRIPT.encode()).digest()).decode()
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">

@@ -672,7 +672,7 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
                      "--retry-after-receipt", "--positive-feedback", "--quantity-model", "--opening-cap",
                      "--forecast-deviation", "--training-spacing", "--gross-correction", "--order-review",
                      "--account-dependence", "--stop-correction", "--recency", "--profit-review",
-                     "--release-before", "2025-09-14", "--rank-review"])
+                     "--release-before", "2025-09-14", "--rank-review", "--paired-orders"])
         expected = await cli("replay-horizons", *args)
         params = StdioServerParameters(command=CLI[0], args=[*CLI[1:], "serve", *args, "--horizon-replay",
                                                            "--reactions", "--reaction-limit", "1"])
@@ -736,6 +736,11 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("release_review", tool.outputSchema["required"])
             self.assertIn("release_review", tool.description)
             self.assertIn("rank_review", tool.outputSchema["required"])
+            self.assertIn("paired_orders", tool.outputSchema["required"])
+            self.assertIn("paired_orders", tool.description)
+            self.assertIn("paired_sales", json.dumps(tool.outputSchema))
+            self.assertEqual(expected["paired_orders"]["before"], "2025-09-14")
+            self.assertFalse(expected["paired_orders"]["verified_accuracy"])
             self.assertIn("rank_review", tool.description)
             self.assertIn("winner_bounds", json.dumps(tool.outputSchema))
             self.assertEqual(expected["rank_review"]["before"], "2025-09-14")

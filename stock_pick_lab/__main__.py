@@ -85,7 +85,7 @@ def parser():
                                           "quotes", "risk", "risk-sizing", "risk-trades", "risk-volume",
                                           "risk-correlation", "entry-review", "sales", "forecast-sales", "sale-chain",
                                           "sale-approvals", "minute-panel", "renames", "market-replay",
-                                          "slot-replay", "bonus-replay"),
+                                          "slot-replay", "bonus-replay", "paired-replay"),
                       default="csv")
     minutes = commands.add_parser("audit-intraday", help="Verify a recorded setup against local minute bars")
     minutes.add_argument("--input", type=Path, required=True)
@@ -249,6 +249,8 @@ def parser():
                              help="Separate historical forecasts whose entire window ended before this local date")
             sub.add_argument("--rank-review", action="store_true",
                              help="Compare profit and direction ranks with uniform selection using --release-before")
+            sub.add_argument("--paired-orders", action="store_true",
+                             help="Compare price and order profit rankings on the same dates with --release-before")
             sub.add_argument("--forecast-deviation", action="store_true",
                              help="Compare delayed forecast corrections against each estimate's training prior")
             sub.add_argument("--training-spacing", action="store_true",
@@ -426,7 +428,8 @@ def run(args):
         _outside_forecast_book(args.book)
     if args.command == "demo":
         forecast_demo = args.format in ("forecasts", "funded", "joint", "stop-controls", "horizons",
-                                        "horizon-replay", "interrupted", "market-replay", "slot-replay", "bonus-replay")
+                                        "horizon-replay", "interrupted", "market-replay", "slot-replay", "bonus-replay",
+                                        "paired-replay")
         if args.compress and not forecast_demo:
             raise ValueError("Use --compress with a forecast book demo")
         if args.format == "renames":
@@ -459,6 +462,7 @@ def run(args):
                                        horizons=args.format == "horizons", replay=args.format == "horizon-replay",
                                        market_filter=args.format == "market-replay",
                                        slot_study=args.format == "slot-replay",
+                                       paired=args.format == "paired-replay",
                                        bonus_replay=args.format == "bonus-replay",
                                        interrupted=args.format == "interrupted", compress=args.compress)
         if args.format == "minute-panel":
@@ -703,7 +707,7 @@ def run(args):
                                          recover_sales=args.recover_sales, rsi_momentum=args.rsi_momentum,
                                          positive_feedback=args.positive_feedback, _feedback_index=feedback_index,
                                          profit_review=args.profit_review, release_before=args.release_before,
-                                         rank_review=args.rank_review,
+                                         rank_review=args.rank_review, paired_orders=args.paired_orders,
                                          forecast_deviation=args.forecast_deviation,
                                          training_spacing=args.training_spacing,
                                          gross_correction=args.gross_correction,
@@ -731,7 +735,7 @@ def run(args):
                                        or args.positive_feedback or args.forecast_deviation or args.training_spacing
                                        or args.quantity_model or args.gross_correction or args.stop_correction
                                        or args.recency or args.breadth_gap or args.profit_review
-                                       or args.rank_review or args.release_before is not None):
+                                       or args.rank_review or args.paired_orders or args.release_before is not None):
                 raise ValueError("Specify --horizon-replay with historical replay settings")
             outcomes = None
             if args.outcomes:

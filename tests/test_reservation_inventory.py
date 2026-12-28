@@ -1,7 +1,9 @@
 """Fictional recording races around the last preflight and publication checks."""
 
 import unittest
+from contextlib import contextmanager
 from datetime import timedelta
+from pathlib import Path
 from unittest.mock import patch
 
 from stock_pick_lab import forecasts
@@ -13,6 +15,90 @@ class ReservationInventoryTests(unittest.TestCase):
         self.case = test_forecasts.ForecastTests()
         self.addCleanup(self.case.doCleanups)
         self.case.setUp()
+
+    def delayed_reservation(self, module, name, expected, *, reversal=False, message="deadline"):
+        case = self.case
+        market = case.view(253)
+        files = case.inputs(253)
+        body, receipt = forecasts._paths(case.book, case.days[253])
+        pending = receipt.with_suffix(".pending")
+        start = market.evidence.cutoff
+        now = start
+        action = getattr(module, name)
+
+        def delayed(*args, **kwargs):
+            nonlocal now
+            result = action(*args, **kwargs)
+            now = start + timedelta(seconds=2 if reversal else 301)
+            return result
+
+        def clock():
+            if reversal and pending.exists():
+                return start + timedelta(seconds=1)
+            return now
+
+        with (patch.object(forecasts, "_now", side_effect=clock), patch.object(module, name, delayed),
+              self.assertRaisesRegex(ValueError, message)):
+            forecasts.reserve_forecast(market, case.book, case.study_id, *files)
+        paths = {"body": body, "receipt": receipt, "pending": pending}
+        self.assertEqual(set(case.book.iterdir()), {case.book / "plan.study.json"} | {paths[k] for k in expected})
+        if expected and ("receipt" not in expected or "pending" in expected):
+            with self.assertRaises(ValueError):
+                case.review()
+            with self.assertRaises(ValueError):
+                case.reserve(253)
+
+    def test_expired_after_verification_creates_no_artifacts(self):
+        self.delayed_reservation(forecasts, "_unchanged", ())
+
+    def test_expired_during_exclusive_open_leaves_empty_body(self):
+        self.delayed_reservation(forecasts.os, "open", ("body",))
+        body, = self.case.book.glob("*.reservation.json")
+        self.assertEqual(body.read_bytes(), b"")
+
+    def test_short_write_is_preserved_without_a_receipt(self):
+        @contextmanager
+        def short_open(*args, **kwargs):
+            with open(*args, **kwargs) as stream:
+                write = stream.write
+                with patch.object(stream, "write", lambda data: write(data[:10])):
+                    yield stream
+
+        with (patch.object(forecasts, "open", short_open, create=True),
+              self.assertRaisesRegex(OSError, "Incomplete forecast write")):
+            self.case.reserve(253)
+        body, = self.case.book.glob("*.reservation.json")
+        self.assertEqual(body.stat().st_size, 10)
+        self.assertFalse(list(self.case.book.glob("*.receipt.*")))
+        with self.assertRaisesRegex(ValueError, "Incomplete"):
+            self.case.review()
+
+    def test_expired_during_body_sync_stops_before_receipt_preparation(self):
+        with patch.object(forecasts, "_marker", side_effect=AssertionError):
+            self.delayed_reservation(forecasts.os, "fsync", ("body",), message="without a receipt")
+
+    def test_expired_while_hashing_body_cannot_start_pending_marker(self):
+        self.delayed_reservation(forecasts, "_marker", ("body",))
+
+    def test_expired_during_pending_creation_cannot_start_receipt(self):
+        self.delayed_reservation(Path, "touch", ("body", "pending"))
+
+    def test_clock_must_not_reverse_between_marker_and_pending_creation(self):
+        self.delayed_reservation(forecasts, "_marker", ("body", "pending"), reversal=True, message="clock")
+
+    def test_expired_during_final_verification_preserves_pending_marker(self):
+        self.delayed_reservation(forecasts, "_confirm_writes", ("body", "pending", "receipt"))
+
+    def test_slow_publication_reports_published_pair_and_exact_retry_is_read_only(self):
+        self.delayed_reservation(Path, "unlink", ("body", "receipt"), message="published")
+        case = self.case
+        before = {p: p.read_bytes() for p in case.book.iterdir()}
+        with patch.object(forecasts, "_save_bytes", side_effect=AssertionError):
+            retry = forecasts.reserve_forecast(case.view(253), case.book, case.study_id, *case.inputs(253))
+            self.assertTrue(retry["reused"])
+            with self.assertRaisesRegex(ValueError, "Changed forecast"):
+                forecasts.reserve_forecast(case.view(253), case.book, case.study_id, *case.inputs(253, .1))
+        self.assertEqual(before, {p: p.read_bytes() for p in case.book.iterdir()})
 
     def test_plan_replacement_after_read_is_detected_before_writing(self):
         load = forecasts._load_plan
@@ -32,8 +118,8 @@ class ReservationInventoryTests(unittest.TestCase):
         body, receipt = forecasts._paths(case.book, case.days[258])
         pending = receipt.with_suffix(".pending")
 
-        def after_flush(path, data):
-            digest = save(path, data)
+        def after_flush(path, data, **kwargs):
+            digest = save(path, data, **kwargs)
             if path == receipt:
                 change(body, receipt, pending)
             return digest
