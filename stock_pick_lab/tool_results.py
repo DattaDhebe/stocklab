@@ -1303,12 +1303,15 @@ class PairedReview(RankReview):
     positional: PairedHorizon
 
 
-class CashHorizon(_Fields):
-    status: str
+class CashWindow(_Fields):
+    status: Literal["failed", "insufficient_evidence", "met_in_sample"]
     horizon_sessions: Literal[15, 90]
     recorded_dates: int
     training_dates: int
     withheld_dates: int
+
+
+class CashHorizon(CashWindow):
     released: dict
     later: dict
     details: list[dict]
@@ -1324,6 +1327,76 @@ class ParticipationCash(_Fields):
     review_id: str
     swing: CashHorizon
     positional: CashHorizon
+    verified_accuracy: Literal[False]
+    verified_forward: Literal[False]
+    automatic_promotion: Literal[False]
+    trading_authority: Literal[False]
+    shared_capital: Literal[False]
+    limitations: list[str]
+
+
+class CashChecks(_Fields):
+    missing: list[str]
+    lower_date_rmse: dict[str, bool | None]
+    positive_difference: bool | None
+    positive_net_cash: bool | None
+    observed_positive_expectancy: bool | None
+    observed_profit_factor_above_1_5: bool | None
+
+
+class ObservedCashSales(_Fields):
+    completed: int
+    wins: int
+    net_cash: float | None
+    expectancy: float | None
+    profit_factor: float | None
+    win_rate_pct: float | None
+    wilson_95_pct: list[float] | None
+
+
+class CashCase(_Fields):
+    horizon: Literal["swing", "positional"]
+    period: Literal["released", "later"]
+    cost: Literal["normal", "doubled"]
+    scheduled_dates: int
+    states: dict[str, int]
+    mature_dates: int
+    incomplete: bool
+    positive_quantity: int
+    scored: int
+    scored_dates: int
+    missing_forecast: int
+    missing_outcome: int
+    date_rmse: dict[str, float | None]
+    changes: dict
+    observed_sales: dict[str, ObservedCashSales]
+    lists: dict
+    difference: dict
+    benchmark: dict
+    checks: CashChecks
+    passed: bool | None
+
+
+class CashSummary(_Report):
+    kind: Literal["historical_cash_summary"]
+    study_id: str
+    evidence_id: str
+    implementation: dict
+    reservation_set_id: str
+    costs: dict
+    capital_per_listing: float
+    synthetic: bool
+    panel_digest: str
+    panel_dates: int
+    retry_after_receipt: bool
+    method: Literal["participation-cash-v1"]
+    currency: str
+    cash_from: str
+    release_before: str
+    review_id: str
+    swing: CashWindow
+    positional: CashWindow
+    cases: list[CashCase]
     verified_accuracy: Literal[False]
     verified_forward: Literal[False]
     automatic_promotion: Literal[False]

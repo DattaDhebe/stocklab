@@ -1,16 +1,12 @@
 """Retrospective two-index and breadth checks at a single venue decision."""
 
 from collections import Counter
-from decimal import Decimal
-from itertools import pairwise
-from math import log
-from statistics import fmean, pstdev
+from statistics import fmean
 
-from .arithmetic import research_arithmetic
 from .data import _valid_ohlc, _valid_volume
 from .evidence import Evidence, EvidenceMarket, _require
 from .peer_context import _panel
-from .research import _mean_order
+from .research import _mean_order, _volatility
 from .validation import _digest
 
 _SESSIONS = 253
@@ -19,19 +15,6 @@ _PERIODS = (50, 200)
 
 def _above(values, period, mean):
     return _mean_order(values, 1, period, values[-1], mean) > 0
-
-
-def _volatility(prices):
-    pct = 100 * pstdev(log(b / a) for a, b in pairwise(prices))
-    # A rounded price ratio can reverse a strict comparison. Near a boundary
-    # recompute the statistic before classifying, without a tolerance band.
-    if min(abs(pct - 1.5), abs(pct - 2)) < 1e-10:
-        with research_arithmetic():
-            moves = [(b / a).ln() for a, b in pairwise(Decimal(str(p)) for p in prices)]
-            mean = sum(moves) / 20
-            pct = 100 * (sum((x - mean) ** 2 for x in moves) / 20).sqrt()
-            return float(pct), "high" if pct > 2 else "elevated" if pct > Decimal("1.5") else "normal"
-    return pct, "high" if pct > 2 else "elevated" if pct > 1.5 else "normal"
 
 
 def _index(ticker, days, closes):

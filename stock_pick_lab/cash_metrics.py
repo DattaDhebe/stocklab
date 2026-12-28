@@ -50,7 +50,8 @@ def _orders(rows):
             _require(row["net"] is None, "Only completed sales carry cash amounts")
         scores, selected = row["forecasts"], row["selected"]
         if scores is not None:
-            _require(isinstance(scores, dict) and scores.keys() == set(_MODELS), "Incomplete cash forecasts")
+            _require(count and isinstance(scores, dict) and scores.keys() == set(_MODELS),
+                     "Incomplete or unsized cash forecasts")
             scores = {name: _amount(value) for name, value in scores.items()}
             _require(scores["zero"] == 0, "Invalid zero cash control")
         if selected is not None:
@@ -140,13 +141,68 @@ class _List:
         known = dates and not incomplete and self.known()
         net = self.profits - self.losses
         keys = ("selected", "unknown_selection", "active_dates", *_STATES, "wins")
-        return {**{key: self.counts[key] for key in keys},
+        sales = {"completed": n, "wins": wins,
+                 "net_cash": _value(net) if n else None,
+                 "expectancy": _value(net / n) if n else None,
+                 "profit_factor": _value(self.profits / self.losses) if self.losses else None,
+                 "win_rate_pct": _pct(wins / n) if n else None,
+                 "wilson_95_pct": _wilson(wins, n)}
+        return {**{key: self.counts[key] for key in keys}, "observed_sales": sales,
                 "net_cash": _value(net) if known else None,
                 "cash_per_date": _value(net / dates) if known else None,
-                "expectancy": _value(net / n) if known and n else None,
-                "profit_factor": _value(self.profits / self.losses) if known and self.losses else None,
-                "win_rate_pct": _pct(wins / n) if known and n else None,
-                "wilson_95_pct": _wilson(wins, n) if known else None}
+                **{k: sales[k] if known else None
+                   for k in ("expectancy", "profit_factor", "win_rate_pct", "wilson_95_pct")}}
+
+
+class _Changes:
+    """Explain the difference using only original offers whose selection changed."""
+
+    def __init__(self):
+        self.counts = Counter()
+        self.states = {"added": Counter(), "removed": Counter()}
+        self.cash = {"added": Fraction(), "removed": Fraction()}
+
+    def add(self, orders):
+        difference, changed, known = Fraction(), False, True
+        for row in orders:
+            if row.selected is None:
+                self.counts["unknown_selection"] += 1
+                known = False
+                continue
+            sign = row.selected["participation"] - row.selected["direct"]
+            if not sign:
+                # A shared unknown cancels in this difference only.
+                shared = row.selected["direct"]
+                self.counts["both" if shared else "neither"] += 1
+                self.counts["shared_unresolved"] += shared and row.cash is None
+                continue
+            changed = True
+            side = "added" if sign > 0 else "removed"
+            self.states[side][row.status] += 1
+            if row.cash is None:
+                known = False
+            else:
+                self.cash[side] += row.cash
+                difference += sign * row.cash
+        self.counts["changed_dates"] += changed
+        if not known:
+            self.counts["unknown_cash_dates"] += 1
+            return None
+        if changed:
+            key = "better_dates" if difference > 0 else "worse_dates" if difference < 0 else "unchanged_cash_dates"
+            self.counts[key] += 1
+        return difference
+
+    def report(self, incomplete):
+        keys = ("both", "neither", "unknown_selection", "changed_dates", "better_dates", "worse_dates",
+                "unchanged_cash_dates", "unknown_cash_dates")
+        result = {k: self.counts[k] for k in keys}
+        for side, counts in self.states.items():
+            available = not (incomplete or result["unknown_selection"] or counts["unresolved"])
+            result[side] = {**{k: counts[k] for k in _STATES}, "orders": counts.total(),
+                            "observed_net_cash": _value(self.cash[side]) if counts["completed"] else None,
+                            "net_cash": _value(self.cash[side]) if available else None}
+        return result
 
 
 class CashMetrics:
@@ -157,7 +213,8 @@ class CashMetrics:
         self._pool, self._top = _Scores(), _Scores()
         self._lists = {name: _List() for name in _LISTS}
         self._index = Fraction()
-        self._available = self._shared = 0
+        self._available = 0
+        self._changes = _Changes()
         self._differences = []
 
     def add(self, day: date, rows: list[dict], benchmark: float | None) -> None:
@@ -172,38 +229,50 @@ class CashMetrics:
         self.first = self.first or day
         self.last = day
         self._pool.add(orders)
-        self._top.add(row for row in orders if row.rank is not None)
+        original = [row for row in orders if row.rank is not None]
+        self._top.add(original)
         for name, arm in self._lists.items():
-            arm.add(name, orders)
+            arm.add(name, original)
+        self._differences.append(self._changes.add(original))
 
-        difference, known = Fraction(), True
-        for row in orders:
-            if row.selected is None:
-                known = False
-                continue
-            sign = row.selected["participation"] - row.selected["direct"]
-            if row.cash is None:
-                # Only the very same order on both lists cancels.
-                self._shared += not sign and row.selected["direct"]
-                if sign:
-                    known = False
-            else:
-                difference += sign * row.cash
-        self._differences.append(difference if known else None)
-
-    def passed(self, incomplete: bool = False) -> bool | None:
-        """Compare exact totals on common dates before rounding for display."""
+    def _checks(self, incomplete):
+        """Compute the decision and its explanation from the same unrounded amounts."""
         _require(type(incomplete) is bool, "Expected a cash coverage flag")
         counts = self._top.counts
         model = self._lists["participation"]
-        if (incomplete or not counts["scored"] or counts["scored"] != counts["positive_quantity"]
-                or any(not arm.known() or not arm.counts["active_dates"] for arm in self._lists.values())
-                or not model.losses):
-            return None
+        missing = []
+        if incomplete:
+            missing.append("incomplete_schedule")
+        if not self._differences:
+            missing.append("no_mature_dates")
+        if not counts["scored"]:
+            missing.append("no_paired_scores")
+        missing.extend(k for k in ("missing_forecast", "missing_outcome") if counts[k])
+        for name, arm in self._lists.items():
+            if not arm.known():
+                missing.append("unknown_" + name + "_cash")
+            if not arm.counts["active_dates"]:
+                missing.append("inactive_" + name)
+        if not model.losses:
+            missing.append("undefined_profit_factor")
         mse = self._top.date_mse
-        return (all(mse["participation"] < mse[name] for name in _MODELS if name != "participation")
-                and model.profits > model.losses and sum(self._differences) > 0
-                and 2 * model.profits > 3 * model.losses)
+        lower = {k: mse["participation"] < mse[k] if counts["scored"] else None
+                 for k in _MODELS if k != "participation"}
+        paired = self._differences and not incomplete and None not in self._differences
+        return {"missing": missing, "lower_date_rmse": lower,
+                "positive_difference": sum(self._differences) > 0 if paired else None,
+                "positive_net_cash": model.profits > model.losses
+                if self._differences and model.known() and not incomplete else None,
+                "observed_positive_expectancy": model.profits > model.losses if model.counts["completed"] else None,
+                "observed_profit_factor_above_1_5": 2 * model.profits > 3 * model.losses if model.losses else None}
+
+    def passed(self, incomplete: bool = False) -> bool | None:
+        checks = self._checks(incomplete)
+        if checks["missing"]:
+            return None
+        return all(checks["lower_date_rmse"].values()) and all(
+            checks[k] for k in ("positive_difference", "positive_net_cash",
+                                "observed_positive_expectancy", "observed_profit_factor_above_1_5"))
 
     def report(self, incomplete: bool = False) -> dict:
         passed = self.passed(incomplete)
@@ -217,11 +286,12 @@ class CashMetrics:
             "last_date": str(self.last) if dates else None, "incomplete": incomplete,
             "top_3": self._top.report(), "full_pool": self._pool.report(),
             **{name: arm.report(dates, incomplete) for name, arm in self._lists.items()},
-            "difference": {"shared_unresolved": self._shared, "matched_dates": matched,
+            "changes": self._changes.report(incomplete or not dates),
+            "difference": {"shared_unresolved": self._changes.counts["shared_unresolved"], "matched_dates": matched,
                            "net_cash": _value(net) if net is not None else None,
                            "cash_per_date": _value(net / dates) if net is not None else None,
                            "uncertainty": None if incomplete else paired_uncertainty(differences, [0.] * dates)},
             "benchmark": {"available": self._available, "missing": dates - self._available,
                           "mean_return_pct": _value(100 * self._index / dates) if benchmark else None},
-            "passed": passed,
+            "checks": self._checks(incomplete), "passed": passed,
         }

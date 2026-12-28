@@ -439,13 +439,16 @@ the [paired ranking report](paired_orders.md) to ask
 
 For a [cash comparison using market participation](participation_cash.md),
 start the server with `--horizon-replay`, `--participation-panel`,
-`--cash-from` and `--release-before`. Ask the agent
+`--cash-from` and `--release-before`. Use `review_cash_forecasts()`
+for a brief comparison, then `replay_horizons().participation_cash`
+for individual proposals and dated inputs. Ask the agent
 
-> In `replay_horizons().participation_cash`, did including market
+> In `review_cash_forecasts()`, did including market
 > participation reduce the typical forecast error per date? Compare
 > the four controls on the same original offers. Show the cash difference
 > for the two lists under both fee schedules, the completed sales,
-> missing observations and any dates held back. Explain any abstention.
+> missing observations and any dates held back. Did adding or removing a
+> stock explain the change? Explain any abstention.
 
 For the earlier account, ask
 

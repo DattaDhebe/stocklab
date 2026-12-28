@@ -289,6 +289,8 @@ def parser():
             sub.add_argument("--account-dependence", action="store_true",
                              help="With --funded-horizons, replay without each issuer and signal quarter")
             if name == "replay-horizons":
+                sub.add_argument("--cash-summary", action="store_true",
+                                 help="Show the eight historical cash comparisons from --participation-panel")
                 sub.add_argument("--order-dashboard", type=Path, metavar="FILE.html",
                                  help="Save a new offline funded comparison and include the order review")
             sub.add_argument("--quantity-model", action="store_true",
@@ -585,6 +587,8 @@ def run(args):
                                              "demo": None, "as_of": args.as_of or _day(demo["last_date"])}))
     if args.command == "dashboard" and args.as_of is None:
         raise ValueError("Specify --as-of for local data")
+    if args.command == "replay-horizons" and args.cash_summary and args.participation_panel is None:
+        raise ValueError("Use --cash-summary with --participation-panel")
     if args.command in {"replay-horizons", "serve"} and (
             args.participation_panel is not None or args.cash_from is not None or args.participation_pin is not None):
         if args.command == "serve" and not args.horizon_replay:
@@ -787,6 +791,9 @@ def run(args):
                 if dashboard is not None:
                     from .order_dashboard import write_order_dashboard
                     write_order_dashboard(comparison, dashboard)
+                if args.cash_summary:
+                    from .cash_replay import cash_summary
+                    return cash_summary(comparison)
                 return comparison
             if feedback_index is not None:
                 feedback_index.bind(comparison)

@@ -1636,6 +1636,113 @@ Withheld offers stay out even if a sale happened early. Later signals form a sep
 the original funded accounts.</p></section>"""
 
 
+_CASH_STYLE = """
+.participation-cash{margin:18px 0}
+.participation-cash .stop-card{min-width:0}
+.participation-cash td b{display:block;color:#95401d;font-size:12px}
+.participation-cash td b.improved{color:#006257}
+.cash-bars{display:grid;gap:2px;margin:4px 0}
+.cash-bars i{height:4px;background:#77889f;border-radius:3px}
+.cash-bars i+i{background:#375ee6}
+@media screen and (max-width:560px){
+.participation-cash thead{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+.participation-cash tbody,.participation-cash table{display:block}
+.participation-cash tr{display:grid;grid-template-columns:1fr 1fr 1.12fr;align-items:start;
+border-bottom:1px solid #c4d4e8;padding:8px 0}
+.participation-cash th[scope="row"]{grid-column:1/-1;border:0;padding-bottom:3px}
+.participation-cash .stop-card th span{display:inline;margin-left:7px}
+.participation-cash .stop-card td{border:0;min-width:0;text-align:left;font-size:12px}
+.participation-cash td::before{display:block;font-size:11px;color:#425978;font-weight:600;margin-bottom:4px}
+.participation-cash td:nth-child(2)::before{content:"Date RMSE"}
+.participation-cash td:nth-child(3)::before{content:"Cash / date"}
+.participation-cash td:nth-child(4)::before{content:"Checks"}
+.participation-cash .cash-bars{margin-right:10px}}
+@media print{.cash-bars{print-color-adjust:exact;-webkit-print-color-adjust:exact}}
+"""
+
+
+def _cash_row(period, cost, window):
+    case = window[cost]
+    top, delta, checks = case["top_3"], case["difference"], case["checks"]
+    scheduled = _count(window["scheduled_dates"])
+    dates = _count(case["dates"], scheduled)
+    scored = _count(top["scored_dates"], dates)
+    paired = _count(delta["matched_dates"], dates)
+    incomplete = dates < scheduled
+    if (case["incomplete"] is not incomplete or _count(window["states"].get("mature", 0)) != dates
+            or sum(_count(n) for n in window["states"].values()) != scheduled):
+        raise ValueError("Inconsistent cash comparison dates")
+    lower = checks["lower_date_rmse"]["direct"]
+    direct, candidate = (top["models"][key]["date_rmse"] for key in ("direct", "participation"))
+    cash = delta["cash_per_date"]
+    amount = _number(cash, signed=True)
+    if (any((v is None) != (not scored) or v is not None and
+            (type(v) not in (int, float) or not isfinite(v) or v < 0) for v in (direct, candidate))
+            or (lower is None) != (not scored) or direct != candidate and lower is not (candidate < direct)
+            or (cash is None) != (incomplete or not dates or paired != dates)
+            or checks["positive_difference"] is not (cash > 0 if cash is not None else None)):
+        raise ValueError("Inconsistent paired cash or forecast errors")
+
+    flags = [checks["lower_date_rmse"][key] for key in ("direct", "zero", "mean", "conditional")]
+    flags.extend(checks[key] for key in ("positive_difference", "positive_net_cash", "observed_positive_expectancy",
+                                         "observed_profit_factor_above_1_5"))
+    missing = checks["missing"]
+    if (type(missing) is not list or any(f is not None and type(f) is not bool for f in flags)
+            or ("incomplete_schedule" in missing) != incomplete
+            or not missing and (not scored or None in flags or top["missing_forecast"] or top["missing_outcome"])
+            or case["passed"] is not (None if missing else all(flags))):
+        raise ValueError("Inconsistent cash decision")
+    status = ("Incomplete" if incomplete else "Insufficient evidence" if missing else
+              "Met in sample" if case["passed"] else "Failed")
+    error = "Unavailable"
+    if scored:
+        scale = max(direct, candidate) or 1
+        bars = "".join(f'<i style="width:{v / scale * 100:.5f}%"></i>' for v in (direct, candidate))
+        tag = '<b class="improved">↓ Lower</b>' if lower else "<b>No reduction</b>"
+        error = (f'{_number(direct)} → {_number(candidate)}'
+                 f'<span class="cash-bars" aria-hidden="true">{bars}</span>{tag}')
+    if cash is not None:
+        amount += '<b class="improved">↑ Higher</b>' if cash > 0 else "<b>No gain</b>"
+    return f"""<tr><th scope="row">{_name(period)}<span>{_name(cost)}</span>
+<span>{dates:,}/{scheduled:,} mature · {scored:,} scored</span></th>
+<td>{error}</td><td>{amount}</td><td>{status}</td></tr>"""
+
+
+def _cash_chart(review, currency):
+    start, before = review["cash_from"], review["release_before"]
+    synthetic = review["participation"]["synthetic"]
+    if (review["method"] != "participation-cash-v1" or review["currency"] != currency
+            or not re.fullmatch("[A-Z]{3}", currency) or start >= before or type(synthetic) is not bool
+            or any(str(date.fromisoformat(d)) != d for d in (start, before))
+            or any(review[key] is not False for key in ("verified_accuracy", "verified_forward",
+                                                       "automatic_promotion", "trading_authority", "shared_capital"))):
+        raise ValueError("Invalid historical cash comparison")
+    cards = []
+    for name, length in (("swing", 15), ("positional", 90)):
+        horizon = review[name]
+        pairs = [(p, c) for p in ("released", "later") for c in ("normal", "doubled")]
+        rows = "".join(_cash_row(p, c, horizon[p]) for p, c in pairs)
+        flags = [horizon[p][c]["passed"] for p, c in pairs]
+        status = "failed" if False in flags else "insufficient_evidence" if None in flags else "met_in_sample"
+        if horizon["status"] != status or _count(horizon["horizon_sessions"]) != length:
+            raise ValueError("Inconsistent cash horizon")
+        cards.append(f"""<div class="stop-card"><div class="line"><h3>{_name(name)}</h3>
+<span class="pill">{_name(status)}</span></div>
+<table><caption class="sr">{_name(name)} · Participation versus direct forecasts in {currency}</caption>
+<thead><tr><th scope="col">Signal dates</th><th scope="col">Date RMSE</th>
+<th scope="col">Paired cash<br>per date</th><th scope="col">Checks</th></tr></thead>
+<tbody>{rows}</tbody></table></div>""")
+    return f"""<section class="participation-cash"><div class="line"><h2>Does participation improve cash estimates?</h2>
+<span class="pill">Standalone historical orders · {currency}{' · Synthetic panel' if synthetic else ''}</span></div>
+<p>Signals from {start}. Released windows end before {before}. Later signals start at that boundary.</p>
+<p>Each row compares the original top three on its own scale. Bars show date-weighted root mean squared error
+for the direct model (grey) and the model with prior participation (blue).
+Paired cash is participation minus direct per date after costs.</p>
+<div class="stop-grid">{''.join(cards)}</div>
+<p class="hint">Checks use unrounded values and additional controls. Lower error can coincide with lower cash.
+Orders can overlap. These separate budgets cannot establish funded returns or future accuracy.</p></section>"""
+
+
 def _page(report):
     funded, context = report["funded"], report["context"]
     cases = funded["scenarios"]
@@ -1694,7 +1801,11 @@ def _page(report):
     if report.get("breadth_review") is not None:
         panels += _breadth_comparison(report)
         style += _BREADTH_STYLE
-    if any(report.get(key) is not None for key in ("stop_review", "recency_review", "breadth_review")):
+    if report.get("participation_cash") is not None:
+        panels += _cash_chart(report["participation_cash"], currency)
+        style += _CASH_STYLE
+    if any(report.get(key) is not None for key in ("stop_review", "recency_review", "breadth_review",
+                                                   "participation_cash")):
         style += _STOP_STYLE
     if report.get("paired_orders") is not None:
         from .paired_dashboard import PAIRED_STYLE, render_paired_orders

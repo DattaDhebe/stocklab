@@ -1,6 +1,7 @@
 """Historical comparison of sized order cash with and without venue participation."""
 
 from collections import Counter, deque
+from copy import deepcopy
 from decimal import Decimal, localcontext
 from fractions import Fraction
 from itertools import pairwise
@@ -242,6 +243,8 @@ def compare_cash(market, history, terms, panel, start, split, calendar, lengths,
             "Historical standalone orders can overlap. Cash totals are not funded account returns or drawdowns.",
             "Only original top-three offers can be selected. Both lists stay fixed under doubled charges.",
             "A known opening refusal earns zero. Unresolved cash stays unknown. Wins require completed net gains.",
+            "Observed sales omit missing exits. Unknowns can cancel only on the same order in a paired difference.",
+            "Lower forecast error can coincide with worse selections. Overlap can narrow win intervals.",
             "The index holds for the scheduled window. Cash errors and differences use paired observations.",
             "A historical improvement still needs independent validation. No forecasts change live picks.",
         ],
@@ -254,3 +257,51 @@ def compare_cash(market, history, terms, panel, start, split, calendar, lengths,
                                    str(start), str(split), retry, evidence["digest"], sorted(signals.items()),
                                    {k: v.report() for k, v in terms.items()}, receipts])
     return report
+
+
+def _summary_case(name, period, cost, window):
+    scores = window[cost]
+    top = scores["top_3"]
+    return {
+        "horizon": name, "period": period, "cost": cost, "scheduled_dates": window["scheduled_dates"],
+        "states": window["states"], "mature_dates": scores["dates"], "incomplete": scores["incomplete"],
+        **{key: top[key] for key in ("positive_quantity", "scored", "scored_dates", "missing_forecast",
+                                     "missing_outcome")},
+        "date_rmse": {k: v["date_rmse"] for k, v in top["models"].items()},
+        "changes": scores["changes"],
+        "observed_sales": {k: scores[k]["observed_sales"] for k in ("direct", "participation")},
+        "lists": {k: {f: scores[k][f] for f in ("selected", "active_dates", "unknown_selection", "unresolved",
+                                                  "unfilled", "unallocated", "net_cash", "cash_per_date")}
+                  for k in ("direct", "participation")},
+        "difference": scores["difference"], "benchmark": scores["benchmark"],
+        "checks": scores["checks"], "passed": scores["passed"],
+    }
+
+
+def cash_summary(replay):
+    """Bound agent output to eight cases from an already computed historical replay."""
+    _require(isinstance(replay, dict) and replay.get("kind") == "historical_horizon_replay"
+             and "participation_cash" in replay, "Supply a historical participation comparison")
+    review = replay["participation_cash"]
+    panel = review["participation"]
+    summary = {
+        "kind": "historical_cash_summary", "study_id": replay["study_id"], "evidence_id": replay["evidence_id"],
+        "implementation": replay["implementation"], "context": replay["context"],
+        "reservation_set_id": replay["reservation_set_id"], "costs": replay["costs"],
+        "capital_per_listing": replay["capital_per_listing"],
+        "synthetic": panel["synthetic"] or replay["context"]["data_kind"] == "synthetic_or_mixed",
+        "panel_digest": panel["digest"], "panel_dates": panel["covered_dates"],
+        "retry_after_receipt": replay.get("retry_after_receipt", False),
+        "verified_accuracy": False, "verified_forward": False, "automatic_promotion": False,
+        "trading_authority": False, "shared_capital": False,
+        **{k: review[k] for k in ("review_id", "method", "currency", "cash_from", "release_before", "limitations")},
+        "cases": [],
+    }
+    for name in ("swing", "positional"):
+        section = review[name]
+        summary[name] = {key: section[key] for key in ("status", "horizon_sessions", "training_dates",
+                                                       "withheld_dates", "recorded_dates")}
+        for period in _PERIODS:
+            for cost in ("normal", "doubled"):
+                summary["cases"].append(_summary_case(name, period, cost, section[period]))
+    return deepcopy(summary)

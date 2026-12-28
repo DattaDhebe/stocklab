@@ -14,6 +14,7 @@ from .economics import (
     _compare_costs,
     _decimal,
     _sensitivity_case,
+    _signal_stop,
     _size,
     _terms,
 )
@@ -72,9 +73,15 @@ def _branch(terms, plan, opening, sales, *, same_session=False):
     }
 
 
+def _scenario_stop(market, row, day, terms):
+    close = _decimal(row["close"])
+    return _signal_stop(market, row, day, close * (1 + terms.slip), close * (1 + 2 * terms.slip))
+
+
 def _scenarios(market, day, terms, plan, cash, close, stop, target, move):
     stressed = replace(terms, multiple=2)
     reduced = _size(market, plan, day, stressed, cash / 10, cash / 200)
+    plan, reduced = dict(plan, stop=stop), dict(reduced, stop=stop)
     with localcontext() as context:
         context.prec = 80
         sales = {"bull": target, "flat": close, "bear": stop, "adverse_gap": stop * Decimal(".95")}
@@ -113,7 +120,8 @@ def _levels(market, row, index, *, reward_risk=2.0, capital=100000.0, cost_bps=N
     try:
         if any(type(row.get(k)) not in (int, float) or not isfinite(row[k]) for k in ("close", "stop")):
             return _withheld("missing_or_invalid_price")
-        close, stop = _decimal(row["close"]), _decimal(row["stop"])
+        terms = _terms(market, cost_bps, capital)
+        close, stop = _decimal(row["close"]), _scenario_stop(market, row, day, terms)
         if not 0 < stop < close or stop < close * Decimal("0.90"):
             return _withheld("invalid_stop")
         distance = close - stop
@@ -121,7 +129,6 @@ def _levels(market, row, index, *, reward_risk=2.0, capital=100000.0, cost_bps=N
         if not isfinite(float(target)) or float(target) <= row["close"]:
             return _withheld("invalid_target")
 
-        terms = _terms(market, cost_bps, capital)
         evidence = getattr(market, "evidence", None)
         # Dated candidates carry the raw volume visible on that decision date.
         # The final evidence view can contain a later correction of that volume.

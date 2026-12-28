@@ -21,6 +21,7 @@ from .economics import (
     _fill,
     _limited,
     _mature_sessions,
+    _signal_stop,
     _size,
     _terms,
 )
@@ -114,8 +115,9 @@ def _direction(market, row, day, period, terms):
            for bar in path):
         return "unknown"
     first = path[0]
-    opening, close, stop = map(_decimal, (first.open, row["close"], row["stop"]))
+    opening, close = map(_decimal, (first.open, row["close"]))
     slipped = opening * (1 + terms.slip)
+    stop = _signal_stop(market, row, day, slipped)
     if first.low == first.high or _limited(market, key, period[0], opening, slipped):
         return "unknown"
     if (opening <= stop or stop < slipped * Decimal("0.90")

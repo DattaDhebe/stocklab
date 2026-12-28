@@ -26,7 +26,7 @@ from .calendar_receipts import (
 )
 from .data import _bar, _identity
 from .demo import is_demo
-from .research import LOOKBACK, Market, _features, _rank
+from .research import LOOKBACK, Market, _features, _rank, _relative_strength
 
 
 def _require(condition, message):
@@ -794,11 +794,13 @@ class Evidence:
 
     def _adjust(self):
         """Scale only signal history, keeping ex-date executions in reported units."""
+        # Keep one exact step per applied action. The chart can round a
+        # recurring ratio, but a strict comparison needs the original units.
+        self._adjustments = changes = {}
         if not self.actions:
             return self.raw_bars
         history = _series(self.raw_bars)
         prior = dict(zip(self.sessions[1:], self.sessions))
-        changes = {}
         for key, actions in self.actions.items():
             for action in actions:
                 day = action["ex_date"]
@@ -1007,8 +1009,30 @@ class EvidenceMarket(Market):
         self._last_outcome_view = end, outcomes
         return outcomes
 
-    def _features(self, window, aligned):
-        features = _features(window, aligned)
+    def _exact_prices(self, window):
+        """Read exact prices only when adjusted values are near a decision boundary."""
+        ticker = window[-1].key
+        actions = self.evidence.actions.get(ticker)
+        if not actions or actions[-1]["ex_date"] <= window[0].date:
+            return None
+        history = self._raw[ticker]
+        steps = self.evidence._adjustments
+
+        def read(length, field="close"):
+            prices = []
+            factor = Fraction(1)
+            for bar in reversed(window[-length:]):
+                prices.append(Fraction(str(getattr(history[bar.date], field))) * factor)
+                # Only earlier bars use the ex-date's adjustment.
+                if step := steps.get((ticker, bar.date)):
+                    factor *= step[0]
+            return prices[::-1]
+
+        return read
+
+    def _features(self, window, aligned, exact=None):
+        # Both index comparisons below use reported prices.
+        features = _features(window, None, exact)
         ticker = window[-1].key
         history = self._raw[ticker]
         last = history[window[-1].date]
@@ -1018,23 +1042,17 @@ class EvidenceMarket(Market):
                                                         for b in window[-20:]))
         # Price indices exclude cash income. Compare like with like on the exact same sessions.
         first = history[window[-64].date]
-        adjusted_growth = None
+        shares = 1
         for action in self.evidence.actions.get(ticker, ()):
             if action["kind"] in ("split", "bonus") and first.date < action["ex_date"] <= last.date:
-                if adjusted_growth is None:
-                    adjusted_growth = Fraction(str(last.close)) / Fraction(str(first.close))
-                adjusted_growth *= share_factor(action)
+                shares *= share_factor(action)
         for name, index in (("relative_strength_63_pct", self.benchmark),
                             ("sector_relative_strength_63_pct", self.evidence.sector_indices[ticker])):
             series = self._raw.get(index, {})
             features[name] = None
             if all(bar.date in series for bar in window[-64:]):
                 base, end = series[first.date].close, series[last.date].close
-                if adjusted_growth is not None:
-                    # Compare the two growth ratios before rounding fractional units.
-                    features[name] = float(100 * (adjusted_growth * Fraction(str(base)) / Fraction(str(end)) - 1))
-                else:
-                    features[name] = 100 * (last.close / first.close * base / end - 1)
+                features[name] = _relative_strength(first.close, last.close, base, end, shares)
         return features
 
     def candidates(self, index):

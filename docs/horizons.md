@@ -18,6 +18,23 @@ To study how broad market moves affect cash estimates, try the
 [participation replay](participation_cash.md). It compares the original
 offers across both holding periods and shows what was known at each cutoff.
 
+## When displayed prices tie
+
+With dated evidence, a split, bonus or dividend can leave earlier prices
+with recurring decimals. Near a trend boundary StockLab checks the
+original quotes and adjustment ratios before deciding whether a close
+or moving average is strictly higher. Equal averages alone cannot trigger
+a trend entry or reversal. The comparison can therefore differ from what
+two rounded chart labels suggest.
+
+The stop-width limit is inclusive. A close of 100 and a stop of 90
+meet the 10% screen limit. If the modeled purchase instead costs 100.10,
+the same stop is more than 10% below entry. The simulated order can be
+refused even when the screen passed. For a stop at the rounding boundary,
+the paper plan checks the original range history again. Cost reservations
+still use the recorded order price. Keep archived studies with the
+software version that produced their receipts.
+
 ## Try a disagreement
 
 After [installing the CLI](../README.md#try-a-fictional-market), run the

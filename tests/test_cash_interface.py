@@ -87,6 +87,36 @@ class ParticipationCashTests(unittest.TestCase):
             self.case.replay(*self.options, "--participation-pin", "0" * 64)
         json.dumps(result, allow_nan=False)
 
+    def test_summary_is_a_bounded_view_of_the_same_historical_comparison(self):
+        from stock_pick_lab.cash_replay import cash_summary
+        full = self.case.replay(*self.options)
+        summary = self.case.replay(*self.options, "--cash-summary", "--detail-limit", "0")
+        self.assertEqual(summary, cash_summary(full))
+        self.assertEqual(summary["evidence_id"], full["evidence_id"])
+        self.assertEqual(summary["costs"], full["costs"])
+        self.assertEqual(summary["capital_per_listing"], full["capital_per_listing"])
+        self.assertEqual(summary["reservation_set_id"], full["reservation_set_id"])
+        self.assertEqual(summary["context"], full["context"])
+        self.assertTrue(summary["synthetic"])
+        self.assertEqual(summary["panel_digest"], full["participation_cash"]["participation"]["digest"])
+        self.assertFalse(summary["automatic_promotion"] or summary["verified_accuracy"] or summary["shared_capital"])
+        self.assertEqual(len(summary["cases"]), 8)
+        self.assertEqual(summary["swing"]["status"], "insufficient_evidence")
+        self.assertEqual(summary["positional"]["withheld_dates"], 5)
+        self.assertEqual(summary["cases"][0]["missing_forecast"],
+                         full["participation_cash"]["swing"]["released"]["normal"]["top_3"]["missing_forecast"])
+        self.assertIn("missing_forecast", summary["cases"][0]["checks"]["missing"])
+        self.assertNotIn("observations_digest", json.dumps(summary))
+        self.assertNotIn("orders", summary["cases"][0])
+        self.assertLess(len(json.dumps(summary)), len(json.dumps(full)) // 3)
+        detached = cash_summary(full)
+        detached["cases"][0]["checks"]["missing"].clear()
+        self.assertEqual(summary, cash_summary(full))
+        with self.assertRaisesRegex(ValueError, "participation-panel"):
+            self.case.replay("--cash-summary")
+        with self.assertRaisesRegex(ValueError, "participation"):
+            cash_summary(self.case.replay())
+
     @unittest.skipUnless(find_spec("mcp"), "Install the mcp extra to test the agent connection")
     def test_mcp_uses_only_the_startup_panel_and_exposes_typed_cash_results(self):
         from mcp import ClientSession, StdioServerParameters
@@ -116,6 +146,15 @@ class ParticipationCashTests(unittest.TestCase):
                 before = self.path.read_bytes()
                 try:
                     self.path.write_bytes(b"{}")
+                    from stock_pick_lab.cash_replay import cash_summary
+                    brief = next(t for t in (await client.list_tools()).tools if t.name == "review_cash_forecasts")
+                    self.assertEqual(brief.inputSchema["properties"], {})
+                    self.assertTrue(brief.annotations.readOnlyHint)
+                    self.assertFalse(brief.annotations.openWorldHint)
+                    self.assertIn("observed_sales", json.dumps(brief.outputSchema))
+                    selected = await client.call_tool(brief.name, {})
+                    self.assertFalse(selected.isError)
+                    self.assertEqual(selected.structuredContent, cash_summary(expected))
                     response = await client.call_tool(tool.name, {})
                     self.assertFalse(response.isError)
                     self.assertEqual(response.structuredContent, expected)

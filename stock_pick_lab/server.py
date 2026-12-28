@@ -373,6 +373,20 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
                                          funded=(funded, ...), slot_review=(schema.SlotReview, ...))
         saved_replay = replay_schema.model_validate(horizon_replay)
 
+        if "participation_cash" in horizon_replay:
+            from .cash_replay import cash_summary
+            saved_cash = schema.CashSummary.model_validate(cash_summary(horizon_replay))
+
+            @server.tool(annotations=readonly)
+            def review_cash_forecasts() -> schema.CashSummary:
+                """Compare historical cash forecast error and results of positive selections.
+
+                Inspect both periods at each cost. Read checks.missing before interpreting a pass.
+                Compare added and removed orders with the paired cash difference. Observed sales
+                omit missing exits. No funded returns, verified accuracy or current recommendations.
+                """
+                return saved_cash
+
         @server.tool(annotations=readonly)
         def replay_horizons() -> replay_schema:
             """Inspect historical 15- and 90-session simulations, never verified forward grades.

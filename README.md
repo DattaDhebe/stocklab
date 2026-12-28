@@ -53,7 +53,7 @@ Try asking the agent to look for **contradictory signals** before summarizing a 
 | --- | --- |
 | Can a list contain a winner every day and still lose money? | [Compare two top-three rankings with a uniform draw](docs/rank_review.md). See the cost of each slot and how missing prices affect the result. |
 | Does order size change the best pick? | [Compare two rankings on the same stocks](docs/paired_orders.md) in the development version. Open the dashboard to see changes in membership, costs and sale coverage. |
-| Did broad market participation help? | [Replay cash forecasts](docs/participation_cash.md) with and without a market-wide signal. Compare the same shortlists under ordinary and doubled costs. |
+| Did broad market participation help? | [Compare forecast error with actual selection changes](docs/participation_cash.md#compare-the-decisions). Check both costs in the offline dashboard or ask an agent for the eight historical comparisons. |
 | Did a new model beat the old model's actual picks? | [Open an archived ranking comparison](docs/ranking.md) in the development version. Compare the first pick, top three and eligible pool after fees. |
 | How often did forecasts that looked profitable actually earn money? | [Open the probability trial dashboard](docs/validation.md#try-a-fictional-trial) in the development version. Check break-even probabilities, actual wins and returns on the same fills at doubled fees. |
 | Could missing sales change the conclusion? | [Check the range of possible net wins](docs/paired_orders.md#could-missing-sales-change-the-answer) and the cash needed to turn a loss into a gain. |

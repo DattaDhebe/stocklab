@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from bisect import bisect_left
 from collections import Counter
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
@@ -22,7 +23,7 @@ from .data import _valid_ohlc, _valid_price, _valid_volume
 from .evidence import EvidenceMarket, _receipt_problem
 from .provenance import implementation_pin, require_implementation
 from .replay import _matched, _path, _pct, _wilson
-from .research import LOOKBACK, Market
+from .research import LOOKBACK, Market, protection_levels
 from .sale_labels import sale_labels
 from .sectors import visible_reviews
 from .validation import paired_uncertainty
@@ -227,6 +228,35 @@ def _charged_lots(terms, price, budget, capacity, lot, stop=None, risk_limit=Non
     return best
 
 
+def _signal_stop(market, row, day, *entries):
+    """Recover an ATR stop when its display shares a float with a 10% risk limit."""
+    stop = _decimal(row["stop"])
+    if not isinstance(market, Market) or row.get("status") != "WATCH":
+        return stop
+    if all(row["stop"] != float(price * Decimal(".90")) for price in (_decimal(row["close"]), *entries)):
+        return stop
+    # A matching display alone cannot establish that this was a valid stop.
+    # Use the adjusted window as known on the signal date, never the exit vintage.
+    i = bisect_left(market.sessions, day)
+    if i < 14 or i >= len(market.sessions) or market.sessions[i] != day:
+        return stop
+    ticker = row["ticker"]
+    if isinstance(market, EvidenceMarket):
+        if row.get("issuer") != market.at(i).issuers.get(ticker):
+            return stop
+        series = market.signal_series(i)
+    else:
+        series = market.series
+    bars = series.get(ticker, {})
+    window = [_bar_at(bars, ticker, d) for d in market.sessions[i - 14:i + 1]]
+    if None in window or window[-1].close != row["close"]:
+        return stop
+    exact, _ = protection_levels(window, 3 if market.selector == "full" else 2)
+    if float(exact) != row["stop"]:
+        return stop
+    return Decimal(exact.numerator) / exact.denominator
+
+
 def _size(market, row, day, terms, budget, risk_limit=None):
     """Budget the independent label or reserve an exact quantity for shared cash."""
     ticker = row["ticker"]
@@ -246,7 +276,9 @@ def _size(market, row, day, terms, budget, risk_limit=None):
     if terms.bps is None:
         return dict(plan, reason="costs_unknown")
     price, stop = _decimal(row["close"]), _decimal(row["stop"])
-    if not 0 < stop < price or stop < price * Decimal("0.90"):
+    # The order ledger reserves against the frozen public price. Admission
+    # compares the original stop to the close, before any opening is observed.
+    if not 0 < stop < price or _signal_stop(market, row, day) < price * Decimal("0.90"):
         return dict(plan, reason="invalid_stop")
     ceiling = price * (1 + _GAP)
     if terms.charges:
@@ -777,6 +809,7 @@ def _simulate_fill(market, plan, signal, period, terms, *, vintage=None, notice_
         state = "unresolved" if plan["reason"] == "costs_unknown" else "skipped"
         blocker = "prior_volume" if plan["reason"] == "size_below_lot" and not plan["prior_volume_cap"] else None
         return _Fill(key, state, plan["reason"], signal, entry_blocker=blocker)
+    signal_market = market
     if vintage is None:
         market = _outcome_view(market, period[-1])
     elif vintage.cutoff > vintage.standard_decision:
@@ -792,7 +825,7 @@ def _simulate_fill(market, plan, signal, period, terms, *, vintage=None, notice_
             {b.date: b for b in vintage.raw_bars if b.key == key})
     result = _Fill(key, "unresolved", "missing_session", signal, qty)
     prior_capacity = plan["volume"] // 100
-    price, stop = _decimal(plan["close"]), _decimal(plan["stop"])
+    price = _decimal(plan["close"])
     paid = Decimal(0)
     receipts = []
     previous = signal
@@ -806,6 +839,9 @@ def _simulate_fill(market, plan, signal, period, terms, *, vintage=None, notice_
             result.reason = "invalid_ohlc"
             return result
         opening = _decimal(bar.open)
+        if i == 0:
+            entry = opening * (1 + terms.slip)
+            stop = _signal_stop(signal_market, plan, signal, entry)
         if identity is not None:
             received = identity.received.get(key, {}).get(day)
             if _receipt_problem(identity, day, received):
@@ -866,7 +902,6 @@ def _simulate_fill(market, plan, signal, period, terms, *, vintage=None, notice_
         if i == 0:
             if abs(opening - price) > price * _GAP:
                 return _Fill(key, "unfilled", "open_gap", day, proxy_quantity=0)
-            entry = opening * (1 + terms.slip)
             if abs(entry - price) > price * _GAP:
                 return _Fill(key, "unfilled", "slipped_gap", day, proxy_quantity=0)
             if opening <= stop or stop < entry * Decimal("0.90"):

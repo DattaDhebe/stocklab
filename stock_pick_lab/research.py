@@ -14,6 +14,7 @@ from itertools import pairwise
 from math import isfinite, lcm, log, sqrt, ulp
 from statistics import fmean, pstdev
 
+from .arithmetic import research_arithmetic
 from .data import Bar, _valid_ohlc, _valid_price, _valid_volume
 from .demo import is_demo
 
@@ -49,6 +50,28 @@ def _ticks(prices):
     return _scaled_ticks(prices)[0]
 
 
+def _relative_strength(start, close, index_start, index_close, shares: int | Fraction = 1) -> float:
+    """Compare price growth exactly before reporting a percentage relative to the index."""
+    start, close, index_start, index_close = _ticks((start, close, index_start, index_close))
+    stock = close * index_start * shares.numerator
+    reference = start * index_close * shares.denominator
+    return 100 * (stock - reference) / reference
+
+
+def _volatility(prices):
+    """Return the daily log volatility percentage and policy band for 20 index moves."""
+    pct = 100 * pstdev(log(b / a) for a, b in pairwise(prices))
+    # A rounded price ratio can reverse a strict comparison. Near a boundary
+    # recompute the statistic before classifying, without a tolerance band.
+    if min(abs(pct - 1.5), abs(pct - 2)) < 1e-10:
+        with research_arithmetic():
+            moves = [(b / a).ln() for a, b in pairwise(Decimal(str(p)) for p in prices)]
+            mean = sum(moves) / 20
+            pct = 100 * (sum((x - mean) ** 2 for x in moves) / 20).sqrt()
+            return float(pct), "high" if pct > 2 else "elevated" if pct > Decimal("1.5") else "normal"
+    return pct, "high" if pct > 2 else "elevated" if pct > 1.5 else "normal"
+
+
 def _range_bounds(window):
     for prior, bar in pairwise(window[-15:]):
         yield max(bar.high, prior.close), min(bar.low, prior.close)
@@ -73,23 +96,28 @@ def _compare(a, b):
     return (a > b) - (a < b)
 
 
-def _mean_order(prices, fast, slow, a, b):
+def _mean_order(prices, fast, slow, a, b, exact=None):
     # All quotes are positive. Decimal conversion, fsum and division can
     # each move a mean by a few floating-point steps. Near that boundary
     # compare the sums, never treating a tolerance as an equality rule.
     if abs(a - b) > 16 * ulp(max(a, b)):
         return _compare(a, b)
-    values = prices[-slow:]
-    if values.count(values[-1]) == slow:
-        return 0
-    units = _ticks(values)
+    if exact is not None:
+        # A split can leave a recurring fraction on every prior bar. Even
+        # identical displayed prices may conceal a strict ordering.
+        units = exact(slow)
+    else:
+        values = prices[-slow:]
+        if values.count(values[-1]) == slow:
+            return 0
+        units = _ticks(values)
     return _compare(sum(units[-fast:]) * slow, sum(units) * fast)
 
 
-def _record_order(prices, f, fast, slow):
+def _record_order(prices, f, fast, slow, exact=None):
     a = prices[-1] if fast == 1 else f[f"sma_{fast}"]
     b = f[f"sma_{slow}"]
-    order = _mean_order(prices, fast, slow, a, b)
+    order = _mean_order(prices, fast, slow, a, b, exact)
     # Keep ordinary screen records byte-compatible. Preserve a correction
     # wherever the displayed values alone would imply a different relation.
     if order != _compare(a, b):
@@ -131,18 +159,18 @@ def stop_distance(row: dict) -> dict | None:
             "sigma": sigma, "capped_input": min(4., sigma / 4)}
 
 
-def _below_lower_band(closes, mean, sd):
+def _below_lower_band(closes, mean, sd, exact=None):
     last, band = closes[-1], mean - 2 * sd
     if abs(last - band) > 16 * ulp(max(last, mean)):
         return last < band
-    # Compare squared distances in integer units, without a rounded square root.
-    units = _ticks(closes[-20:])
+    # Compare exact squared distances without a rounded square root.
+    units = exact(20) if exact is not None else _ticks(closes[-20:])
     total = sum(units)
     distance = total - 20 * units[-1]
     return distance > 0 and distance**2 > 4 * (20 * sum(x * x for x in units) - total**2)
 
 
-def _daily_rules(window: list[Bar], f: dict) -> None:
+def _daily_rules(window: list[Bar], f: dict, exact=None) -> None:
     closes = [b.close for b in window]
     last = closes[-1]
     mean = fmean(closes[-20:])
@@ -158,31 +186,40 @@ def _daily_rules(window: list[Bar], f: dict) -> None:
         f[f"rsi_{n}"] = 100 * fmean(max(m, 0) for m in moves) / total if total else None
     fast, slow = _trend_parts(last, f)
     trend = fast > 0 and slow > 0
-    short_order = _record_order(closes, f, 1, 20)
+    short_order = _record_order(closes, f, 1, 20, exact)
     long_order = _close_order(last, f, 200)
-    positive = last > max(closes[-127], closes[-253])
+    reference = max(closes[-127], closes[-253])
+    positive = last > reference
+    breakout = last > prior_high
+    if exact is not None:
+        if last == reference:
+            prices = exact(253)
+            positive = prices[-1] > max(prices[-127], prices[-253])
+        if trend and last == prior_high:
+            breakout = Fraction(str(last)) > max(exact(21, "high")[:-1])
     volume = (f["relative_volume"] or 0) >= 1
     f["daily_rules"] = {
         "trend": {"entry": trend, "exit": fast < 0 or slow < 0},
-        "swing_breakout": {"entry": trend and volume and last > prior_high, "exit": short_order < 0},
+        "swing_breakout": {"entry": trend and volume and breakout, "exit": short_order < 0},
         "positional_momentum": {"entry": positive and long_order > 0,
                                 "exit": not positive or long_order < 0},
-        "mean_reversion": {"entry": long_order > 0 and _below_lower_band(closes, mean, sd),
+        "mean_reversion": {"entry": long_order > 0 and _below_lower_band(closes, mean, sd, exact),
                            "exit": short_order >= 0 or long_order < 0},
     }
 
 
-def _features(bars: list[Bar], index: list[Bar] | None) -> dict:
+def _features(bars: list[Bar], index: list[Bar] | None, exact=None) -> dict:
     prices = [b.close for b in bars]
     last = prices[-1]
     returns = [log(b / a) for a, b in pairwise(prices[-21:])]
     vol = pstdev(returns)
     momentum = last / prices[-64] - 1
+    if exact is not None and last == prices[-64]:
+        history = exact(64)
+        momentum = float(history[-1] / history[0] - 1)
     mean_volume = fmean(b.volume for b in bars[-21:-1])
     atr = fmean(high - low for high, low in _range_bounds(bars))
-    relative = None
-    if index:
-        relative = (1 + momentum) / (index[-1].close / index[0].close) - 1
+    relative = _relative_strength(prices[-64], last, index[0].close, index[-1].close) if index else None
     features = {
         "sma_50": fmean(prices[-50:]),
         "sma_200": fmean(prices[-200:]),
@@ -193,11 +230,11 @@ def _features(bars: list[Bar], index: list[Bar] | None) -> dict:
         "atr_14": atr,
         "relative_volume": bars[-1].volume / mean_volume if mean_volume else None,
         "mean_traded_value_20_proxy": fmean(b.close * b.volume for b in bars[-20:]),
-        "relative_strength_63_pct": relative * 100 if relative is not None else None,
+        "relative_strength_63_pct": relative,
     }
-    _record_order(prices, features, 1, 50)
-    _record_order(prices, features, 1, 200)
-    _record_order(prices, features, 50, 200)
+    _record_order(prices, features, 1, 50, exact)
+    _record_order(prices, features, 1, 200, exact)
+    _record_order(prices, features, 50, 200, exact)
     return features
 
 
@@ -229,6 +266,10 @@ class Market:
     """Use only one exchange's observed dates. Never pad absent sessions."""
 
     _features = staticmethod(_features)
+
+    def _exact_prices(self, window):
+        """Raw bars already preserve the decimal inputs used for equalities."""
+        return
 
     def __init__(self, bars: list[Bar], as_of: date, benchmark: str | None = None,
                  exchange: str | None = None, min_turnover: float = 0, *, selector: str = "legacy"):
@@ -374,10 +415,11 @@ class Market:
             if reasons:
                 continue
             window = [history[d] for d in days]
-            f = row["features"] = self._features(window, aligned)
+            exact = self._exact_prices(window)
+            f = row["features"] = self._features(window, aligned, exact)
             full = self.selector == "full"
             if full:
-                _daily_rules(window, f)
+                _daily_rules(window, f, exact)
                 if (f["relative_volume"] or 0) < 1:
                     reasons.append("below_average_volume")
             if self.benchmark and not aligned:
@@ -450,16 +492,16 @@ class Market:
                 or any(d not in index or not self._benchmark_available(d) for d in days)):
             return result
         closes = [index[d].close for d in days]
-        vol = pstdev(log(b / a) for a, b in pairwise(closes[-21:]))
+        volatility_pct, band = _volatility(closes[-21:])
         sma = fmean(closes[-200:])
-        if _mean_order(closes, 1, 200, closes[-1], sma) <= 0 or vol > 0.02:
+        if _mean_order(closes, 1, 200, closes[-1], sma) <= 0 or band == "high":
             diagnostic, multiplier = "cash", 0.0
-        elif above / count < 0.5 or vol > 0.015:
+        elif 2 * above < count or band == "elevated":
             diagnostic, multiplier = "reduced", 0.5
         else:
             diagnostic, multiplier = "unchanged", 1.0
         return {**result, "diagnostic": diagnostic, "reference_multiplier": multiplier,
-                "benchmark_sma_200": sma, "benchmark_daily_volatility_20_pct": 100 * vol}
+                "benchmark_sma_200": sma, "benchmark_daily_volatility_20_pct": volatility_pct}
 
     def _history(self, ticker: str) -> dict:
         """Count the usable tail on the supplied calendar, capped at this selector's warmup."""

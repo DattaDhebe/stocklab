@@ -6,6 +6,7 @@ from collections import Counter
 from .data import _identity
 from .economics import _decimal, _sensitivity_case
 from .evidence import _require
+from .levels import _scenario_stop
 from .validation import _digest
 
 _REVIEW_LIMIT = 50
@@ -16,7 +17,7 @@ def _eligible(item):
     return view["screen_status"] == "WATCH" and view["direction"] == "rise"
 
 
-def _assess(levels, terms, order_size):
+def _assess(levels, terms, order_size, market, row):
     """Use the same normal-cost target, checking both charge timings when relevant."""
     maximum = levels["quantity"]
     if not maximum:
@@ -36,8 +37,9 @@ def _assess(levels, terms, order_size):
         # A smaller proposed quantity can lose money after a fixed charge.
         # Reprice the exact target before conversion to display units.
         close = _decimal(levels["entry_reference"])
-        target = close + _decimal(levels["reward_risk"]) * (close - _decimal(levels["stop_loss"]))
-        plan = {"quantity": quantity, "stop": levels["stop_loss"], "reason": levels["reason"]}
+        stop = _scenario_stop(market, row, market.sessions[-1], terms)
+        target = close + _decimal(levels["reward_risk"]) * (close - stop)
+        plan = {"quantity": quantity, "stop": stop, "reason": levels["reason"]}
         timings = (False, True) if "same_session" in scenarios else (False,)
         cases = [_sensitivity_case(terms, plan, close, target, same_session=same) for same in timings]
     for case in cases:
@@ -87,7 +89,7 @@ def _reference(scope, item, levels):
     return item["ticker"] + "@" + _digest(["pick-slot-v1", scope, fields, current, _canonical_plan(levels)])
 
 
-def select_affordable(matches, limit, terms, order_size, levels_for, requested, scope):
+def select_affordable(matches, limit, terms, order_size, levels_for, requested, scope, market, current):
     """Give unchanged names priority, then restore screen order within the chosen set."""
     eligible = sum(_eligible(item) for item in matches)
     contested = eligible > limit
@@ -103,7 +105,7 @@ def select_affordable(matches, limit, terms, order_size, levels_for, requested, 
             reason = "screen_rejected" if item["current"]["screen_status"] != "WATCH" else "not_rise"
             quantity, net = None, None
         else:
-            quantity, net, reason = _assess(levels, terms, order_size)
+            quantity, net, reason = _assess(levels, terms, order_size, market, current[ticker][0])
         fits = reason == "reference_feasible"
         check = checks.get(ticker)
         if check is not None:

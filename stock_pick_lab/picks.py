@@ -604,7 +604,8 @@ def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticke
             scope = [implementation_pin(), venue, schedule, basis, report_days, news_days,
                      history.study_id if history else None, horizon, order_size, retry_after_receipt]
         _require(not requested or scope is not None, "Revisit slots with evidence at the scheduled decision")
-        shown, affordability = select_affordable(matches, limit, terms, order_size, levels_for, requested, scope)
+        shown, affordability = select_affordable(matches, limit, terms, order_size, levels_for, requested, scope,
+                                                market, current)
     else:
         shown = matches[:limit]
     for item in shown:

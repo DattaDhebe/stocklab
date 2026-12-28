@@ -40,6 +40,45 @@ a vendor feed. With the MCP extra, use
 `replay_horizons().participation_cash`. The server reads the files at
 startup. The agent cannot pass a path or change the study.
 
+## Compare the decisions
+
+For a compact readout, keep the same PowerShell session and run
+
+```powershell
+$brief = stocklab replay-horizons @options --cash-summary | ConvertFrom-Json
+$brief.cases | Format-Table horizon, period, cost, scored, missing_forecast, missing_outcome, passed
+$brief.cases[0].checks
+$brief.cases[0].changes
+stocklab replay-horizons @options --funded-horizons --order-dashboard practice-cash/orders.html --cash-summary
+```
+
+Open `practice-cash/orders.html` locally. The participation panel
+compares errors with cash differences. The funded account elsewhere
+on the page still uses its own original orders. Each dashboard needs a
+new filename.
+
+The read-only MCP tool `review_cash_forecasts()` returns the same
+eight cases as `--cash-summary`. One case covers a holding period,
+evaluation window and charge schedule. The report includes the input
+and study identifiers, costs and capital assumption. Match `review_id`
+to the full report before combining results.
+
+1. Start with `checks.missing`. A null `passed` means the comparison
+   lacks required evidence. Check `missing_forecast` and `missing_outcome`
+   separately. One order can lack both.
+2. Inspect `checks.lower_date_rmse.direct`. A true value means lower
+   error on paired observations. Comparisons use unrounded values.
+3. Read `changes.added` and `changes.removed`. If including market
+   participation adds a loss of 1 and drops a gain of 1, the cash
+   difference is −2 even if the average forecast error improves.
+   `better_dates`, `worse_dates` and `unchanged_cash_dates` compare
+   dates with a selection change and known differences.
+4. Check `observed_sales` for completed counts, strictly positive wins,
+   the Wilson interval, expectancy and profit factor. Those statistics
+   describe completed sales only. `lists` preserves missing exits and
+   leaves affected totals blank. A shared unknown may cancel in
+   `difference` without completing either list.
+
 ## How the comparison works
 
 ```mermaid
@@ -56,7 +95,7 @@ flowchart LR
     H --> C["Compare cash and errors at both costs"]
 ```
 
-Supply a [dated venue manifest](data.md) for the participation panel.
+Supply a [dated venue manifest](evidence.md) for the participation panel.
 Its exchange, currency, time zone, calendar identifier and prior session
 clocks must agree with the order book. For each of the preceding 25
 sessions, the panel needs at least 100 eligible unique symbols with
