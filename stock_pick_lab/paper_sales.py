@@ -30,6 +30,10 @@ def _book(market, path):
     header = _HEADER | {"study_id", "decisions"} if linked else _HEADER
     if doc["format"] == 3:
         header = header | {"positions", "executions"}
+        if "purchase_checks" in doc:
+            header.add("purchase_checks")
+            _require(isinstance(doc["purchase_checks"], list) and len(doc["purchase_checks"]) <= 20000,
+                     "Invalid purchase inventory")
         _require(all(isinstance(doc.get(k), list) and len(doc[k]) <= 20000 for k in ("positions", "executions")),
                  "Invalid position or execution inventory")
     _require(set(doc) == header and doc["kind"] == "paper_sales" and type(doc["synthetic"]) is bool
@@ -244,15 +248,17 @@ def review_sales(market: EvidenceMarket, path: Path, *, detail_limit: int = 20, 
             totals[lot["ticker"], last] += lot["exit"]["quantity"]
     pin = implementation_pin()
     context = market.context()
-    issues, chain = {}, {}
+    issues, purchases, chain = {}, {}, {}
     with localcontext(prec=600):
         if source["format"] == 3:
             from .sale_chain import reconcile_chain
-            issues, chain["chain"] = reconcile_chain(market, source, lots)
+            issues, purchases, chain["chain"] = reconcile_chain(market, source, lots)
         visible_id = _digest({**source, "lots": [lot for _, _, lot in lots]})
         rows = [_inspect(market, first, last, lot, totals, links.get(lot["id"]), issues.get(lot["id"]))
                 for first, last, lot in lots]
         for row in rows:
+            if row["id"] in purchases:
+                row["purchase_volume"] = purchases[row["id"]]
             _check_grade(row)
         summaries = {name: _summary(rows, name) for name in ("price", "economic")}
     return {
@@ -267,6 +273,8 @@ def review_sales(market: EvidenceMarket, path: Path, *, detail_limit: int = 20, 
         "verified_accuracy": False, "verified_forward": False, "trading_authority": False, "automatic_promotion": False,
         "limitations": [
             "Conditional on the supplied simulated lots. A price rise can still lose money.",
+            *(["Purchase checks compare supplied receipts only. They cannot authenticate an approval."]
+              if "purchase_checks" in source else []),
             ("Forecast links check local consistency only. Paper exits can differ from the five-session policy."
              if decisions else "No original forecast or decision is required for this book."),
             "Daily ranges cannot prove fills, tariff accuracy or a complete trade history.",

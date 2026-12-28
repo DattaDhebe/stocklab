@@ -1,13 +1,16 @@
 """Fictional pre-sale holdings, prints and independent execution claims."""
 
 import json
+import sys
 import unittest
 from copy import deepcopy
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, Inexact, localcontext
+from importlib.util import find_spec
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from stock_pick_lab.__main__ import parser, run
 from stock_pick_lab.demo import write_evidence_demo
 from stock_pick_lab.evidence import Evidence, _Manifest, load_evidence
 from stock_pick_lab.paper_sales import review_sales
@@ -17,6 +20,17 @@ from tests.test_evidence import fixture
 
 def stamp(value, **delta):
     return (datetime.fromisoformat(value).astimezone(UTC) + timedelta(**delta)).isoformat()
+
+
+def _missing_purchase_inputs(root, venue):
+    panel, path = root / f"{venue} prices.json", root / f"{venue} sales.json"
+    write_evidence_demo(panel, venue)
+    demo = write_chain_demo(path, venue)
+    data = json.loads(path.read_bytes())
+    data["purchase_checks"] = []
+    path.write_text(json.dumps(data), encoding="utf-8")
+    args = ["--evidence", str(panel), "--as-of", demo["as_of"], "--paper-sales", str(path)]
+    return args, {p: p.read_bytes() for p in (panel, path)}
 
 
 def records(lot, event, mark, pnl, pct):
@@ -280,6 +294,30 @@ class SaleChainTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             review_sales(case.market, case.sales)
 
+    def test_cli_missing_purchase_checks_withhold_open_and_closed_lots_before_grading(self):
+        cli = parser()
+        for venue in ("us", "uk", "japan", "india"):
+            with self.subTest(venue=venue):
+                args, original = _missing_purchase_inputs(self.root, venue)
+                report = run(cli.parse_args(["review-sales", *args]))
+                self.assertEqual(report["version"], 3)
+                self.assertEqual(report["states"], {"unavailable": 5})
+                self.assertEqual(report["reasons"], {"purchase_missing": 5})
+                self.assertEqual(report["chain"]["disputed_sales"], 4)
+                self.assertEqual(report["chain"]["matched_sales"], 0)
+                self.assertEqual(report["chain"]["conflicted_open_lots"], 1)
+                self.assertEqual(len(report["details"]), 5)
+                self.assertEqual(sum(r["exit"] is None for r in report["details"]), 1)
+                for row in report["details"]:
+                    self.assertEqual(row["reason"], "purchase_missing")
+                    self.assertIsNone(row["sale_labels"])
+                for basis in ("price", "economic"):
+                    self.assertEqual(report[basis]["completed"], 0)
+                    self.assertEqual(report[basis]["wins"], 0)
+                    self.assertEqual(report[basis]["without_result"], 5)
+                    self.assertIsNone(report[basis]["win_rate_pct"])
+                self.assertEqual(original, {p: p.read_bytes() for p in original})
+
     def test_international_demo_with_and_without_volume(self):
         for venue in ("us", "uk", "japan", "india"):
             path, panel = self.root / venue, self.root / (venue + ".prices")
@@ -294,6 +332,31 @@ class SaleChainTests(unittest.TestCase):
             self.assertEqual(result["price"]["losses"], 1)
             self.assertEqual(result["price"]["breakeven"], 1)
             self.assertEqual(result["chain"]["matched_sales"], 3)
-            self.assertTrue(any("volume" not in x for x in json.loads(path.read_bytes())["executions"]))
+            book = json.loads(path.read_bytes())
+            self.assertNotIn("purchase_checks", book)
+            self.assertTrue(any("volume" not in x for x in book["executions"]))
             with self.assertRaises(FileExistsError):
                 write_chain_demo(path, venue)
+
+
+@unittest.skipUnless(find_spec("mcp"), "Install the mcp extra to test the read-only sales review")
+class PurchaseCheckAgentTests(unittest.IsolatedAsyncioTestCase):
+    async def test_read_only_review_matches_cli_when_purchase_evidence_is_missing(self):
+        from mcp import ClientSession, StdioServerParameters
+        from mcp.client.stdio import stdio_client
+
+        with TemporaryDirectory() as folder:
+            args, original = _missing_purchase_inputs(Path(folder), "uk")
+            expected = run(parser().parse_args(["review-sales", *args]))
+            params = StdioServerParameters(command=sys.executable, args=["-B", "-m", "stock_pick_lab", "serve", *args])
+            async with stdio_client(params) as streams, ClientSession(*streams) as client:
+                await client.initialize()
+                tool, = [t for t in (await client.list_tools()).tools if t.name == "review_sales"]
+                self.assertTrue(tool.annotations.readOnlyHint)
+                self.assertEqual(tool.inputSchema["properties"], {})
+                result = await client.call_tool(tool.name, {})
+                self.assertFalse(result.isError)
+                self.assertEqual(result.structuredContent, expected)
+                self.assertEqual(result.structuredContent["reasons"], {"purchase_missing": 5})
+                self.assertFalse(result.structuredContent["trading_authority"])
+            self.assertEqual(original, {p: p.read_bytes() for p in original})

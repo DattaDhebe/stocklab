@@ -99,13 +99,16 @@ class EntryHistory:
         steps, decisions = (_records(data[k], proposal, key, cutoff, sizing) for k in ("steps", "decisions"))
         conflicts = 0
         self.approvals = []
+        self.grants = {}
         common = steps.keys() & decisions.keys()
         for event in common:
             left, right = steps[event], decisions[event]
             if left.conflicts(right):
                 conflicts += 1
-            elif left.automatic:
-                self.approvals.append((left.clocks["event_at"], left.volume))
+            elif left.kind == "approval" and left.accepted:
+                self.grants[event] = left
+                if left.automatic:
+                    self.approvals.append((left.clocks["event_at"], left.volume))
         self.counts = {"matched": len(common) - conflicts, "conflicts": conflicts,
                        "step_only": len(steps) - len(common), "decision_only": len(decisions) - len(common)}
         claims = (*steps.values(), *decisions.values())

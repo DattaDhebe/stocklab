@@ -10,6 +10,7 @@ from .arithmetic import research_arithmetic
 from .demo import _END
 from .evidence import _clock, _label, _require
 from .paper_sales import _amount, _demo_book, _income
+from .purchase_checks import purchase_issues
 from .sale_labels import _plain, _reported
 from .validation import _digest
 
@@ -165,10 +166,14 @@ def reconcile_chain(market, source, lots):
     }
     holds, repeated_holds, extra_holds, _ = _inventory(source, "positions", cutoff, opened)
     counts = Counter(key for _, _, lot in lots for key in _lot_keys(lot))
+    purchases, details = purchase_issues(market, source, lots)
     issues = {}
     conflicts = {}
     for first, last, lot in lots:
         code = lot["id"]
+        if code in purchases:
+            (issues if last else conflicts)[code] = purchases[code]
+            continue
         if not last:
             buy = lot["entry"]
             if (code in executed_positions or ("lot_id", code) in claims or ("entry_id", buy["id"]) in claims
@@ -186,7 +191,7 @@ def reconcile_chain(market, source, lots):
                 reason = "invalid_chain"
             if reason:
                 issues[code] = reason
-    return issues | conflicts, {
+    return issues | conflicts, details, {
         "visible_positions": len(source["positions"]), "visible_executions": len(source["executions"]),
         "unmatched_positions": extra_holds, "unmatched_executions": extra_fills,
         "checked_sales": len(closed), "matched_sales": len(closed) - len(issues), "disputed_sales": len(issues),

@@ -204,6 +204,8 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
 
             When decisions are supplied, report missing calls and disputed lots separately.
             For version 3 inspect chain for unmatched positions, executions and return conflicts.
+            Report purchase disputes as unresolved for both outcomes. For purchase_volume,
+            distinguish the earlier floor, required shares and reported cumulative reading.
             Compare the original forecast with the sale after fees. These selected
             sales cannot establish forecast accuracy or authorize a trade.
             """
