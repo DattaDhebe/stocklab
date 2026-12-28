@@ -427,6 +427,32 @@ class SizedEntryRiskObservation(SizedRiskObservation):
     entry_review: EntryReview
 
 
+class ProposalLimit(_Fields):
+    ticker: str | None
+    source: Literal["primary", "secondary"] | None
+    reason: Literal["entry_review", "event_age", "receipt_age", "report_age"]
+
+
+class ProposalWindow(_Fields):
+    status: Literal["available", "withheld", "expired", "review_changed"]
+    checked_at: str
+    expires_at: str | None
+    quantity: int | None
+    limits: list[ProposalLimit]
+    changed: list[str]
+    review_id: str
+
+
+class SharedEntryRiskObservation(EntryRiskObservation):
+    holding_reviews: dict[str, EntryReview]
+    proposal_window: ProposalWindow
+
+
+class SharedSizedRiskObservation(SizedEntryRiskObservation):
+    holding_reviews: dict[str, EntryReview]
+    proposal_window: ProposalWindow
+
+
 class BreachMeasurement(_Fields):
     source_id: str | None
     reference: str
@@ -463,7 +489,7 @@ class PortfolioRisk(_Report):
     first_breach_details: dict[str, FirstBreach]
     drawdown_history: dict[str, DrawdownHistory]
     first_incomplete_at: str | None
-    reviews: list[SizedEntryRiskObservation | EntryRiskObservation
+    reviews: list[SharedSizedRiskObservation | SharedEntryRiskObservation | SizedEntryRiskObservation | EntryRiskObservation
                   | CorrelationRiskObservation | VolumeRiskObservation | TradeRiskObservation | IncompleteHoldingObservation
                   | SizedRiskObservation | RiskObservation]
     limitations: list[str]

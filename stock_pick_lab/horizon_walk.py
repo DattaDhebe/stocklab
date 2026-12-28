@@ -14,10 +14,10 @@ from .horizon_comparison import Comparison
 from .horizon_coverage import coverage
 from .horizon_interruptions import _boundary
 from .horizon_learning import PriorSales, revise, score_feature
-from .horizon_metrics import _check_exit
+from .horizon_metrics import _check_exit, _check_offer_window, _complete_coverage
 from .horizon_sale import _Position, _simulate
 from .horizon_updates import AnnualUpdates
-from .sale_integrity import _OFFER, check_incomplete
+from .sale_integrity import check_incomplete
 from .sale_labels import _same
 
 _ZERO = (Decimal(0),) * 3
@@ -235,12 +235,7 @@ class WalkForward:
                  and decision.sales == self.fit.sales and decision.dates == self.fit.dates
                  and any(_same(vars(decision), issued) for issued in self._issued),
                  "Changed projection or released training sample")
-        _require(isinstance(original, dict) and isinstance(original.get("coverage"), dict)
-                 and type(original["coverage"].get("complete")) is bool, "Missing original coverage")
-        complete = original["coverage"]["complete"]
-        if complete:
-            _require(all(original["coverage"].get(k) is None for k in ("reason", "first_gap")),
-                     "Training coverage contradicts an interruption")
+        complete = _complete_coverage(original)
         if window is not None:
             window.check_path(decision.day, terminal, original["coverage"])
         gap = boundary = None
@@ -252,15 +247,14 @@ class WalkForward:
                 gap = boundary[0]
         outcomes = original if complete else pre_gap
         if outcomes is not None:
+            _check_offer_window(outcomes, decision.day, terminal)
             for cost in _COSTS:
                 result = outcomes.get(cost)
                 _require(isinstance(result, dict) and result.get("status") in
                          ("completed", "unresolved", "skipped", "unfilled"), "Invalid original sale status")
                 if result["status"] == "completed":
                     _check_exit(result)
-                    _require(result.get("signal_date", self._day.isoformat()) == self._day.isoformat()
-                             and ("signal_date" not in result or "day" not in result or _day(result["day"]) <= terminal)
-                             and type(result.get("win")) is bool and result.get("gross_return") is not None,
+                    _require(type(result.get("win")) is bool and result.get("gross_return") is not None,
                              "Incomplete or mismatched training label")
                     if pre_gap is not None:
                         _require(decision.day < _day(result["day"]) < gap, "Sale must precede the interruption")
@@ -273,9 +267,6 @@ class WalkForward:
                     check_incomplete(result)
                     if window is not None:
                         window.check_incomplete(cost, result, boundary)
-            ordinary, stress = outcomes["normal"], outcomes["doubled"]
-            _require(all(type(ordinary[k]) is type(stress[k]) and ordinary[k] == stress[k]
-                         for k in _OFFER.intersection(ordinary, stress)), "Mismatched training offers")
         if self._end is None:
             _require(not self._waiting or self._waiting[-1][0] < terminal, "Reversed terminal dates")
             self._end = terminal

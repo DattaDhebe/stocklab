@@ -60,6 +60,7 @@ Try asking the agent to look for **contradictory signals** before summarizing a 
 | Why did a rebound leave new entries suspended? | [Replay the account at three prices](docs/portfolio_risk.md). Compare two sources, the first loss limit reached and the remaining cash for a proposed entry. |
 | Can I measure a decline without an opening balance? | [Trace a drawdown from a recorded peak](docs/portfolio_risk.md#when-the-opening-balance-is-unknown). See why daily loss and new position sizing stay unavailable. |
 | How many shares fit after protecting existing holdings? | [Compare two price reports](docs/portfolio_risk.md#size-a-new-position). See which risk limit rules out the next whole lot in four fictional markets. |
+| How long does a proposed size stay valid? | [Find the first expiring quote or review](docs/portfolio_risk.md#when-a-proposal-expires). See why an older price for an existing holding can rule out a new position. |
 | Does a new stock move with one I already hold? | [Check each holding](docs/portfolio_risk.md#compare-a-proposal-with-each-holding) over 20 prior returns and see how an absolute correlation limit affects a paper position. |
 | Why did a pick change? | Compare [two decision dates](docs/picks.md), including rejected stocks, conflicting evidence and missing forecasts. |
 | Is a corporate action coming up? | [Review the next session](docs/picks.md#check-the-next-session) for announced dividends, splits, missing records and expired reviews. |

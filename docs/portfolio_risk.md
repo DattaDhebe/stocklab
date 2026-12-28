@@ -486,6 +486,62 @@ The risk ID binds each requested review so a changed visible record can
 invalidate a saved prefix. Leave the flag out to run the existing account
 checks alone. A shortlist filter does not set this book field for you.
 
+## When a proposal expires
+
+A new purchase depends on the value of the positions already held.
+In this fictional UK account, the proposed stock has a recent price.
+The primary quote for the existing holding is already 75 seconds old.
+It leaves just 15 seconds before the 90-second age limit.
+
+Use a fresh directory and a checkout with `risk-window`. The same
+exercise works with `us`, `japan` and `india` using the expiry returned
+for that market. The times below are in UTC for the UK example.
+
+```sh
+stocklab demo --market uk --format entry-review --output panel.json
+stocklab demo --market uk --format risk-window --output book.json
+stocklab review-risk --evidence panel.json --as-of 2025-12-31 --risk-book book.json
+stocklab review-risk --evidence panel.json --as-of 2025-12-31 --risk-book book.json --risk-at 2025-12-31T16:00:15.000001Z
+```
+
+| Time | What happened | Shares available for the full proposal |
+| --- | --- | ---: |
+| 15:58:45 | The primary feed recorded a trade in the holding `XLON:ALPHA`. | No comparison yet |
+| 16:00:00 | Both sources supported the requested size. | 100 |
+| 16:00:15 | That trade reached the age limit exactly. | 100 |
+| 16:00:15.000001 | The first unusable instant arrived. | Unavailable |
+
+Set `require_holding_reviews` to `true` inside `proposal` in either book
+format to enable this check. It includes the proposal's own entry review.
+An explicit `require_entry_review` of `false` would contradict that request.
+Leave the new field out to keep the existing proposal-only behavior.
+
+- Each comparison checks every frozen position and the proposed listing.
+  An existing position in the same listing shares one review. Every
+  listing needs two usable trade times inside the supported quote hours.
+  Inspect `holding_reviews`, `entry_review` and `proposal_reasons` for gaps.
+- The earliest deadline wins. Session close, quote close, calendar and
+  action review deadlines exclude equality. The quote and receipt age
+  limit of 90 seconds and report age limit of 15 minutes include equality.
+  `limits` lists all inputs tied for the earliest expiry. The window
+  stays withheld for a reduced size or unresolved protective exit.
+- `--risk-at` checks the **last** comparison at an offset-aware timestamp
+  from that comparison through the evidence cutoff. It cannot reprice
+  the book or renew the offer. A new review or announcement can invalidate
+  an earlier size before expiry. Record a fresh comparison to use it.
+  The original `risk_id`, balances and historical `joint_quantity` remain
+  reproducible. The window has its own `review_id`.
+
+Inspect the last row of `reviews` and read `proposal_window.quantity`
+at `checked_at`. Only `available` carries the requested full quantity.
+`withheld`, `review_changed` and `expired` return `null`. These are
+retrospective checks on supplied evidence. A window cannot establish
+liquidity, a fill or permission to trade.
+
+For an agent, pass the same options to `stocklab serve` and call
+`review_risk()`. The tool returns the result saved at startup. Its
+clock does not advance between calls.
+
 ## Review retained entry decisions
 
 After restoring a partial account history, add the following field inside

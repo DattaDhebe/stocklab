@@ -580,6 +580,21 @@ For [agent access](agents.md#compare-forecasts-and-recent-reports), start
 `--funded-horizons` for the account comparisons. The read-only
 `replay_horizons()` tool returns the report prepared at startup.
 
+### Which outcomes can teach the model
+
+The normal and doubled-cost outcomes must describe the same original
+offer. When supplied, the signal date, ticker, issuer and rank must agree.
+A refusal can occur on the signal date. A dated sale must occur after
+the signal and by the final session of its training window. A complete
+window cannot also declare a gap.
+
+StockLab checks supplied outcomes even when a peer feature is missing
+or the model abstained. A quote check cannot count as a sale. A rejected
+record leaves its decision available for correction. Older summaries
+without a sale date cannot establish the exact time of execution.
+The standalone peer comparison checks the signal and matched identities.
+Only the training replay receives a terminal date to check the upper bound.
+
 ### How peers are selected
 
 The original ranking stays fixed. Both features use evidence available

@@ -31,8 +31,37 @@ def _check_identity(sale):
     if "signal_date" in sale:
         _require(type(sale["signal_date"]) is str, "Invalid sale signal date")
         signal = _day(sale["signal_date"])
-        if "day" in sale:
+        if "day" in sale and sale.get("status") == "completed":
             _require(type(sale["day"]) is str and signal < _day(sale["day"]), "Sale predates its signal")
+
+
+def _complete_coverage(original):
+    _require(isinstance(original, dict) and isinstance(original.get("coverage"), dict)
+             and type(original["coverage"].get("complete")) is bool, "Missing original coverage")
+    audit = original["coverage"]
+    _require(not audit["complete"] or all(audit.get(k) is None for k in ("reason", "first_gap")),
+             "Complete coverage contradicts an interruption")
+    return audit["complete"]
+
+
+def _check_offer_window(outcomes, signal, terminal=None):
+    """Bind supplied identities and dates before consuming either cost case."""
+    identity = {"signal_date": signal.isoformat()}
+    for cost in ("normal", "doubled"):
+        if cost not in outcomes:
+            continue
+        row = outcomes[cost]
+        _require(isinstance(row, dict), "Expected an original sale status")
+        if _OFFER.intersection(row):
+            _check_identity(row)
+            for key in _OFFER.intersection(row):
+                _require(identity.setdefault(key, row[key]) == row[key], "Mismatched original offers")
+        if "day" in row:
+            _require(type(row["day"]) is str, "Expected a session date")
+            day = _day(row["day"])
+            # A refusal is possible on the signal date. A sale requires a later session.
+            _require(signal <= day and (day != signal or row.get("status") != "completed")
+                     and (terminal is None or day <= terminal), "Disposition outside the forecast window")
 
 
 def _check_exit(sale, *, funded=False):

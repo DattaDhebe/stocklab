@@ -585,6 +585,15 @@ to check why a reliable peak can coexist with an unknown daily loss.
 > Explain what changed after prices recovered. Flag gaps in either source
 > and tell me whether the earlier observations were checked on restart.
 
+For a [proposal with holding reviews](portfolio_risk.md#when-a-proposal-expires),
+pass `--risk-at` at server startup to check a saved size at a later time.
+The server keeps that result until the next startup.
+
+> Review my paper account. Which quote or corporate-action review expires
+> first? Show the requested size and how many shares were available at
+> the time checked. If the window closed, keep the original size in the
+> historical comparison only. List the holdings that need a new review.
+
 For a [version 2 book](portfolio_risk.md#size-a-new-position), try this prompt.
 
 > How much could the existing holdings lose from today's marks at their

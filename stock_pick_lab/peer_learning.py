@@ -10,7 +10,7 @@ from math import isfinite
 from .arithmetic import research_arithmetic
 from .evidence import _require
 from .horizon_learning import revise
-from .horizon_metrics import _check_exit
+from .horizon_metrics import _check_exit, _check_offer_window, _complete_coverage
 from .sale_integrity import check_incomplete
 
 _MIN_SALES, _MIN_DATES, _PENALTY = 300, 120, 25
@@ -167,20 +167,22 @@ class PeerWalk:
                  and type(terminal) is date and terminal > self._day, "Wrong decision or terminal date")
         _require((self._end is None and (self._last_terminal is None or terminal > self._last_terminal))
                  or terminal == self._end, "Expected one increasing terminal date per signal")
-        _require(isinstance(original, dict) and isinstance(original.get("coverage"), dict)
-                 and type(original["coverage"].get("complete")) is bool, "Missing original coverage")
+        complete = _complete_coverage(original)
+        _check_offer_window(original, decision.day, terminal)
         raw = self._open[decision]
-        if raw and decision.market_feature is not None and original["coverage"]["complete"]:
-            for cost in ("normal", "doubled"):
-                if cost == "doubled" and cost not in original:
-                    continue
-                case = original.get(cost)
-                _require(isinstance(case, dict) and case.get("status") in
-                         ("completed", "unfilled", "unresolved", "skipped"), "Expected original sale status")
-                if case["status"] == "completed":
-                    _check_exit(case)
-                else:
-                    check_incomplete(case)
+        train = raw is not None and decision.market_feature is not None and complete
+        # Even a withheld projection consumes its ID. Check all supplied
+        # dispositions before changing that ID, the terminal or the queue.
+        for cost in ("normal", "doubled"):
+            if cost not in original:
+                continue
+            case = original[cost]
+            if case.get("status") == "completed":
+                _check_exit(case)
+            else:
+                check_incomplete(case)
+        if train:
+            _require("normal" in original, "Missing original sale status")
             sale = original["normal"]
             if sale["status"] == "completed":
                 labels = sale.get("sale_rise"), sale.get("win")

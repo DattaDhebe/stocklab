@@ -126,6 +126,9 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
             Use first_breach_details for the original trigger and drawdown_history for the worst
             observed loss on each path. With opening_equity_missing, withhold daily loss and sizing.
             Later quote changes require a fresh startup review. This tool returns the saved snapshot.
+            When proposal_window is present, use only its quantity at checked_at. Report the exclusive
+            expires_at deadline, limiting inputs and changed listings. A saved joint_quantity describes
+            the original comparison and cannot renew an expired proposal.
             If trade_audit is present, distinguish pending trades from conflicts with closed bars.
             Explain which price or size was disputed and keep the first loss breach visible.
             For proposal_volume, compare each feed to the approval floor and its own earlier counts.

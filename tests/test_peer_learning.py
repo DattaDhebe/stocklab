@@ -32,6 +32,58 @@ def cohort(walk, day, n, context, result=SALE):
 
 
 class PeerTests(unittest.TestCase):
+    def test_reject_changed_offer_or_outside_sale_before_consuming_decision(self):
+        end = START + timedelta(days=15)
+        original = dict(WIN, ticker="XNAS:AAA", issuer="ALPHA", signal_date=str(START), rank=1, day=str(end))
+        for changed in ({"day": str(end + timedelta(days=1))}, {"day": str(START)},
+                        {"signal_date": str(START - timedelta(days=1))}, {"rank": 2},
+                        {"ticker": "XNAS:BBB"}, {"issuer": "BETA"}):
+            for cost in ("normal", "doubled"):
+                with self.subTest(cost=cost, changed=changed):
+                    w = PeerWalk()
+                    w.begin(START)
+                    d = w.project(FORECAST, features())
+                    pair = dict(SALE, normal=original, doubled=original)
+                    pair[cost] = {**original, **changed}
+                    with self.assertRaises(ValueError):
+                        w.record(d, end, pair)
+                    # The refusal cannot bind the clock or release a training row.
+                    w.record(d, end + timedelta(days=1), {"coverage": {"complete": True}, "normal": original})
+                    w.begin(end + timedelta(days=1))
+                    self.assertEqual(w.report()["market"]["training_sales"], 0)
+                    w.begin(end + timedelta(days=2))
+                    self.assertEqual(w.report()["market"]["training_sales"], 1)
+
+    def test_damaged_receipt_cannot_claim_an_abstained_or_excluded_decision(self):
+        end = START + timedelta(days=15)
+        for forecast, context, complete in ((FORECAST, features(market=None), True),
+                                            ({"judgment": "abstained"}, features(), True),
+                                            (FORECAST, features(), False)):
+            for cost, damaged in (("normal", dict(WIN, reason="mark")),
+                                  ("doubled", {"status": "skipped", "reason": "target"})):
+                with self.subTest(context=context, complete=complete, cost=cost):
+                    w = PeerWalk()
+                    w.begin(START)
+                    d = w.project(forecast, context)
+                    view = {"coverage": {"complete": complete}}
+                    with self.assertRaises(ValueError):
+                        w.record(d, end, {**view, cost: damaged})
+                    w.record(d, end, view)
+                    w.begin(end + timedelta(days=1))
+                    self.assertEqual(w.report()["market"]["training_sales"], 0)
+
+    def test_an_inconsistent_interruption_cannot_supply_a_training_row(self):
+        end = START + timedelta(days=15)
+        w = PeerWalk()
+        w.begin(START)
+        d = w.project(FORECAST, features())
+        for change in ({"first_gap": str(end)}, {"reason": "missing_session"}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                w.record(d, end, dict(SALE, coverage={"complete": True, **change}))
+        w.record(d, end, dict(SALE, normal={"status": "skipped", "reason": "invalid_stop", "day": str(START)}))
+        w.begin(end + timedelta(days=1))
+        self.assertEqual(w.report()["market"]["training_sales"], 0)
+
     def test_strict_terminal_clock_filters_only_original_completed_labels(self):
         walk = PeerWalk()
         walk.begin(START)

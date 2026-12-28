@@ -11,12 +11,29 @@ from stock_pick_lab.horizon_walk import WalkForward
 FORECAST = {"profit_probability": .4, "profit_probability_exact": "0.4", "profit_prior": .45,
             "sale_rise_probability": .6, "sale_rise_probability_exact": "0.6", "sale_rise_prior": .5,
             "expected_gross": .04, "gross_prior": 0, "judgment": "below_prior"}
-SALE = {"status": "completed", "reason": "time", "day": "2022-01-02", "sale_rise": True, "win": True,
+# The same compact label is reused across years. Only dated scenarios supply a session.
+SALE = {"status": "completed", "reason": "time", "sale_rise": True, "win": True,
         "gross_return": .07, "net_return": .06, "net_pnl": 6.0}
 VIEW = {"coverage": {"complete": True}, "normal": SALE, "doubled": SALE}
 
 
 class HorizonWalkTests(unittest.TestCase):
+    def test_compact_outcome_cannot_cross_the_window_if_signal_date_is_omitted(self):
+        start = date(2022, 1, 1)
+        end = start + timedelta(days=15)
+        for cost in ("normal", "doubled"):
+            for invalid in (start, end + timedelta(days=1)):
+                with self.subTest(cost=cost, invalid=invalid):
+                    walk = WalkForward()
+                    walk.begin(start)
+                    d = walk.project(.55, .55, FORECAST)
+                    with self.assertRaises(ValueError):
+                        walk.record(d, end, {**VIEW, cost: dict(SALE, day=str(invalid))})
+                    self.assertFalse(walk.report()["mature_forecasts"])
+                    walk.record(d, end, {**VIEW, cost: dict(SALE, day=str(end))})
+                    walk.begin(end + timedelta(days=1))
+                    self.assertEqual(walk.fit.sales, 1)
+
     def test_separate_early_sales_keep_the_full_release_clock_and_date_weight(self):
         expanded = WalkForward()
         day = date(2022, 1, 1)
@@ -24,7 +41,8 @@ class HorizonWalkTests(unittest.TestCase):
         expanded.begin(day)
         projection = expanded.project(.55, .55, FORECAST)
         omitted = dict(VIEW, coverage={"complete": False})
-        prefix = {"first_gap": "2022-01-03", "normal": SALE, "doubled": {"status": "unresolved"}}
+        early = dict(SALE, day="2022-01-02")
+        prefix = {"first_gap": "2022-01-03", "normal": early, "doubled": {"status": "unresolved"}}
         for invalid in (dict(prefix, first_gap="2022-01-02"), dict(prefix, first_gap="2022-01-17")):
             with self.assertRaises(ValueError):
                 expanded.record(projection, end, omitted, pre_gap=invalid)
@@ -32,7 +50,7 @@ class HorizonWalkTests(unittest.TestCase):
             expanded.record(projection, end, VIEW, pre_gap=prefix)
         expanded.record(projection, end, VIEW)
         expanded.record(projection, end, omitted, pre_gap=prefix)
-        expanded.record(projection, end, omitted, pre_gap=dict(prefix, normal={"status": "unresolved"}, doubled=SALE))
+        expanded.record(projection, end, omitted, pre_gap=dict(prefix, normal={"status": "unresolved"}, doubled=early))
         expanded.begin(end)
         self.assertEqual(expanded.fit.sales, 0)
         expanded.begin(end + timedelta(days=1))

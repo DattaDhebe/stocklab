@@ -19,7 +19,9 @@ from .evidence import EvidenceMarket, _clock, _require, _unique
 from .proposal_volume import ProposalVolume
 from .provenance import implementation_pin
 from .quotes import (
+    _AGE,
     _LIMIT,
+    _REPORT_AGE,
     _compare,
     _decimal,
     _demo_pair,
@@ -76,7 +78,7 @@ def _validate(data, market):
         fields = _POSITION | {"stop", "entry_cost", "exit_cost"} if proposal else _POSITION
         if sizing:
             fields = _POSITION | ({"stop"} if proposal else set(_BASIS))
-        optional = {"entry_history", "require_entry_review"} if proposal else set()
+        optional = {"entry_history", "require_entry_review", "require_holding_reviews"} if proposal else set()
         if sizing and proposal:
             optional.add("max_abs_correlation_bps")
         if sizing and not proposal:
@@ -105,6 +107,9 @@ def _validate(data, market):
                 _require(type(limit) is int and 1 <= limit <= 10000,
                          "Use an absolute correlation limit of 1 to 10000 whole basis points")
             _require(type(row.get("require_entry_review", False)) is bool, "Use a boolean require_entry_review")
+            _require(type(row.get("require_holding_reviews", False)) is bool
+                     and (not row.get("require_holding_reviews") or row.get("require_entry_review", True)),
+                     "Use a boolean require_holding_reviews and include the proposal review")
             _require(ticker in evidence.lots and qty % evidence.lots[ticker] == 0,
                      "Proposal must use a known whole lot")
         if proposal and not sizing:
@@ -293,6 +298,69 @@ def _breach(at, limit, measurements):
             "measurements": values}
 
 
+def _entry_checks(evidence, proposal, holdings, compared):
+    """Resolve a shared listing once when the proposal adds to an existing position."""
+    ticker = proposal["ticker"]
+    shared = proposal.get("require_holding_reviews", False)
+    if not shared and not proposal.get("require_entry_review"):
+        return {}
+    return review_entries(evidence, cutoff=compared, tickers=sorted({ticker, *holdings} if shared else {ticker}))
+
+
+def _proposal_window(pair, checks, allowed, quantity):
+    """First unusable instant. Quote ages include equality, review deadlines exclude it."""
+    result = {"status": "withheld", "checked_at": pair["compared_at"], "expires_at": None,
+              "quantity": None, "limits": [], "changed": []}
+    if not allowed:
+        return result
+    ends = []
+    for ticker, review in checks.items():
+        ends.append((_clock(review["expires_at"]), ticker, None, "entry_review"))
+    tick = timedelta(microseconds=1)
+    for side in _SIDES:
+        report = _clock(pair["reports"][side]["reported_at"])
+        ends.append((report + _REPORT_AGE + tick, None, side, "report_age"))
+        for row in pair["rows"]:
+            for field, reason in (("event_at", "event_age"), ("received_at", "receipt_age")):
+                end = _clock(row[side][field]) + _AGE + tick
+                ends.append((end, row["ticker"], side, reason))
+    expiry = min(item[0] for item in ends)
+    _require(expiry > _clock(pair["compared_at"]), "Proposal inputs already expired")
+    limits = [{"ticker": ticker, "source": side, "reason": reason}
+              for end, ticker, side, reason in ends if end == expiry]
+    return {**result, "status": "available", "expires_at": expiry.isoformat(), "quantity": quantity,
+            "limits": limits}
+
+
+def _recheck(evidence, proposal, holdings, row, risk_at):
+    """Reassess the saved quantity only. A newer review needs a new quote comparison."""
+    window = row["proposal_window"]
+    start = _clock(row["compared_at"])
+    at = _clock(risk_at)
+    _require(not risk_at.endswith("-00:00") and start <= at <= evidence.cutoff,
+             "Use a known offset between the last risk comparison and the evidence cutoff")
+    if at == start:
+        return window
+    current = _entry_checks(evidence, proposal, holdings, at)
+    changed = {r.ticker for r in evidence._source.entry_reviews if r.ticker in current and start < r.reviewed <= at}
+    original = {**row["holding_reviews"], proposal["ticker"]: row["entry_review"]}
+    for name, review in current.items():
+        if review["actions"] != original[name]["actions"] or (
+                review["reason"] != original[name]["reason"]
+                and review["reason"] in ("listing_changed", "listing_unavailable", "issuer_mismatch")):
+            changed.add(name)
+    status = window["status"]
+    if status == "available":
+        if at >= _clock(window["expires_at"]):
+            status = "expired"
+        elif changed or any(r["status"] != "covered" for r in current.values()):
+            status = "review_changed"
+    updated = {**window, "status": status, "checked_at": at.isoformat(), "changed": sorted(changed),
+               "quantity": window["quantity"] if status == "available" else None}
+    updated["review_id"] = _digest([row["risk_id"], updated, [r["review_id"] for r in current.values()]])
+    return updated
+
+
 def _review(market, data, prior_risk_id):
     evidence = market.evidence
     requested = _validate(data, market)
@@ -336,7 +404,7 @@ def _review(market, data, prior_risk_id):
         terms["positions"] = [{k: v for k, v in row.items() if k != "entry_print"} for row in data["positions"]]
     proposal = data.get("proposal", {})
     proposal_ticker = proposal.get("ticker")
-    require_review = proposal.get("require_entry_review", False)
+    shared = proposal.get("require_holding_reviews", False)
     history = None
     if "entry_history" in proposal:
         history = EntryHistory(proposal, _clock(data["snapshots"][0]["compared_at"]),
@@ -386,16 +454,15 @@ def _review(market, data, prior_risk_id):
         if correlation:
             diagnostics["correlation"] = correlation.review(compared, proposal_reasons)
             receipt.append(diagnostics["correlation"])
-        quote_open = None
-        if require_review:
-            # A later review cannot supply coverage for an earlier proposal.
-            entry_review = review_entries(evidence, cutoff=compared, tickers=[proposal_ticker])[proposal_ticker]
-            diagnostics["entry_review"] = entry_review
+        checks = _entry_checks(evidence, proposal, holdings, compared) if proposal else {}
+        if shared:
+            diagnostics["holding_reviews"] = {ticker: checks[ticker] for ticker in holdings}
+        if checks:
+            diagnostics["entry_review"] = checks[proposal_ticker]
+        for ticker, entry_review in checks.items():
             receipt.append(entry_review["review_id"])
             if entry_review["status"] != "covered":
-                proposal_reasons.append(f"{proposal_ticker}/entry_review_{entry_review['status']}")
-            else:
-                quote_open = _clock(entry_review["opens_at"])
+                proposal_reasons.append(f"{ticker}/entry_review_{entry_review['status']}")
         disputes, invalid = [], set()
         if trades:
             diagnostics["trade_audit"], disputes, invalid = trades.check(pair, sizes, bars)
@@ -408,11 +475,14 @@ def _review(market, data, prior_risk_id):
                         unavailable = {**row, "status": "withheld"}
                         row["protection"] = _Protection(market, compared).audit(unavailable, levels[ticker])
         prices, protection = _observations(pair, requested, holdings, reasons, proposal_reasons)
-        if quote_open is not None:
+        for ticker, review in checks.items():
+            if review["status"] != "covered":
+                continue
+            quote_open = _clock(review["opens_at"])
             # A later receipt cannot move a quote event into the proposal window.
             for side in _SIDES:
-                if proposal_ticker in prices[side] and clocks[proposal_ticker, side] < quote_open:
-                    proposal_reasons.append(f"{proposal_ticker}/{side}_event_before_quote_open")
+                if ticker in prices[side] and clocks[ticker, side] < quote_open:
+                    proposal_reasons.append(f"{ticker}/{side}_event_before_quote_open")
         if history is not None or selections or volume:
             row = next(row for row in pair["rows"] if row["ticker"] == proposal_ticker)
             if volume:
@@ -484,6 +554,13 @@ def _review(market, data, prior_risk_id):
             sizing = {"joint_quantity": quantity, "unresolved_holdings": sorted(protected)}
         else:
             check = _entry(data, status, balances, protected, protection)
+        if shared:
+            if protected and check == "within_limits":
+                check = "protection_unresolved"
+            allowed = check == "within_limits" and not protected and not proposal_reasons
+            window = _proposal_window(pair, checks, allowed, proposal["quantity"])
+            window["review_id"] = _digest([chain, window])
+            diagnostics["proposal_window"] = window
         reviews.append({"risk_id": chain, "compared_at": pair["compared_at"], "status": status,
                         "entry_check": check, **sizing, **diagnostics,
                         "first_incomplete_at": incomplete_at, "reasons": reasons,
@@ -549,7 +626,8 @@ def _check_book(path, raw, data):
 
 
 @research_arithmetic()
-def review_risk(market: EvidenceMarket, path: Path, *, prior_risk_id: str | None = None) -> dict:
+def review_risk(market: EvidenceMarket, path: Path, *, prior_risk_id: str | None = None,
+                risk_at: str | None = None) -> dict:
     """Replay the complete supplied history and optionally verify a saved prefix."""
     _require(isinstance(market, EvidenceMarket), "Supply a dated evidence market for risk review")
     path = Path(path)
@@ -566,14 +644,25 @@ def review_risk(market: EvidenceMarket, path: Path, *, prior_risk_id: str | None
             ctx.prec = _SALE_PRECISION
             ctx.traps[Inexact] = True
             result = _review(frozen, data, prior_risk_id)
+        proposal = data.get("proposal", {})
+        holdings = [item["ticker"] for item in data["positions"]]
+        shared = proposal.get("require_holding_reviews", False)
+        if risk_at is not None:
+            _require(shared, "Supply a proposal with require_holding_reviews to use --risk-at")
+            last = result["reviews"][-1]
+            recheck = _recheck(frozen.evidence, proposal, holdings, last, risk_at)
         final = frozen.reproject().evidence
         _require(final.input_id == original, "Market evidence changed during risk review")
         # Prospective reviews deliberately sit outside the market evidence ID.
-        if data.get("proposal", {}).get("require_entry_review"):
-            ticker = data["proposal"]["ticker"]
+        if shared or proposal.get("require_entry_review"):
             for row in result["reviews"]:
-                current = review_entries(final, cutoff=_clock(row["compared_at"]), tickers=[ticker])[ticker]
-                _require(current == row["entry_review"], "Entry evidence changed during risk review")
+                current = _entry_checks(final, proposal, holdings, _clock(row["compared_at"]))
+                _require(current == {**row.get("holding_reviews", {}), proposal["ticker"]: row["entry_review"]},
+                         "Entry evidence changed during risk review")
+        if risk_at is not None:
+            _require(recheck == _recheck(final, proposal, holdings, last, risk_at),
+                     "Entry evidence changed during risk recheck")
+            last["proposal_window"] = recheck
         _check_book(path, raw, data)
         return result
     except (AttributeError, Inexact, InvalidOperation, KeyError, OverflowError, RecursionError, TypeError):
@@ -623,18 +712,24 @@ def _demo_volume(proposal, snapshots):
             pair[side]["quotes"][1]["session_volume"] = reading
 
 
-def write_risk_demo(output: Path, venue: str, *, sizing=False, trades=False, volume=False, correlation=False) -> dict:
+def write_risk_demo(output: Path, venue: str, *, sizing=False, trades=False, volume=False, correlation=False,
+                    window=False) -> dict:
     """Record a fictional loss and recovery with identical local-currency totals across venues."""
     from .study import _outside_forecast_book
 
     _outside_forecast_book(output)
-    sizing = sizing or trades or volume or correlation
+    sizing = sizing or trades or volume or correlation or window
     snapshots = []
     for offset, price in ((-120, 100), (-60, 98 if sizing else 90), (0, 105)):
         pair = _demo_pair(venue)
         if not sizing:
             pair["listings"] = pair["listings"][:1]
         compared = _clock(pair["compared_at"]) + timedelta(seconds=offset)
+        if window:
+            # Use an unaffected proposal inside the fictional continuous quote session.
+            compared -= timedelta(minutes=30, seconds=5)
+            pair["listings"][1] = {"ticker": pair["primary"]["exchange"] + ":SPL_TURN",
+                                   "issuer": f"demo-{venue}-SPL_TURN"}
         pair["compared_at"] = compared.isoformat()
         for side in _SIDES:
             report = pair[side]
@@ -645,6 +740,8 @@ def write_risk_demo(output: Path, venue: str, *, sizing=False, trades=False, vol
             if sizing:
                 report["quotes"].append({**report["quotes"][0], **pair["listings"][1],
                                          "price": (40 if side == "primary" else 40.5) / report["unit_scale"]})
+        if window:
+            pair["primary"]["quotes"][0]["event_at"] = (compared - timedelta(seconds=75)).isoformat()
         snapshots.append(pair)
     holding = {**pair["listings"][0], "quantity": 100}
     data = {"format": 1, "synthetic": True, "session": pair["session"], "currency": report["currency"],
@@ -657,6 +754,9 @@ def write_risk_demo(output: Path, venue: str, *, sizing=False, trades=False, vol
         holding.update(entry=int(101 / scale), entry_cost=2, stop=int(96 / scale))
         data.update(format=2, max_open_risk_bps=550, max_trade_risk_bps=350, max_exposure_bps=9000,
                     proposal={**pair["listings"][1], "quantity": 200, "stop": int(35 / scale)})
+    if window:
+        data.update(max_open_risk_bps=1500, max_trade_risk_bps=600)
+        data["proposal"].update(require_holding_reviews=True, quantity=100)
     if trades:
         _demo_trades(holding, snapshots)
     if volume:
@@ -669,5 +769,7 @@ def write_risk_demo(output: Path, venue: str, *, sizing=False, trades=False, vol
     kind = "risk-volume" if volume else "risk-trades" if trades else "risk-sizing" if sizing else "risk"
     if correlation:
         kind = "risk-correlation"
+    if window:
+        kind = "risk-window"
     return {"format": kind, "market": venue, "exchange": report["exchange"], "synthetic": True,
             "as_of": data["session"], "output": str(output)}

@@ -83,7 +83,7 @@ def parser():
     demo.add_argument("--format", choices=("csv", "evidence", "forecasts", "funded", "joint", "intraday",
                                           "stops", "stop-controls", "horizons", "horizon-replay", "interrupted",
                                           "quotes", "risk", "risk-sizing", "risk-trades", "risk-volume",
-                                          "risk-correlation", "entry-review", "sales", "forecast-sales", "sale-chain",
+                                          "risk-correlation", "risk-window", "entry-review", "sales", "forecast-sales", "sale-chain",
                                           "sale-approvals", "minute-panel", "renames", "market-replay",
                                           "slot-replay", "bonus-replay", "paired-replay", "ranking", "trial"),
                       default="csv")
@@ -212,6 +212,7 @@ def parser():
             sub.add_argument("--risk-book", type=Path, required=name == "review-risk",
                              help="Frozen paper account and paired quote snapshots for this session")
             sub.add_argument("--prior-risk-id", help="Verify a previously retained risk review prefix")
+            sub.add_argument("--risk-at", help="Check the last shared proposal window at an offset-aware timestamp")
         if name in {"review-quotes", "data-health", "analyze", "serve", "pick-stocks"}:
             sub.add_argument("--quotes", required=name == "review-quotes", type=Path,
                              help="Two local quote reports for this session")
@@ -461,11 +462,11 @@ def run(args):
         if args.format == "quotes":
             from .quotes import write_quote_demo
             return write_quote_demo(args.output, args.market)
-        if args.format in {"risk", "risk-sizing", "risk-trades", "risk-volume", "risk-correlation"}:
+        if args.format in {"risk", "risk-sizing", "risk-trades", "risk-volume", "risk-correlation", "risk-window"}:
             from .portfolio_risk import write_risk_demo
             return write_risk_demo(args.output, args.market, sizing=args.format != "risk",
                                    trades=args.format == "risk-trades", volume=args.format == "risk-volume",
-                                   correlation=args.format == "risk-correlation")
+                                   correlation=args.format == "risk-correlation", window=args.format == "risk-window")
         if forecast_demo:
             from .forecasts import write_forecast_demo
             return write_forecast_demo(args.output, args.market, funded=args.format == "funded",
@@ -584,7 +585,10 @@ def run(args):
     risk = None
     if getattr(args, "risk_book", None) is not None:
         from .portfolio_risk import review_risk
-        risk = review_risk(market, args.risk_book, prior_risk_id=args.prior_risk_id)
+        risk = review_risk(market, args.risk_book, prior_risk_id=args.prior_risk_id,
+                           risk_at=getattr(args, "risk_at", None))
+    elif getattr(args, "risk_at", None) is not None:
+        raise ValueError("Supply --risk-book to use --risk-at")
     elif getattr(args, "prior_risk_id", None) is not None:
         raise ValueError("Supply --risk-book to verify a prior risk ID")
     if args.command == "review-risk":

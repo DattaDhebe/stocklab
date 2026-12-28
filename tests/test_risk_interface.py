@@ -280,6 +280,36 @@ class RiskInterfaceTests(unittest.TestCase):
 
 @unittest.skipUnless(HAS_MCP, "Install the mcp extra to exercise the agent connection")
 class AgentRiskTests(unittest.IsolatedAsyncioTestCase):
+    async def test_shared_offer_expiry_survives_cli_and_read_only_agent(self):
+        with TemporaryDirectory() as folder:
+            cli = parser()
+            evidence, book = (Path(folder) / name for name in ("entry.json", "risk.json"))
+            for kind, output in (("entry-review", evidence), ("risk-window", book)):
+                run(cli.parse_args(["demo", "--market", "uk", "--format", kind, "--output", str(output)]))
+            original = [p.read_bytes() for p in (book, evidence)]
+            start = _inputs(evidence, book)
+            before = run(cli.parse_args(["review-risk", *start]))
+            last = before["reviews"][-1]
+            deadline = last["proposal_window"]["expires_at"]
+            args = [*start, "--risk-at", deadline, "--prior-risk-id", before["risk_id"]]
+            expected = run(cli.parse_args(["review-risk", *args]))
+            params = StdioServerParameters(command=CLI[0], args=[*CLI[1:], "serve", *args])
+            async with stdio_client(params) as streams, ClientSession(*streams) as client:
+                await client.initialize()
+                tool, = [t for t in (await client.list_tools()).tools if t.name == "review_risk"]
+                self.assertTrue(tool.annotations.readOnlyHint)
+                self.assertEqual(tool.inputSchema["properties"], {})
+                for field in ("proposal_window", "holding_reviews", "checked_at"):
+                    self.assertIn(field, json.dumps(tool.outputSchema))
+                result = await client.call_tool(tool.name, {})
+                self.assertFalse(result.isError)
+                self.assertEqual(result.structuredContent, expected)
+                row = result.structuredContent["reviews"][-1]
+                self.assertEqual(row["joint_quantity"], last["joint_quantity"])
+                self.assertEqual(row["proposal_window"]["status"], "expired")
+                self.assertIsNone(row["proposal_window"]["quantity"])
+            self.assertEqual(original, [p.read_bytes() for p in (book, evidence)])
+
     async def test_agent_returns_the_cli_correlation_limit_without_changing_account_values(self):
         with TemporaryDirectory() as folder:
             cli, root = parser(), Path(folder)

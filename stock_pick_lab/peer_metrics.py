@@ -9,7 +9,7 @@ from itertools import combinations
 from .arithmetic import research_arithmetic
 from .evidence import _require
 from .horizon_comparison import _Economics, _Event, _outcome, _prediction
-from .horizon_metrics import _ratio
+from .horizon_metrics import _check_offer_window, _complete_coverage, _ratio
 from .peer_learning import Decision
 from .sale_integrity import check_incomplete
 
@@ -196,8 +196,8 @@ class PeerComparison:
     def add(self, decision: Decision, original: dict):
         """Validate both cost cases before committing the row to any sample."""
         models = _forecasts(decision)
-        _require(isinstance(original, dict) and isinstance(original.get("coverage"), dict)
-                 and type(original["coverage"].get("complete")) is bool, "Missing original coverage")
+        complete = _complete_coverage(original)
+        _check_offer_window(original, decision.day)
         outcomes = {k: _disposition(original.get(k)) for k in _COSTS}
         year = str(decision.day.year)
         if year not in self._years:
@@ -206,7 +206,7 @@ class PeerComparison:
         # the two matched sums can be subtracted before display rounding.
         with localcontext(prec=3300):
             for group in (self._overall, self._years[year]):
-                group.add(decision, models, original["coverage"]["complete"], outcomes)
+                group.add(decision, models, complete, outcomes)
 
     @research_arithmetic()
     def report(self) -> dict:

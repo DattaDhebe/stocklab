@@ -32,6 +32,24 @@ def observation(normal=None, doubled=None, *, complete=True):
 
 
 class PeerMetricTests(unittest.TestCase):
+    def test_the_two_cost_cases_must_describe_the_original_offer(self):
+        audit, decision = PeerComparison(), adjusted()
+        first = dict(sale(), ticker="XNAS:AAA", issuer="ALPHA", rank=1)
+        before = audit.report()
+        for pair in (
+            observation(first, dict(first, issuer="BETA")),
+            observation(first, dict(first, rank=2)),
+            observation(first, {"status": "unfilled", "ticker": "XNAS:BBB", "issuer": "ALPHA"}),
+            observation(dict(first, day=str(decision.day))),
+            observation(dict(first, signal_date="2022-01-01")),
+            dict(observation(), coverage={"complete": True, "reason": "missing_session"}),
+        ):
+            with self.subTest(pair=pair), self.assertRaises(ValueError):
+                audit.add(decision, pair)
+            self.assertEqual(audit.report(), before)
+        audit.add(decision, observation(first, {"status": "unfilled"}))
+        self.assertEqual(audit.report()["normal"]["completed"], 1)
+
     def test_all_pairs_match_within_each_cost_and_signal_year(self):
         audit = PeerComparison()
         audit.add(adjusted(), observation(doubled=sale(.005, -.01, -10)))
