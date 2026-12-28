@@ -128,7 +128,7 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
             Later quote changes require a fresh startup review. This tool returns the saved snapshot.
             If trade_audit is present, distinguish pending trades from conflicts with closed bars.
             Explain which price or size was disputed and keep the first loss breach visible.
-            For proposal_volume, compare both cumulative readings to the approval floor.
+            For proposal_volume, compare each feed to the approval floor and its own earlier counts.
             Report missing or lower readings separately from a shortfall against requested shares.
             For correlation, show each signed coefficient, the absolute limit and unknown pairs.
             For damaged entry refusals, report malformed_clocks and the last_consumed_at cutoff.

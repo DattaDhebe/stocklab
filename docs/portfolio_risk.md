@@ -616,6 +616,21 @@ a missing or lower reading blocks sizing. Each reason names the source.
 When a report is late, ambiguous or stale, its reading appears as `null`.
 The other report can still show a valid reading.
 
+StockLab also remembers each feed's highest usable count across the
+snapshots for this proposal. The two sources can report at different
+times. Each must reach its own prior count as well as the approval
+floor. A valid trade on one feed still counts when its counterpart is
+late. A replayed approval trade cannot raise the minimum. The
+`floor` field continues to show only the matched approval minimum.
+
+For example, take an approval floor of 100 shares and a request for 10.
+If one feed reports 150, 120, 145 and 150, the two middle readings
+trigger `volume_regressed`. The final reading clears that feed's
+volume warning. A missing count cannot erase the 150 or clear a
+shortfall. Without an approval minimum or an outstanding volume
+warning, the count remains optional. Replaying the complete book
+after a restart restores the same checks.
+
 ## Verify a restart
 
 StockLab reads the paper account again before returning its review. If a

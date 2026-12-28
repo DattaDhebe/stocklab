@@ -7,7 +7,7 @@ _SIDES = ("primary", "secondary")
 
 
 class ProposalVolume:
-    """Only corroborated approval trades can establish a session minimum."""
+    """Replay each feed's cumulative count for one listing in one session."""
 
     def __init__(self, proposal, history, session):
         self.ticker = proposal["ticker"]
@@ -23,6 +23,9 @@ class ProposalVolume:
                         volumes.append(volume)
         self.floor = max(volumes, default=None)
         self.count = len(volumes)
+        self.consumed = history.through if history is not None else None
+        self.previous = {}
+        self.pending = set()
 
     def split(self, snapshot):
         # Keep the original report intact for risk IDs and the common quote
@@ -49,21 +52,28 @@ class ProposalVolume:
             plain[side] = {**snapshot[side], "quotes": clean}
         return plain, readings
 
-    def check(self, row, readings, diagnostics, reasons):
-        if not self.active and not readings:
+    def check(self, events, readings, diagnostics, reasons):
+        if not self.active and not readings and not self.pending:
             return
         result = diagnostics["proposal_volume"] = {"floor": self.floor, "approvals": self.count}
-        for side, other in (("primary", "secondary"), ("secondary", "primary")):
-            # The price pair is withheld together. A reading remains usable
-            # only if every quote issue belongs to the opposite report.
-            valid = all(reason.startswith(other + "_") for reason in row["reasons"])
-            current = result[side] = readings.get(side) if valid else None
+        for side in _SIDES:
+            # The paired price can be withheld even when one trade is valid.
+            # Use the same independent clocks that prevent trade replay.
+            event = events.get((self.ticker, side))
+            current = result[side] = readings.get(side) if event is not None else None
+            minimum = self.previous.get(side, self.floor)
+            fresh = event is not None and (self.consumed is None or (event, "") > self.consumed)
             if current is not None and current < self.requested:
                 issue = "shortfall"
-            elif self.floor is not None and current is None:
+            elif current is None and (self.floor is not None or side in self.pending):
                 issue = "missing"
-            elif self.floor is not None and current < self.floor:
+            elif current is not None and minimum is not None and current < minimum:
                 issue = "regressed"
             else:
+                if fresh and current is not None:
+                    self.previous[side] = current
+                    self.pending.discard(side)
                 continue
+            if fresh and current is not None:
+                self.pending.add(side)
             reasons.append(f"{self.ticker}/{side}_volume_{issue}")

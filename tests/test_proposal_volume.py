@@ -56,6 +56,70 @@ class ProposalVolumeTests(unittest.TestCase):
             self.assertNotIn("proposal", row[side])
             self.assertEqual(row[side]["equity"], "2000")
 
+    def test_session_high_survives_a_decline_a_gap_and_restart(self):
+        data = restored(times=(-4, -3, -2, -1, 0))
+        approval(data, 100)
+        for pair, value in zip(data["snapshots"], (150, 120, None, 145, 150), strict=True):
+            readings(pair, value, 110)
+        prefix = self.review({**data, "snapshots": data["snapshots"][:2]})
+        result = self.review(data, prefix["risk_id"])
+        self.assertTrue(result["prior_verified"])
+        self.assertEqual(result["reviews"][:2], prefix["reviews"])
+        first, lower, absent, still_lower, recovered = result["reviews"]
+        self.assertEqual(first["joint_quantity"], 10)
+        for row in (lower, still_lower):
+            self.restricted(row, "primary_volume_regressed")
+            self.assertEqual(row["proposal_volume"]["floor"], 100)
+        self.restricted(absent, "primary_volume_missing")
+        self.assertEqual(recovered["joint_quantity"], 10)
+        self.assertEqual(recovered["proposal_reasons"], [])
+
+    def test_optional_counts_cannot_erase_prior_observations_or_clear_a_shortage(self):
+        data = restored(times=(-5, -4, -3, -2, -1, 0))
+        del data["proposal"]["entry_history"]
+        first, _, lower, _, short, recovered = data["snapshots"]
+        readings(first, 300, 150)
+        readings(lower, 301, 149)
+        readings(short, 301, 9)
+        readings(recovered, 301, 151)
+        a, b, c, d, e, f = self.review(data)["reviews"]
+        for row in (a, b, f):
+            self.assertEqual(row["joint_quantity"], 10)
+        self.assertNotIn("proposal_volume", b)
+        self.restricted(c, "secondary_volume_regressed")
+        self.restricted(d, "secondary_volume_missing")
+        self.restricted(e, "secondary_volume_shortfall")
+        self.assertEqual(len(e["proposal_reasons"]), 1)
+        self.assertIsNone(c["proposal_volume"]["floor"])
+        self.assertIsNone(d["proposal_volume"]["secondary"])
+
+    def test_only_the_valid_feed_advances_its_own_minimum(self):
+        for valid, damaged in (("primary", "secondary"), ("secondary", "primary")):
+            with self.subTest(valid=valid):
+                data = restored(times=(-2, -1, 0))
+                first, second, third = data["snapshots"]
+                readings(first, 500, 500)
+                first[damaged]["quotes"][1]["received_at"] = stamp(2)
+                readings(second, 300, 300)
+                readings(third, 500, 500)
+                a, b, c = self.review(data)["reviews"]
+                self.assertIsNone(a["proposal_volume"][damaged])
+                self.assertEqual(a["proposal_volume"][valid], 500)
+                self.restricted(b, valid + "_volume_regressed")
+                self.assertEqual(len(b["proposal_reasons"]), 1)
+                self.assertEqual(c["joint_quantity"], 10)
+
+    def test_consumed_quotes_do_not_raise_the_floor_for_a_fresh_attempt(self):
+        data = restored(times=(-1, 0))
+        history = approval(data, 100, event=-1, observed_at=stamp(-1))
+        for source in ("steps", "decisions"):
+            history[source][0]["approval_quote"]["received_at"] = stamp(-1)
+        readings(data["snapshots"][0], 800, 900)
+        readings(data["snapshots"][1], 100, 100)
+        consumed, fresh = self.review(data)["reviews"]
+        self.restricted(consumed, "entry_quote_consumed")
+        self.assertEqual(fresh["joint_quantity"], 10)
+
     def test_highest_matched_reading_survives_prefix_replay_and_recovery(self):
         data = restored(times=(-2, -1, 0))
         history = approval(data, 120, event=-55, observed_at=stamp(-50))

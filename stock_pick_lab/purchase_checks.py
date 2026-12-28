@@ -1,6 +1,6 @@
 """Check paper purchase evidence before computing either outcome of a sale."""
 
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
 
 from .entry_history import EntryHistory, _instant, session_volume
@@ -29,17 +29,25 @@ def _fill_totals(lots):
     return totals
 
 
-def _volume_review(market, check, grants, bought, totals):
+def _volume_review(market, check, grants, bought, totals, readings):
     source = market.evidence._source
     ticker = check["ticker"]
     floors = {}
 
-    def compare(stage, day, reading, required):
+    def compare(stage, day, event, reading, required):
         bar = market.series.get(ticker, {}).get(day)
         floor = floors.get(day)
+        earlier = readings[ticker, check["issuer"], day]
+        # Receipt <= event and fill < event. A simultaneous fill cannot
+        # become an earlier reading just because its lot was listed first.
+        index = bisect_left(earlier, (event, event))
+        if index:
+            floor = max(floor or 0, earlier[index - 1][2])
         detail = {"stage": stage, "required": required, "reported": reading, "floor": floor}
         if reading is None:
-            valid = floor is None
+            # A different lot constrains a supplied reading, but does not
+            # turn this proposal's optional quote into a required field.
+            valid = day not in floors
         else:
             valid = reading >= max(required, floor or 0) and (bar is None or reading <= bar.volume)
         return (None if valid else "purchase_volume"), detail
@@ -55,7 +63,7 @@ def _volume_review(market, check, grants, bought, totals):
             return "purchase_unverified", None
         clocks, shares = totals.get((ticker, day), ([], [0]))
         required = shares[bisect_right(clocks, event[0])] + check["quantity"]
-        reason, detail = compare("approval", day, grant.volume, required)
+        reason, detail = compare("approval", day, event, grant.volume, required)
         if reason:
             return reason, detail
         if grant.volume is not None:
@@ -64,10 +72,10 @@ def _volume_review(market, check, grants, bought, totals):
     reading = session_volume(check["session_volume"])
     # Include the purchase itself and conservatively count simultaneous fills.
     clocks, shares = totals[ticker, day]
-    return compare("purchase", day, reading, shares[bisect_right(clocks, bought)])
+    return compare("purchase", day, (bought, ""), reading, shares[bisect_right(clocks, bought)])
 
 
-def _check(market, lot, row, totals, copies):
+def _check(market, lot, row, totals, copies, readings):
     entry = lot["entry"]
     instant = _instant(entry["filled_at"])
     bought = instant[0]
@@ -88,7 +96,7 @@ def _check(market, lot, row, totals, copies):
     if (not grants or history.grants.get(_label(row["approval_id"])) is not grants[-1]
             or len({g.clocks["observed_at"] for g in grants}) != len(grants)):
         return "purchase_unverified", None
-    reason, detail = _volume_review(market, row, grants, bought, totals)
+    reason, detail = _volume_review(market, row, grants, bought, totals, readings)
     return reason, {"purchase_volume": detail} if detail else None
 
 
@@ -135,7 +143,15 @@ def purchase_issues(market, source, lots):
     source["purchase_checks"] = sorted(visible)
     totals = _fill_totals(lots)
     issues, details = {}, {}
-    for _, _, lot in lots:
+    # Process purchases by receipt, independent of sale order. Keep a prefix
+    # maximum so an earlier approval can query only what was available then.
+    readings = defaultdict(list)
+
+    def order(item):
+        entry = item[2]["entry"]
+        return _clock(entry["received_at"]), _clock(entry["filled_at"])
+
+    for day, _, lot in sorted(lots, key=order):
         code = lot["id"]
         row = checks.get(code)
         if row is None:
@@ -144,11 +160,15 @@ def purchase_issues(market, source, lots):
             issues[code] = "purchase_ambiguous"
         else:
             try:
-                reason, detail = _check(market, lot, row, totals, copies)
+                reason, detail = _check(market, lot, row, totals, copies, readings)
                 if detail:
                     details[code] = detail
             except (ValueError, KeyError, TypeError, OverflowError):
                 reason = "purchase_unverified"
             if reason:
                 issues[code] = reason
+            elif row["session_volume"] is not None:
+                previous = readings[lot["ticker"], lot["issuer"], day]
+                high = max(previous[-1][2] if previous else 0, row["session_volume"])
+                previous.append((_instant(row["received_at"]), _instant(lot["entry"]["filled_at"]), high))
     return issues, details

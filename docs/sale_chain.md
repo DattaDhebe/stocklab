@@ -90,7 +90,7 @@ and repeat `review-sales` on that copy. All five lots become
 | `received_at`, `quantity` | The same instant as `entry.received_at` and the original whole shares in `entry.quantity`, before any split. |
 | `entry_history` | The [retained history](portfolio_risk.md#review-retained-entry-decisions) with `proposal_id`, `recovered_at`, `last_consumed_at`, `steps` and `decisions`. Supply only evidence available by `entry.filled_at`. |
 | `approval_id` | The ID of the latest accepted approval for this proposal by the fill time. Both lists must contain matching copies. An accepted release closes the proposal even if another approval follows. |
-| `session_volume` | Cumulative shares traded in this listing at purchase. Use a whole number from 0 through 10¹⁵ or `null` if unknown and no earlier approved session total exists. |
+| `session_volume` | Cumulative shares traded in this listing at purchase. Use a whole number from 0 through 10¹⁵ or `null` if unknown and this proposal has no earlier approved total for that session. |
 
 Match all proposal records across the two lists. Give each approval
 a distinct `observed_at`. The purchase must follow the last consumed
@@ -106,14 +106,27 @@ least 70 shares of volume. The check includes simultaneous fills and
 disputed lots in the supplied history.
 
 The [sizing review](portfolio_risk.md#check-session-volume-after-an-approval)
-compares current quotes with the highest matched approval reading in
-the session. This historical check also tests **each replacement
+checks the current quotes against the session's matched approval readings.
+This historical check also tests **each replacement
 automatic approval** against the highest earlier reading. A missing
 or lower total at any replacement leaves the purchase disputed even
 if volume recovers by the fill. For example, approval readings of
 120 and 119 followed by a purchase reading of 130 still fail.
 A manual approval supplies no reading and cannot erase a prior one.
-The purchase itself must meet the highest earlier session total.
+The purchase itself must meet the highest earlier approved total.
+
+For the same ticker, issuer and exchange session, a reported total must
+also cover earlier purchases' cumulative readings. If a checked purchase
+recorded 120 shares, selling that lot and buying again at 100 leaves the
+new purchase disputed even if all fills together used only six shares.
+An unchanged reading of 120 passes this comparison.
+
+Only a strictly earlier purchase with a matching, undisputed purchase
+check can set this minimum. Its receipt must have arrived by the new
+approval's quote event or the new purchase's fill time, whichever is
+being checked. The order of lots, sales and checks in the file has no
+effect. You can still record `null` when only another lot has supplied
+a reading. Missing readings neither establish nor reset the minimum.
 
 Read `reasons` and `details[].reason` for the cause. A failed check
 withholds both price and economic results before the review applies

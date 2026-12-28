@@ -416,7 +416,7 @@ def _review(market, data, prior_risk_id):
         if history is not None or selections or volume:
             row = next(row for row in pair["rows"] if row["ticker"] == proposal_ticker)
             if volume:
-                volume.check(row, readings, diagnostics, proposal_reasons)
+                volume.check(events, readings, diagnostics, proposal_reasons)
             if selections:
                 selection = diagnostics["selection"] = row["selection"]
                 if selection["status"] != "unchanged":
