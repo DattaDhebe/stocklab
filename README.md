@@ -49,6 +49,7 @@ Try asking the agent to look for **contradictory signals** before summarizing a 
 | Can the portfolio add another stock in this sector? | Check the [dated sector classification](docs/evidence.md#update-a-sector-classification) and the [shared portfolio limits](docs/economics.md). |
 | Why did a rebound leave new entries suspended? | [Replay the account at three prices](docs/portfolio_risk.md). Compare two sources, the first loss limit reached and the remaining cash for a proposed entry. |
 | How many shares fit after protecting existing holdings? | [Compare two price reports](docs/portfolio_risk.md#size-a-new-position). See which risk limit rules out the next whole lot in four fictional markets. |
+| Does a new stock move with one I already hold? | [Check each holding](docs/portfolio_risk.md#compare-a-proposal-with-each-holding) over 20 prior returns and see how an absolute correlation limit affects a paper position. |
 | Why did a pick change? | Compare [two decision dates](docs/picks.md), including rejected stocks, conflicting evidence and missing forecasts. |
 | Is a corporate action coming up? | [Review the next session](docs/picks.md#check-the-next-session) for announced dividends, splits, missing records and expired reviews. |
 | Did a ticker change hide a stock? | [Replay both histories](docs/renames.md) and see which names entered or left the top three across four fictional markets. |

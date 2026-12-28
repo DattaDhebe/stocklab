@@ -98,6 +98,8 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
             Explain which price or size was disputed and keep the first loss breach visible.
             For proposal_volume, compare both cumulative readings to the approval floor.
             Report missing or lower readings separately from a shortfall against requested shares.
+            For correlation, show each signed coefficient, the absolute limit and unknown pairs.
+            An unavailable proposal does not cancel a stop or loss breach on an existing holding.
             Never treat a clear check as an order or fill.
             """
             return saved_risk

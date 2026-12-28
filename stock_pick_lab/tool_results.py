@@ -271,6 +271,7 @@ class RiskObservation(_Fields):
     primary: dict | None
     secondary: dict | None
     reasons: list[str]
+    proposal_reasons: list[str]
     protection: dict
 
 
@@ -306,6 +307,29 @@ class VolumeRiskObservation(SizedRiskObservation):
     proposal_volume: ProposalVolume
 
 
+class CorrelationPair(_Fields):
+    ticker: str
+    issuer: str
+    observations: Literal[0, 20]
+    coefficient: float | None
+    status: Literal["clear", "limit", "unknown"]
+    reason: str | None
+
+
+class ProposalCorrelation(_Fields):
+    policy: Literal["paper-absolute-correlation-v1"]
+    max_abs_correlation_bps: int
+    first_session: str | None
+    last_session: str | None
+    reference_id: str | None
+    status: Literal["clear", "limit", "unknown"]
+    pairs: list[CorrelationPair]
+
+
+class CorrelationRiskObservation(SizedRiskObservation):
+    correlation: ProposalCorrelation
+
+
 class EntryRiskObservation(RiskObservation):
     entry_review: EntryReview
 
@@ -325,7 +349,7 @@ class PortfolioRisk(_Report):
     first_breaches: dict[str, str]
     first_incomplete_at: str | None
     reviews: list[SizedEntryRiskObservation | EntryRiskObservation
-                  | VolumeRiskObservation | TradeRiskObservation | IncompleteHoldingObservation
+                  | CorrelationRiskObservation | VolumeRiskObservation | TradeRiskObservation | IncompleteHoldingObservation
                   | SizedRiskObservation | RiskObservation]
     limitations: list[str]
 

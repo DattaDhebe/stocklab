@@ -11,6 +11,7 @@ from pathlib import Path
 
 from .arithmetic import research_arithmetic
 from .calendar_receipts import PreciseReceipt, parse_receipt
+from .correlation import ProposalCorrelation
 from .economics import _SALE_PRECISION, _venue_terms
 from .entry_history import EntryHistory
 from .entry_review import review_entries
@@ -73,6 +74,8 @@ def _validate(data, market):
         if sizing:
             fields = _POSITION | ({"stop"} if proposal else set(_BASIS))
         optional = {"entry_history", "require_entry_review"} if proposal else set()
+        if sizing and proposal:
+            optional.add("max_abs_correlation_bps")
         if sizing and not proposal:
             optional = {"opened_at", "entry_print"}
         _require(isinstance(row, dict) and fields <= row.keys() <= fields | optional,
@@ -94,6 +97,10 @@ def _validate(data, market):
         qty = row["quantity"]
         _require(type(qty) is int and 1 <= qty <= 10**12, "Use positive whole shares")
         if proposal:
+            if "max_abs_correlation_bps" in row:
+                limit = row["max_abs_correlation_bps"]
+                _require(type(limit) is int and 1 <= limit <= 10000,
+                         "Use an absolute correlation limit of 1 to 10000 whole basis points")
             _require(type(row.get("require_entry_review", False)) is bool, "Use a boolean require_entry_review")
             _require(ticker in evidence.lots and qty % evidence.lots[ticker] == 0,
                      "Proposal must use a known whole lot")
@@ -289,6 +296,8 @@ def _review(market, data, prior_risk_id):
         # Pin the complete input but do not publish raw retained decisions or IDs.
         terms["proposal"] = {k: v for k, v in proposal.items() if k != "entry_history"}
     volume = ProposalVolume(proposal, history, session) if fees and proposal else None
+    correlation = (ProposalCorrelation(market, holdings, proposal)
+                   if "max_abs_correlation_bps" in proposal else None)
     previous = sources = original_levels = original_selection = None
     missing = {}
     if fees:
@@ -322,6 +331,9 @@ def _review(market, data, prior_risk_id):
         proposal_reasons = proposal_issues.copy()
         diagnostics = {}
         receipt = [chain, snapshot]
+        if correlation:
+            diagnostics["correlation"] = correlation.review(compared, proposal_reasons)
+            receipt.append(diagnostics["correlation"])
         quote_open = None
         if require_review:
             # A later review cannot supply coverage for an earlier proposal.
@@ -438,6 +450,8 @@ def _review(market, data, prior_risk_id):
              "Gaps, liquidity and other losses can exceed these estimates." if fees else
              "A stop scenario covers the proposal only. Gaps, slippage and losses on existing holdings may add risk."),
             "A check cannot authorize an order, release cash, establish a fill or prove a realized return.",
+            *(["Correlation over 20 past returns cannot establish future diversification or predict a return."]
+              if correlation else []),
             *(["Cumulative share counts cannot establish available liquidity or prove an execution."]
               if any("proposal_volume" in r for r in reviews) else []),
             *([("Only declared trades with matching completed bars can be checked. "
@@ -522,9 +536,9 @@ def _demo_volume(proposal, snapshots):
             pair[side]["quotes"][1]["session_volume"] = reading
 
 
-def write_risk_demo(output: Path, venue: str, *, sizing=False, trades=False, volume=False) -> dict:
+def write_risk_demo(output: Path, venue: str, *, sizing=False, trades=False, volume=False, correlation=False) -> dict:
     """Record a fictional loss and recovery with identical local-currency totals across venues."""
-    sizing = sizing or trades or volume
+    sizing = sizing or trades or volume or correlation
     snapshots = []
     for offset, price in ((-120, 100), (-60, 98 if sizing else 90), (0, 105)):
         pair = _demo_pair(venue)
@@ -557,9 +571,13 @@ def write_risk_demo(output: Path, venue: str, *, sizing=False, trades=False, vol
         _demo_trades(holding, snapshots)
     if volume:
         _demo_volume(data["proposal"], snapshots)
+    if correlation:
+        data["proposal"]["max_abs_correlation_bps"] = 8000
     with Path(output).open("x", encoding="utf-8", newline="\n") as stream:
         json.dump(data, stream, indent=2, allow_nan=False)
         stream.write("\n")
     kind = "risk-volume" if volume else "risk-trades" if trades else "risk-sizing" if sizing else "risk"
+    if correlation:
+        kind = "risk-correlation"
     return {"format": kind, "market": venue, "exchange": report["exchange"], "synthetic": True,
             "as_of": data["session"], "output": str(output)}

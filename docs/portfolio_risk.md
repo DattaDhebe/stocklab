@@ -106,9 +106,66 @@ the proposed new position.
 | Input | Version 2 meaning |
 | --- | --- |
 | `positions[]` | Add raw `entry` and `stop` prices in current share units and total paid `entry_cost` in settlement currency. A profitable holding can have a stop above its original entry. |
-| `proposal` | Give only `ticker`, `issuer`, requested `quantity` and raw `stop`. The requested whole lots cap the search. Omit the proposal to review existing risk alone. |
+| `proposal` | Supply `ticker`, `issuer`, requested `quantity` and raw `stop`. The requested whole lots cap the search. Omit the proposal to review existing risk alone. |
+| `proposal.max_abs_correlation_bps` | Optional integer from 1 to 10,000. Withhold sizing if any absolute correlation reaches this limit or cannot be measured. Omit the field to skip this check. |
 | `max_trade_risk_bps`, `max_open_risk_bps`, `max_exposure_bps` | Three additional integer limits, each 1 to 10,000 basis points of current marked equity. |
 | Evidence manifest | Supply the [venue cost assumptions](economics.md) for future transactions. Include explicit zero rates when appropriate. Missing costs leave the stop budget unknown. |
+
+### Compare a proposal with each holding
+
+Try the fictional India example in a fresh directory.
+
+```sh
+stocklab demo --format evidence --market india --output market.json
+stocklab demo --format risk-correlation --market india --output book.json
+stocklab review-risk --evidence market.json --as-of 2025-12-31 --risk-book book.json
+```
+
+Look at the first review. The signed coefficient is about **+0.559**.
+The default in this example is 8,000 basis points (0.80), so 103 shares
+fit both reports. Change `max_abs_correlation_bps` in the proposal to
+`5000` and repeat the last command. The same pair now reaches the 0.50
+limit. The account stays clear, but `joint_quantity` becomes `null`.
+The paper check is hypothetical. It records no purchase.
+
+```mermaid
+flowchart TD
+    A[New proposal and existing holdings] --> B[21 adjusted closes through the prior decision]
+    B --> C[20 daily returns for each stock]
+    C --> D{Every pair measurable?}
+    D -->|No| E[Withhold proposal size]
+    D -->|Yes| F{Any magnitude at or above the limit?}
+    F -->|Yes| E
+    F -->|No| G[Check cash, stops and other limits]
+    A --> H[Always review existing holdings]
+    H --> I[Keep marks, reached stops and first loss breaches]
+```
+
+Read `reviews[].correlation.pairs` for every holding. The report retains
+the sign. At a limit of 0.80, both +0.80 and −0.80 block the proposal.
+The decision uses the unrounded magnitude. A value near zero describes
+little linear association in this sample. It cannot establish future
+diversification or predict the next price.
+
+| Pair status | Interpretation |
+| --- | --- |
+| `clear` | The absolute Pearson correlation is below the selected limit. Other checks can still prevent sizing. |
+| `limit` | The magnitude reaches the limit. Look for `correlation_limit` in `proposal_reasons`. |
+| `unknown` | No usable estimate. Read the pair's `reason`. A missing coefficient is distinct from zero. |
+
+StockLab freezes the 21 scheduled closes before the quote session and
+uses simple returns between consecutive closes. It requires matching
+issuers, usable adjustments, positive volume and a trading range on
+each date. Flat returns have no measurable correlation. A new revision
+received during the quote session invalidates affected pairs from its
+receipt onward. Repeating an identical observation has no effect.
+The summary reports `limit` first, then `unknown`, then `clear`. Check
+all pairs for simultaneous problems. A changed limit requires a fresh
+review of the full book.
+
+This option applies only to version 2 paper proposals. The historical
+[shared cash](economics.md) and longer holding replays retain their
+signed limit above +0.80 and use 60–126 and 126 returns respectively.
 
 ### Check reported trades against intraday bars
 

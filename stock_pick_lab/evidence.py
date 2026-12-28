@@ -603,6 +603,7 @@ class Evidence:
         self._unresolved_actions = set()
         self._rejected_actions = []
         self.actions = self._visible_actions()
+        self._unadjusted_dividends = set()
         self.bars = self._adjust()
         self._events = [e for e in source.disclosures if e[3] <= self.cutoff]
         from .disclosure_sources import VisibleSources
@@ -746,6 +747,7 @@ class Evidence:
                     bar = history.get(key, {}).get(prior[day])
                     if not bar or bar.close <= action["amount"]:
                         self.blocked[key].append("dividend_reference_missing")
+                        self._unadjusted_dividends.add((key, day))
                         continue
                     discount = Fraction(str(action["amount"])) / Fraction(str(bar.close))
                     changes[key, day] = (1 - discount, 1)

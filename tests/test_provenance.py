@@ -43,7 +43,7 @@ class ImplementationTests(unittest.TestCase):
                     "gross_correction", "gross_metrics", "order_review", "stop_budget", "account_dependence",
                     "omission_metrics", "scenario_overlap", "stop_return_metrics",
                     "market_attribution", "market_conditions", "market_filter", "market_review",
-                    "disclosure_sources", "updates",
+                    "correlation", "disclosure_sources", "updates",
                     "breadth_input", "breadth_fit", "breadth_study", "spaced_alternative",
                     "market_coverage", "outcome_links", "exit_history", "trade_bars", "proposal_volume", "purchase_checks",
                     "screen_forecasts", "slot_screen", "slot_metrics", "slot_review", "slot_marks", "slot_costs", "slot_stress",
