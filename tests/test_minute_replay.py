@@ -133,6 +133,27 @@ class SummaryTests(unittest.TestCase):
         self.assertIsNone(learned["closing_drawdown_pct"])
         self.assertEqual(learned["training"]["unresolved"]["tickers"], [ticker])
 
+    def test_later_halt_keeps_previous_sale_but_withholds_final_account_performance(self):
+        data = demo_panel("us")
+        ticker = data["listings"][0]["ticker"]
+        for bar in data["sessions"][241]["observations"][ticker][112:]:
+            bar[4:6] = [0, None]
+        for strict in (False, True):
+            with self.subTest(strict=strict):
+                report = replay_intraday(data, retry_after_receipt=strict, detail_limit=100)
+                fixed = report["accounts"][0]
+                self.assertEqual((fixed["evaluated_dates"], fixed["counts"]["buy_filled"]), (2, 2))
+                self.assertEqual((fixed["completed"], fixed["wins"], fixed["losses"]), (1, 1, 0))
+                sold, = [event for event in fixed["last_events"]
+                         if event["kind"] == "sell" and event["status"] == "filled"]
+                self.assertEqual(sold["date"], report["test_start"])
+                self.assertGreater(fixed["net_on_sales"], 0)
+                self.assertFalse(fixed["complete"])
+                self.assertEqual(fixed["unresolved"], {"date": data["sessions"][241]["start"][:10],
+                                                       "reason": "open_position", "tickers": [ticker]})
+                for field in ("closing_cash", "return_pct", "closing_drawdown_pct"):
+                    self.assertIsNone(fixed[field])
+
     def test_declared_input_and_order_bytes_change_even_when_cash_does_not(self):
         data = demo_panel("india")
         original = replay_intraday(data, detail_limit=0)

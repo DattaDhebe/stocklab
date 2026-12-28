@@ -15,7 +15,7 @@ _MODULES = (
     "outcome_links", "exit_history", "trade_bars", "proposal_volume", "purchase_checks", "lot_sensitivity",
     "exit_hindsight", "exit_learning", "exit_metrics", "profit_review",
     "screen_forecasts", "slot_screen", "slot_metrics", "slot_review", "slot_marks", "slot_costs", "slot_stress",
-    "entry_history", "entry_review", "quote_disputes",
+    "entry_history", "entry_review", "quote_disputes", "issuer_outcomes", "listing_continuity",
     "action_audit", "action_scenario",
     "article_feed", "collection", "news_import", "stable_input",
     "choice_bounds", "choice_metrics", "choice_screen", "choice_replay", "choice_spacing",

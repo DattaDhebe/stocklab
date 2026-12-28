@@ -45,6 +45,37 @@ def pending(row):
 
 
 class TrialTests(unittest.TestCase):
+    def test_fitting_rate_uses_exact_date_weights_before_classifying_both_cost_cases(self):
+        trial = example()
+        trial["starts"]["calibration"] = day(49)
+        # Exactly one win and one non-win per fitting date. In binary floating
+        # point, summing 49 copies of 1/98 can fall below the inclusive cutoff.
+        trial["rows"] = [r for r in trial["rows"] if not (r["date"] < day(49) and r["ticker"] == "XTKS:002")]
+        for row in list(trial["rows"]):
+            if row["date"] >= day(80):
+                row["net"] = 0.01
+                trial["rows"].append(dict(row, ticker=row["ticker"] + "B"))
+        outer = review_trial(trial)["outer"]
+        self.assertEqual(outer["fit_rate"], 0.5)
+        self.assertTrue(outer["fit_predicts_win"])
+        self.assertEqual(outer["net"]["classification"]["fit_rate_accuracy_pct"], 100)
+        self.assertEqual(outer["double_net"]["classification"]["fit_rate_accuracy_pct"], 0)
+        json.dumps(outer, allow_nan=False)
+
+        # Unequal date sizes now give 1/2 - 1/118261268786360700. The displayed
+        # rate still rounds to 0.5, but the comparison must predict a non-win.
+        for i, offset in enumerate((-1, 8, -28, 56, -70, 56, -28, 8, -1)):
+            template = next(r for r in trial["rows"] if r["date"] == day(i))
+            for j in range(149 + i + offset):
+                trial["rows"].append(dict(template, ticker=f"XTKS:WIN{j}", net=0.01))
+            for j in range(149 + i - offset):
+                trial["rows"].append(dict(template, ticker=f"XTKS:FLAT{j}", net=0))
+        outer = review_trial(trial)["outer"]
+        self.assertEqual(outer["fit_rate"], 0.5)
+        self.assertFalse(outer["fit_predicts_win"])
+        self.assertEqual(outer["net"]["classification"]["fit_rate_accuracy_pct"], 0)
+        self.assertEqual(outer["double_net"]["classification"]["fit_rate_accuracy_pct"], 100)
+
     def test_correctly_predicting_nonwins_cannot_raise_the_hit_rate(self):
         for venue in ("XNAS", "XLON", "XTKS", "NSE"):
             trial = example(venue)

@@ -11,6 +11,7 @@ from bisect import bisect_right
 from collections import Counter, defaultdict
 from collections.abc import Sequence
 from datetime import date
+from fractions import Fraction
 from pathlib import Path
 from statistics import fmean, quantiles
 
@@ -172,6 +173,13 @@ def _weighted(rows):
     return [(r, 1 / (len(counts) * counts[r["date"]])) for r in rows]
 
 
+def _fit_rate(complete):
+    """Keep the normal-cost baseline exact through the classification cutoff."""
+    counts = Counter(row["date"] for row in complete)
+    wins = Counter(row["date"] for row in complete if row["net"] > 0)
+    return sum(Fraction(wins[day], count) for day, count in counts.items()) / len(counts)
+
+
 def _bin(row):
     return min(4, int(5 * row["probability"]))
 
@@ -214,12 +222,13 @@ def _classification(complete, field, constant, wins):
         "true_wins": true_wins, "false_wins": false_wins,
         "missed_wins": wins - true_wins, "true_nonwins": true_nonwins,
         "accuracy_pct": _pct((true_wins + true_nonwins) / n),
-        "fit_rate_accuracy_pct": _pct((wins if constant >= 0.5 else n - wins) / n),
+        "fit_rate_accuracy_pct": _pct((wins if constant >= Fraction(1, 2) else n - wins) / n),
     }
 
 
 def _outer(rows, policy, field, constant):
     complete = _complete(rows)
+    baseline = float(constant)
     dates = defaultdict(list)
     missing = {r["date"] for r in rows if r["state"] != "completed"}
     scores, losses = [], []
@@ -227,7 +236,7 @@ def _outer(rows, policy, field, constant):
         event, p = row[field] > 0, row["probability"]
         scores.append(weight * (p - event)**2)
         losses.append(-weight * math.log(max(1e-15, p if event else 1 - p)))
-        dates[row["date"]].append((p - event)**2 - (constant - event)**2)
+        dates[row["date"]].append((p - event)**2 - (baseline - event)**2)
     deltas = [None if d in missing else fmean(dates[d]) for d in sorted(missing.union(dates))]
     support = _bins(policy, field)
     expected = []
@@ -283,10 +292,11 @@ def review_trial(manifest: dict) -> dict:
     stages, purged, support, partitions, blockers = _preflight(manifest)
     outer = None
     if not blockers:
-        constant = math.fsum(w for r, w in _weighted(_complete(stages["fit"])) if r["net"] > 0)
+        constant = _fit_rate(_complete(stages["fit"]))
         outer = {field: _outer(stages["outer_test"], _complete(stages["policy"]), field, constant)
                  for field in ("net", "double_net")}
-        outer["fit_rate"] = constant
+        outer["fit_rate"] = float(constant)
+        outer["fit_predicts_win"] = constant >= Fraction(1, 2)
     return {
         **_FLAGS, "status": "insufficient_evidence" if blockers else "diagnostic_only",
         **{k: manifest[k] for k in ("format", "trial", "model", "policy", "kind", "as_of",

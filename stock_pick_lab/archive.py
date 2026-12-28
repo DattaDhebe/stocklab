@@ -15,6 +15,7 @@ from .economics import (
     _control_sets,
     _decimal,
     _fill,
+    _IndependentSlots,
     _public_plan,
     _Scenario,
     _size,
@@ -106,7 +107,7 @@ class _CaptureGroup:
                 "selected": self.selected, "abstentions": self.abstentions, **result}
 
 
-def _schedule_step(market, index, period, watch, record, books):
+def _schedule_step(market, index, period, watch, record, books, due=None):
     day = market.sessions[index]
     controls = _control_sets(watch, day)
     by_name = {r["ticker"]: r for r in watch}
@@ -121,16 +122,29 @@ def _schedule_step(market, index, period, watch, record, books):
             raise ValueError("Invalid control selection for scheduled replay")
     history = market.signal_series(index)
     vintage = market.at(index + HORIZON)
-    for scenario in books.values():
-        scenario.step(market, index, period, controls, history, vintage)
+    if due is not None:
+        if vintage.as_of != period[-1] or vintage.cutoff != vintage.standard_decision:
+            raise ValueError("Use the scheduled fifth decision for study outcomes")
+        terminal = vintage.market(market.min_turnover, selector=market.selector)
+    for name, scenario in books.items():
+        plans = scenario.step(market, index, period, controls, history, vintage)
+        if due is not None:
+            # Reuse the same plans and list membership. Only the information
+            # available to grade the fills and the index changes.
+            due[name].settle(terminal, day, period, controls, plans)
+    return vintage
+
+
+def review_archive(market: Market, snapshots: list[Path], *, scheduled: bool = False) -> dict:
+    """Revalidate every explicit input against one market. Report only after all pass."""
+    return _review_archive(market, snapshots, scheduled=scheduled, due_dates=False)
 
 
 @research_arithmetic()
-def review_archive(market: Market, snapshots: list[Path], *, scheduled: bool = False) -> dict:
-    """Revalidate every explicit input against one market. Report only after all pass."""
+def _review_archive(market, snapshots, *, scheduled, due_dates):
     if not 1 <= len(snapshots) <= 10_000:
         raise ValueError("Choose 1 to 10000 snapshots")
-    if type(scheduled) is not bool:
+    if type(scheduled) is not bool or type(due_dates) is not bool or due_dates and not scheduled:
         raise ValueError("Expected a boolean scheduled flag")
     if scheduled and not isinstance(market, EvidenceMarket):
         raise ValueError("Scheduled review requires a dated evidence manifest")
@@ -160,11 +174,15 @@ def review_archive(market: Market, snapshots: list[Path], *, scheduled: bool = F
         records[day]["timing"] = _capture_timing(market, record)
 
     normal, doubled = (_Comparison(market, settings, m) for m in (1, 2))
+    due = None
     if scheduled:
         if settings["limit"] != 3:
             raise ValueError("Scheduled review requires limit 3")
         books = {"normal": _Scenario(normal.terms, settings["capital"]),
                  "doubled": _Scenario(doubled.terms, settings["capital"])}
+        if due_dates:
+            due = {name: _IndependentSlots(case.terms) for name, case in books.items()}
+            due_digest = sha256()
     digest = sha256()
     previous_clock = previous_index = None
     eligible = selected = excluded = abstentions = overlaps = 0
@@ -210,7 +228,12 @@ def review_archive(market: Market, snapshots: list[Path], *, scheduled: bool = F
             chosen = scenario.score(market, day, period, watch, graded["outcomes"])
             group.picks[name].add(chosen, settings["limit"])
         if scheduled:
-            _schedule_step(market, index, period, watch, record, books)
+            terminal = _schedule_step(market, index, period, watch, record, books, due)
+            if due is not None:
+                # Each fixed-width pair binds the witnessed decision and all
+                # inputs visible by its own fifth scheduled decision.
+                due_digest.update(bytes.fromhex(record["record_sha256"]))
+                due_digest.update(bytes.fromhex(terminal.input_id))
 
     report = {
         "context": market.context(), "archive_id": digest.hexdigest(), "implementation": implementation_pin(),
@@ -253,6 +276,17 @@ def review_archive(market: Market, snapshots: list[Path], *, scheduled: bool = F
                 raise ValueError("Scheduled comparison differs from archived outcomes")
             comparison[name] = scenario.report(market.benchmark)
         report["schedule_comparison"] = comparison
+        if due is not None:
+            report["due_date_comparison"] = {
+                **{k: comparison[k] for k in ("policy", "horizon_sessions", "windows", "first_signal",
+                                               "last_window_end", "eligible", "excluded")},
+                "cutoff": "scheduled_fifth_decision", "archive_id": report["archive_id"],
+                "evidence_id": due_digest.hexdigest(),
+                **{name: case.report(market.benchmark) for name, case in due.items()},
+                "scope": "Independent fills and the benchmark use each window's fifth decision. "
+                         "The archive grades those labels at the final study cutoff. "
+                         "Shared cash already uses the scheduled decisions.",
+            }
         report["record_digests"] = {d.isoformat(): records[d]["record_sha256"] for d in sorted(records)}
         report["record_clocks"] = {d.isoformat(): records[d]["captured_utc"] for d in sorted(records)}
         report["warnings"][-1] = (

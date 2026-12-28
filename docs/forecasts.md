@@ -75,6 +75,8 @@ review = lab("review-forecasts", "--evidence", demo["evidence"], "--selector", "
 print(review["reservation_coverage"])
 print(review["disjoint"]["direction"]["normal"]["scored"])
 print(review["disjoint"]["economics_blocked_by"])
+print(review["all"]["listing_continuity"]["rank"]["top_3"])
+print(review["all"]["issuer_outcomes"]["normal"]["rank"]["top_3"])
 ```
 
 The example generates six daily screens on fictional prices. The scores
@@ -82,6 +84,31 @@ alternate between 0.60 and 0.40. Its timestamps are fictional and the
 example trains no model. Try `uk`, `japan` or `india` with a new output
 folder. See [the results guide](shortlist.md) for the difference between a
 correct forecast and a profitable sale.
+
+## Count repeat picks
+
+The fictional US example above has six recorded dates. The `rank`
+list takes up to three scored names per date, including scores below
+0.50. At normal costs the overlapping `all` schedule produces the
+following counts.
+
+```mermaid
+flowchart LR
+    A["12 offers across 6 dates"] --> B["5 distinct listings"]
+    A --> C["5 unfilled"]
+    A --> D["7 completed sales"]
+    D --> E["5 after-cost wins"]
+    D --> F["3 issuers with sales"]
+    F --> G["1 issuer supplied 4 of the 7 sales"]
+```
+
+The win rate is 5/7. Giving each issuer with a sale equal weight
+yields 66.7%. Leaving out each of the three issuers in turn gives
+results ranging from 33.3% to 100%, with as few as three sales left.
+These are overlapping simulations. The primary `disjoint` schedule
+has just one completed sale in this list, so it cannot support that
+comparison. Read [the counting rules](shortlist.md#check-how-often-the-list-changes)
+before interpreting a high win rate.
 
 ## Trace a frozen pick
 
@@ -92,6 +119,7 @@ run the following in the same Python session.
 audit = review["window_audit"]
 last = audit["windows"][-1]
 print(last["signal_date"], last["entry_utc"], last["matures_on"], last["registration"])
+print(last["continuity"])
 for selection in last["selections"]:
     print(selection["ticker"], selection["ranks"], selection["probability"], selection["outcomes"])
 ```

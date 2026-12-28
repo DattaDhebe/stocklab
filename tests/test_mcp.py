@@ -603,6 +603,10 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(tool.annotations.openWorldHint)
             self.assertEqual(tool.inputSchema["properties"], {})
             self.assertIn("window_audit", tool.outputSchema["required"])
+            for field in ("continuity", "listing_continuity", "issuer_outcomes", "omit_one_win_rate_range_pct"):
+                self.assertIn(field, json.dumps(tool.outputSchema))
+            self.assertIn("issuer_outcomes", tool.description)
+            self.assertIsNotNone(expected["window_audit"]["windows"][0]["continuity"])
             Path(demo["evidence"]).write_text("{}")
             (Path(demo["book"]) / "plan.study.json").write_text("{}")
             result = await client.call_tool(tool.name, {})

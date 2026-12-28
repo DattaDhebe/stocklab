@@ -35,6 +35,8 @@ For a corrected headline, compare `pick_stocks(basis="reports", compare_sessions
 - For compressed forecasts report measured savings from `inventory.storage` separately from projected `stored_bytes`. Use the original `reservation_bytes` for study limits. Include receipts and future evidence in the disk budget.
 
 - When `review_forecasts()` is available, trace the original ranks in `window_audit`. Check recording status, fifth-session maturity and the disjoint sample before comparing direction with after-cost wins. Pending picks, missed dates and unsold holdings have no win label. Use the full totals even when detail is limited.
+- Compare `listing_continuity` for `top_1` and `top_3` with `issuer_outcomes` under each cost. Give the distinct issuer count, the largest share of completed sales and the range after omitting one issuer. Check `economics_blocked_by` before quoting rates. Keep overlapping and disjoint samples separate.
+- In a registered study compare `due_date_comparison` with `schedule_comparison`. Explain rows that arrived after their fifth decision, including missing benchmark pairs. Use the funded report for drawdown.
 - For a visual benchmark, the local CLI can produce `stocklab dashboard --demo us` on fictional data. For supplied data use the requested exchange, cutoff and benchmark. Compare normal and doubled costs and note missing windows. Never treat a historical screen as a verified forward result.
 
 Use `call_filter="called"` for the original ranked rise calls. Compare `added`, `retained` and `removed` across two records for the same issuer. Missing records cannot establish a change. Explain how the recorded rank and the latest combined direction differ.

@@ -126,23 +126,24 @@ def _sample(keys, trail, sales, paired):
             **{target: _scores(scores, n) for target, scores in models.items()}}
 
 
-def _omit(sales, settled):
-    """Subtract every sale in the best profitable listing without reallocating the balance."""
+def _omit(sales, settled, *, by_issuer=False):
+    """Subtract a profitable listing or all symbols of a profitable issuer, keeping other fills fixed."""
     result = {"fixed_quantities": True, "removed": None, "remaining_completed": None,
               "remaining_net_pnl": None, "positive_net": None}
     if not settled:
         return result
     totals, counts = defaultdict(Decimal), Counter()
     for (_, ticker, issuer), sale in sales.items():
-        totals[ticker, issuer] += sale["net_pnl"]
-        counts[ticker, issuer] += 1
+        key = issuer if by_issuer else (ticker, issuer)
+        totals[key] += sale["net_pnl"]
+        counts[key] += 1
     best = min(totals, key=lambda k: (-totals[k], k), default=None)
     if best is None or totals[best] <= 0:
         return result
     remaining = len(sales) - counts[best]
     net = sum(totals.values()) - totals[best]
-    return {**result, "removed": {"ticker": best[0], "issuer": best[1], "completed": counts[best],
-                                  "net_pnl": _plain(totals[best])},
+    identity = {"issuer": best} if by_issuer else {"ticker": best[0], "issuer": best[1]}
+    return {**result, "removed": {**identity, "completed": counts[best], "net_pnl": _plain(totals[best])},
             "remaining_completed": remaining, "remaining_net_pnl": _plain(net),
             "positive_net": net > 0 if remaining else None}
 
@@ -179,4 +180,5 @@ def slot_sales(book, forecasts, *, settled=None):
         subset["open_entry_cost"] = _plain(sum((outstanding[k] for k in lower if k in outstanding), Decimal(0)))
         subset["completed_share_pct"] = _ratio(100 * subset["completed"], len(sales))
         return {**all_sales, "settled": settled, "below_top_three": subset,
-                "without_best_listing": _omit(sales, settled)}
+                "without_best_listing": _omit(sales, settled),
+                "without_best_issuer": _omit(sales, settled, by_issuer=True)}

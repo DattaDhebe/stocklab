@@ -25,6 +25,8 @@ from .economics import (
     _terms,
 )
 from .evidence import EvidenceMarket, _require
+from .issuer_outcomes import IssuerOutcomes
+from .listing_continuity import ListingContinuity
 from .replay import _wilson
 
 _ARMS = ("calls", "rank", "trend", "momentum")
@@ -276,11 +278,17 @@ class _Ledger(_Fills):
 class _Schedule:
     def __init__(self):
         self.tally = Counter()
+        self.membership = ListingContinuity(_ARMS)
+        self.first_offers = Counter()
+        self.issuers = {case: {arm: {"top_1": IssuerOutcomes(), "top_3": IssuerOutcomes()} for arm in _ARMS}
+                        for case in _CASES}
         self.offers = {arm: {"mature": 0, "pending": 0} for arm in _ARMS}
         self.direction = {case: {arm: _Directions() for arm in (*_ARMS, "scored")} for case in _CASES}
         self.ledgers = {case: {arm: _Ledger() for arm in _ARMS} for case in _CASES}
 
-    def record(self, size, reservation, mature, *, still_open=False):
+    def record(self, day, watch, reservation, mature, *, still_open=False):
+        change = self.membership.add(day, reservation["shortlists"] if reservation else None, watch)
+        size = len(watch)
         state = "mature" if mature else "pending"
         count = self.tally
         count["sessions"] += 1
@@ -309,6 +317,26 @@ class _Schedule:
                 count["positive_predictions" if p >= .5 else "negative_predictions"] += 1
         for arm, names in reservation["shortlists"].items():
             self.offers[arm][state] += len(names)
+            self.first_offers[arm] += mature and bool(names)
+        return change
+
+    def issuer_report(self, blocked):
+        result = {}
+        for case, arms in self.issuers.items():
+            result[case] = {}
+            for name, depths in arms.items():
+                ledger = self.ledgers[case][name]
+                reports = {key: book.report() for key, book in depths.items()}
+                first, full = reports["top_1"], reports["top_3"]
+                _require(first["offered"] == self.first_offers[name] and full["wins"] == ledger.wins
+                         and all(full[k] == n for k, n in ledger._counts().items())
+                         and all(first[k] <= full[k] for k in ("wins", *ledger._counts())),
+                         "Mismatched issuer outcomes for the original selections")
+                if blocked:
+                    for counts in reports.values():
+                        counts.update(equal_issuer_win_rate_pct=None, omit_one_win_rate_range_pct=None)
+                result[case][name] = reports
+        return result
 
     def coverage(self):
         count = self.tally
@@ -358,8 +386,15 @@ class _Schedule:
                         k: float((books["calls"].net - book.net) / mature)
                         for k, book in rivals.items() if k != "calls"},
                 }
+        continuity = self.membership.report()
+        if continuity is not None:
+            for arm, levels in continuity.items():
+                _require(levels["top_3"]["selected_places"] == sum(self.offers[arm].values())
+                         and levels["top_3"]["recorded_dates"] == count["recorded_sessions"],
+                         "Listing continuity must cover all recorded selections")
         return {
             "coverage": self.coverage(), "offers": self.offers,
+            "listing_continuity": continuity, "issuer_outcomes": self.issuer_report(blocked),
             "direction": {case: {k: scores.report(prior) for k, scores in arms.items()}
                           for case, arms in self.direction.items()},
             "execution_counts": {case: {k: book.counts(recorded_mature) for k, book in books.items()}
@@ -392,10 +427,15 @@ def _grade(market, day, period, watch, reservation, cases, budget, schedules):
             _check_fill(fill, day, period=period, ticker=key, terms=terms, allow_notice=False)
             _check_direction(price, fill)
             outcomes.setdefault(key, {})[case] = (price, fill)
+            won = fill.profit > 0 if fill.status == "completed" else None
             for schedule in schedules:
                 for k in chosen:
                     schedule.direction[case][k].add(p, price)
                     schedule.ledgers[case][k].pair(p, price, fill)
+                    by_depth = schedule.issuers[case][k]
+                    by_depth["top_3"].add(row["issuer"], fill.status, won)
+                    if arms[k][0] == key:
+                        by_depth["top_1"].add(row["issuer"], fill.status, won)
     return outcomes
 
 
@@ -442,15 +482,16 @@ def audit_shortlists(market: EvidenceMarket, schedule: dict[date, dict | None], 
                      and reservation["shortlists"] == freeze_shortlists(watch, reservation["probabilities"]),
                      "Frozen shortlist or paired population changed")
         mature = len(period) == HORIZON
-        for book in books:
-            book.record(len(watch), reservation, mature, still_open=day in open_dates)
+        continuity = combined.record(day, watch, reservation, mature, still_open=day in open_dates)
+        if len(books) == 2:
+            disjoint.record(day, watch, reservation, mature, still_open=day in open_dates)
         outcomes = None
         if reservation is not None and mature:
             outcomes = _grade(market, day, period, watch, reservation, cases, budget, books)
         if _windows is not None:
             _windows.add(index, watch, reservation, outcomes, market=market, cases=cases,
                          mature=mature, disjoint=len(books) == 2,
-                         still_open=day in open_dates)
+                         still_open=day in open_dates, continuity=continuity)
     normal.check(market, None, capital)
     return {
         "policy": POLICY, "horizon_sessions": HORIZON, "slots": _SLOTS, "threshold": .5,
@@ -462,6 +503,7 @@ def audit_shortlists(market: EvidenceMarket, schedule: dict[date, dict | None], 
         "warnings": [
             "Independent hypothetical allocations. No reinvestment, execution authority or verified fills.",
             "Repeated listings and overlapping observations can make Wilson intervals too narrow.",
+            "Continuity compares selections across recorded dates. Issuer counts use mature offers at each cost.",
             "Direction ignores early sales. Only completed simulated fills contribute after-cost wins.",
         ],
     }

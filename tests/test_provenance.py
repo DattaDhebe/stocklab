@@ -135,7 +135,8 @@ class ReplayPinTests(unittest.TestCase):
         path.write_text(json.dumps(old), encoding="utf8")
         original = path.read_bytes()
         with (self.assertRaisesRegex(provenance.ReplayVersionError, "original release"),
-              patch("stock_pick_lab.study.review_archive", side_effect=AssertionError("graded"))):
+              patch("stock_pick_lab.study._review_archive", side_effect=AssertionError("graded")),
+              patch("stock_pick_lab.study._check_receipts", side_effect=AssertionError("verified"))):
             review_study(self.market, path, self.root / "unused.json", [self.record],
                          saved["study_id"], "aa" * 32)
         self.assertEqual(path.read_bytes(), original)

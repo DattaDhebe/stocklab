@@ -11,7 +11,7 @@ from .arithmetic import research_arithmetic
 from .data import Bar
 from .economics import HORIZON, POLICY, _fill, _size, _terms
 from .research import Market
-from .validation import _complete, _digest, _outer, _preflight, _weighted
+from .validation import _complete, _digest, _fit_rate, _outer, _preflight, _weighted
 
 
 def _fixture():
@@ -113,10 +113,10 @@ def run() -> dict:
     fitted = optimize("fit", inputs, 200, 0.1)
     calibrated = optimize("calibration", lambda r: [fitted(r)], 300, 0.01)
     trend = optimize("calibration", lambda r: [inputs(r)[0]], 300, 0.01)
-    constant = fsum(w for r, w in _weighted(stages["fit"]) if r["net"] > 0)
+    constant = _fit_rate(_complete(stages["fit"]))
 
     scores = {}
-    forecasts = {"constant": lambda r: constant, "trend": lambda r: _sigmoid(trend(r)),
+    forecasts = {"constant": lambda r: float(constant), "trend": lambda r: _sigmoid(trend(r)),
                  "logistic": lambda r: _sigmoid(calibrated(r))}
     for name, predict in forecasts.items():
         policy, outer = [[dict(row, probability=predict(row)) for row in stages[k]]

@@ -149,6 +149,15 @@ results under doubled costs and in the later group. Closed sales can
 describe average profit and profit factor during a halt. Full-account
 checks require settlement. Positional results stay separate.
 
+Compare `slot_sales.affordable.without_best_listing` with
+`slot_sales.affordable.without_best_issuer` as a separate sensitivity
+check. For example, a company earns 10 under one ticker and 8 after a
+rename. Another company loses 6. Removing only the first listing leaves
+a gain of 2. Removing the whole issuer leaves a loss of 6. Both checks
+keep the other simulated orders and quantities fixed. The issuer check
+leaves `positive_net` unavailable when no sales remain. The original
+ten review checks still use the listing comparison.
+
 For an agent, pass the same inputs and flags to `stocklab serve` with
 `--horizon-replay`. Omit the dashboard output path. The read-only
 `replay_horizons()` tool reports the configured comparison. Repeated

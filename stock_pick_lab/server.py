@@ -189,7 +189,9 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
             """Trace frozen five-session shortlists and simulated outcomes from the startup book.
 
             Count open, missed and pending signals before quoting disjoint.calls. Separate direction
-            from net wins. Check normal and doubled costs, coverage and limitations. Display filters
+            from net wins. Use listing_continuity to compare the first pick and top three.
+            Check issuer_outcomes for concentration and the range after excluding one issuer.
+            Compare normal and doubled costs, coverage and limitations. Display filters
             leave study totals unchanged. This review cannot verify accuracy or place trades.
             """
             return saved_review

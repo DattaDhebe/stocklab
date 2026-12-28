@@ -9,7 +9,7 @@ import re
 from datetime import UTC, date, datetime
 from pathlib import Path
 
-from .archive import review_archive
+from .archive import _review_archive
 from .arithmetic import checked_float
 from .calendar_receipts import available_by, canonical
 from .economics import FUNDED_POLICY, HORIZON, POLICY, _terms
@@ -204,7 +204,7 @@ def review_study(market: EvidenceMarket, study: Path, receipts: Path, snapshots:
                  and market.evidence.cutoff == market.evidence.standard_decision
                  and market.evidence.cutoff <= datetime.now(UTC), "Use the planned last exit as the cutoff")
         indexes = range(start + 1, end, HORIZON)
-        report = review_archive(market, snapshots, scheduled=True)
+        report = _review_archive(market, snapshots, scheduled=True, due_dates=True)
         _require(report["settings"] == expected["settings"], "Changed study settings")
         _check_receipts(key, digest, _load(receipts)[0], report, market, indexes)
     except (KeyError, TypeError, AttributeError, OverflowError, RecursionError, IndexError):
@@ -217,12 +217,13 @@ def review_study(market: EvidenceMarket, study: Path, receipts: Path, snapshots:
         limits.append("incomplete_decision_coverage")
     for scenario in ("normal", "doubled"):
         comparison = report["schedule_comparison"][scenario]
-        if comparison["top_3"]["unresolved"]:
-            limits.append(f"{scenario}_incomplete_outcomes")
-        if comparison["eligible_pool"]["unresolved"]:
-            limits.append(f"{scenario}_incomplete_controls")
-        if comparison["benchmark"]["total_return_pct"] is None:
-            limits.append(f"{scenario}_incomplete_benchmark")
+        for prefix, view in ((scenario, comparison), (scenario + "_due", report["due_date_comparison"][scenario])):
+            if view["top_3"]["unresolved"]:
+                limits.append(f"{prefix}_incomplete_outcomes")
+            if view["eligible_pool"]["unresolved"]:
+                limits.append(f"{prefix}_incomplete_controls")
+            if view["benchmark"]["total_return_pct"] is None:
+                limits.append(f"{prefix}_incomplete_benchmark")
         if comparison["shared_cash"]["ending_cash"] is None:
             limits.append(f"{scenario}_unknown_funding")
     if not report["normal"]["picks"]["completed"]:

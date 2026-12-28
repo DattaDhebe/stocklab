@@ -556,6 +556,53 @@ class ForecastCapacity(_Report):
     verified_accuracy: Literal[False]
 
 
+class ListingChange(_Fields):
+    retained: int
+    added: int
+    departed: int
+    new_fraction: float | None
+
+
+class ListingTotals(ListingChange):
+    recorded_dates: int
+    selected_places: int
+    compared_dates: int
+    compared_places: int
+    changed_dates: int
+    gap_comparisons: int
+    distinct_listings: int
+    distinct_issuers: int
+
+
+class ForecastChange(_Fields):
+    previous_signal_date: str
+    missed_between: int
+    changes: dict[str, dict[str, ListingChange]]
+
+
+class IssuerCounts(_Fields):
+    offered: int
+    completed: int
+    unfilled: int
+    skipped: int
+    unresolved: int
+    wins: int
+    offered_issuers: int
+    completed_issuers: int
+    largest_completed_count: int
+    largest_completed_share_pct: float | None
+    equal_issuer_win_rate_pct: float | None
+    omit_one_win_rate_range_pct: list[float] | None
+    omit_one_remaining_min: int
+
+
+class ForecastSchedule(_Fields):
+    listing_continuity: dict[str, dict[str, ListingTotals]] | None
+    issuer_outcomes: dict[str, dict[str, dict[str, IssuerCounts]]]
+    economics_blocked_by: list[str]
+    economics: dict | None
+
+
 class ForecastWindow(_Fields):
     signal_date: str
     entry_date: str
@@ -565,6 +612,7 @@ class ForecastWindow(_Fields):
     registration: Literal["open", "missed", "recorded"]
     reservation_id: str | None
     shortlists: dict[str, list[str]] | None
+    continuity: ForecastChange | None
     selections: list[dict]
 
 
@@ -581,8 +629,8 @@ class ForecastReview(_Report):
     evidence_id: str
     reservation_set_id: str
     window_audit: WindowAudit
-    all: dict
-    disjoint: dict
+    all: ForecastSchedule
+    disjoint: ForecastSchedule
     limitations: list[str]
     verified_accuracy: Literal[False]
     verified_forward: Literal[False]

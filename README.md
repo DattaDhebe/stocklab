@@ -101,6 +101,8 @@ Try asking the agent to look for **contradictory signals** before summarizing a 
 | Is today's forecast still due? | Check the [recording deadline](docs/forecasts.md#check-the-next-deadline), next usable decision and dates when past calls can be evaluated. |
 | Could the position have been filled? | Check [lot sizes, limits and costs](docs/economics.md), [issuer notices](docs/notices.md) and unresolved exits. |
 | Did the model add value? | Audit [original predictions](docs/forecasts.md) against simple controls. Compare [profitable fills](docs/shortlist.md) separately from correct price calls. |
+| Did one stock drive the win rate? | [Trace repeat picks](docs/forecasts.md#count-repeat-picks) and see how results change when you leave out each issuer. |
+| Did a late correction change the score? | Compare [prices available on the due date](docs/study.md#compare-prices-at-two-cutoffs) with the final historical review. |
 | How did a saved screen perform? | [Check one decision](docs/snapshots.md#compare-one-economic-screen) against its original pool and benchmark, including missing data and doubled costs. Try [agent prompts in four languages](docs/agents.md#ask-in-your-language). |
 | Would a profit filter help? | [Compare the original picks and two filters](docs/profit.md#test-profit-and-sale-price-together) at normal and doubled costs. Separate changes in the mix of winners from improvements in prediction. |
 | Does the stop look unusually wide? | [Compare the stop with recent volatility](docs/stops.md) and test whether this measurement helped on later sales. |

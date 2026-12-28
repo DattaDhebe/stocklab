@@ -134,7 +134,7 @@ def _book_sales(book):
 
 
 def _summary(rows):
-    """Group by issuer as well as ticker. Distributions can fund a win without a price rise."""
+    """Keep separate fixed-fill contributions for each listing and for each issuer across symbols."""
     contributions = defaultdict(Fraction)
     listings, exits = Counter(), Counter()
     n = wins = losses = rises = 0
@@ -157,6 +157,12 @@ def _summary(rows):
         returns += sale.net_return
     net = gains - lost
     best = min(contributions, key=lambda key: (-contributions[key], key), default=None)
+    issuer_net, issuer_counts = defaultdict(Fraction), Counter()
+    for listing, amount in contributions.items():
+        issuer = listing[1]
+        issuer_net[issuer] += amount
+        issuer_counts[issuer] += listings[listing]
+    best_issuer = min(issuer_net, key=lambda key: (-issuer_net[key], key), default=None)
     return {
         "completed": n, "wins": wins, "losses": losses, "breakeven": n - wins - losses,
         "net_win_rate_pct": 100 * wins / n if n else None, "wilson_95_pct": _wilson(wins, n),
@@ -170,6 +176,10 @@ def _summary(rows):
         "best_listing": ({"ticker": best[0], "issuer": best[1], "completed": listings[best],
                           "net_pnl": _value(contributions[best])} if best else None),
         "net_without_best_listing": _value(net - contributions[best]) if best else None,
+        "best_issuer": ({"issuer": best_issuer, "completed": issuer_counts[best_issuer],
+                         "net_pnl": _value(issuer_net[best_issuer])} if best_issuer else None),
+        "net_without_best_issuer": _value(net - issuer_net[best_issuer]) if best_issuer else None,
+        "completed_without_best_issuer": n - issuer_counts[best_issuer] if best_issuer else 0,
         "exit_counts": dict(sorted(exits.items())),
     }, _Cash(net, fees)
 

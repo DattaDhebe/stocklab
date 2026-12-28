@@ -171,7 +171,11 @@ equity. `turnover_pct` sums gross purchases and sales over starting cash.
   `bridge` separates removed, shared and added sales. Their signed changes
   sum to confirmed minus original proceeds after costs. Check
   `shared_changes` for differences in quantities, timing and exit reasons.
-  Check `net_without_best_listing` for dependence on one issuer and listing.
+  Compare `net_without_best_listing` with `net_without_best_issuer`.
+  The latter groups all symbols of one issuer, including renamed
+  stocks. Inspect `completed_without_best_issuer` before interpreting
+  the remaining net cash. Zero remaining sales give no evidence about
+  other companies.
 
 ## Stress the same comparison
 

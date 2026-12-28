@@ -94,6 +94,21 @@ class PendingExitTests(unittest.TestCase):
         self.assertEqual(result.available, START + timedelta(minutes=153))
         self.assertEqual([e["reason"] for e in result.events if e["signal"] == 115], ["slot_busy"])
 
+    def test_unresolved_second_purchase_keeps_the_first_sale_and_its_receipt(self):
+        first = {112: observed(high=111)}
+        stalled = {**first, **{i: observed(volume=0) for i in range(122, 150)}}
+        for strict in (False, True):
+            with self.subTest(strict=strict):
+                closed = simulate(first, reserve=10, strict=strict)
+                day = simulate(stalled, signals=(105, 115), reserve=10, strict=strict)
+                self.assertEqual([sale.net for sale in closed.sales], [500 * TICK])
+                self.assertEqual(day.sales, closed.sales)
+                self.assertEqual(day.unresolved, [STOCK])
+                buys = [e for e in day.events if e["kind"] == "buy" and e["status"] == "filled"]
+                self.assertEqual([e["signal"] for e in buys], [105, 115])
+                self.assertEqual(day.cash, closed.cash - buys[1]["quantity"] * buys[1]["price"])
+                self.assertGreater(day.available, closed.available)
+
     def test_a_changed_refusal_or_purchase_cannot_credit_another_lot(self):
         changes = {112: observed(high=112), 122: observed(low=94, volume=1), 123: observed(118),
                    124: observed(121)}

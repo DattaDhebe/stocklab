@@ -23,6 +23,40 @@ def sale(offset, net, charges=".5", *, ticker="XNAS:A", issuer="ALPHA", reason="
 
 
 class HorizonAccountMetricsTests(unittest.TestCase):
+    def test_issuer_contribution_follows_a_rename_but_keeps_a_reassigned_ticker_separate(self):
+        rows = [sale(0, "10", ticker="XNAS:OLD"), sale(7, "8", ticker="XNAS:NEW"),
+                sale(14, "-6", ticker="XNAS:OLD", issuer="BETA")]
+        report = sales_summary(rows)
+        self.assertEqual(report["net_without_best_listing"], 2)
+        self.assertEqual(report["best_issuer"], {"issuer": "ALPHA", "completed": 2, "net_pnl": 18.})
+        self.assertEqual(report["net_without_best_issuer"], -6)
+        self.assertEqual(report["completed_without_best_issuer"], 1)
+        self.assertEqual(report, sales_summary(rows[::-1]))
+
+    def test_issuer_ties_and_residuals_are_exact_before_display(self):
+        rows = [sale(0, "5", ticker="XNAS:Z"), sale(7, "-1", ticker="XNAS:Y"),
+                sale(14, "4", ticker="XNAS:A", issuer="BETA"),
+                sale(21, "-3.999999999999999999999999999999", issuer="OTHER")]
+        with localcontext(prec=2) as hostile:
+            hostile.traps[Inexact] = True
+            report = compare_sales([], rows)["added"]
+        self.assertEqual(report["best_issuer"]["issuer"], "ALPHA")
+        self.assertEqual(report["completed_without_best_issuer"], 2)
+        self.assertEqual(report["net_without_best_issuer"], 1e-30)
+        # An actual difference below display precision still resolves the tie.
+        rows[2] = sale(14, "4.000000000000000000000000000001", issuer="BETA")
+        self.assertEqual(sales_summary(rows)["best_issuer"]["issuer"], "BETA")
+
+    def test_an_empty_or_single_issuer_account_has_no_remaining_sales(self):
+        empty = sales_summary([])
+        self.assertIsNone(empty["best_issuer"])
+        self.assertIsNone(empty["net_without_best_issuer"])
+        self.assertEqual(empty["completed_without_best_issuer"], 0)
+        for amount in ("2", "-2"):
+            report = sales_summary([sale(0, amount), sale(7, amount, ticker="XNAS:B")])
+            self.assertEqual(report["best_issuer"]["completed"], 2)
+            self.assertEqual((report["completed_without_best_issuer"], report["net_without_best_issuer"]), (0, 0.))
+
     def test_removing_a_contributor_and_removing_only_a_profit(self):
         from stock_pick_lab.horizon_account_metrics import concentration
 

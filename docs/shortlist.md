@@ -45,6 +45,60 @@ fifth session. Empty, missed and stopped windows occupy the same span.
 `all` also includes overlapping windows. The two schedules share evidence.
 Never pool them or add results across lists and cost assumptions.
 
+## Check how often the list changes
+
+Compare `listing_continuity.rank.top_1` and `listing_continuity.rank.top_3`
+within either schedule. The same fields exist for `calls`, `trend` and
+`momentum`. Both cost scenarios use the same selections. Every
+recorded place counts, including pending and subsequently unfilled
+offers. With no recorded dates, `listing_continuity` is null.
+
+StockLab pairs the exchange-qualified ticker with its issuer at the
+original decision. A renamed stock can count as two listings for one
+issuer. A symbol reassigned to another company starts a new listing.
+The record ID changes with the date and never identifies a company.
+
+| Previous list | Current list | Retained | Added | Departed | New fraction |
+| --- | --- | ---: | ---: | ---: | ---: |
+| A, B, C | B, A, C | 3 | 0 | 0 | 0 |
+| B, A, C | A, D | 1 | 1 | 2 | 1/2 |
+| A, D | Empty | 0 | 0 | 2 | Unavailable |
+
+In the first row the leader changed and the three names stayed the
+same. In the second, only two names qualified. Divide additions by
+the **current** number of places. The aggregate `new_fraction` uses
+total additions divided by `compared_places`. The first recorded list
+counts toward `selected_places` and distinct names only. A recorded
+abstention is an observed empty list.
+
+Each schedule compares consecutive recorded decisions within that
+schedule. A missed decision leaves a gap. Check `gap_comparisons` for
+the number of comparisons across gaps. Each displayed window shows
+`continuity` against the preceding recorded decision in `all`, even
+if that decision falls outside the display limit. Check
+`previous_signal_date` and `missed_between`. Missing, open and first
+recorded dates have no comparison.
+
+### Check dependence on one issuer
+
+Read `issuer_outcomes.normal.calls.top_3` alongside `doubled` on the
+same schedule. Only mature offers enter these counts. Check the
+completed, skipped, unfilled and unresolved counts before comparing
+the number of issuers offered with the number that supplied sales.
+
+- `largest_completed_share_pct` measures the largest issuer's share of
+  completed sales by count. `equal_issuer_win_rate_pct` averages each
+  issuer's net win rate with one vote per issuer with completed sales.
+- `omit_one_win_rate_range_pct` removes each issuer's completed sales
+  in turn and gives the lowest and highest remaining win rates.
+  `omit_one_remaining_min` is the smallest remaining sale count. The
+  range needs two issuers with completed sales. Both win statistics
+  are unavailable while the schedule's economics are blocked.
+
+The calculation keeps every other fill fixed. It measures sensitivity
+to concentration. It cannot establish independence, estimate cash
+turnover or replace a funded portfolio replay.
+
 ## Read a result
 
 Start with `disjoint.coverage` for the number of mature, missed and

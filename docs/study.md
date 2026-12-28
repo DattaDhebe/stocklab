@@ -118,6 +118,32 @@ the separate `shared_cash` report for funded exposure and drawdown. A
 higher hit rate can still accompany losses. Inspect the uncertainty and
 dependent observations before drawing conclusions.
 
+## Compare prices at two cutoffs
+
+Suppose the fifth session ends on Friday. A corrected closing price
+arrives on Monday, before the end of a longer study. Which price
+should a reader expect to see?
+
+| Output under `normal` or `doubled` costs | Evidence used for the sale and benchmark |
+| --- | --- |
+| `due_date_comparison` | Prices available by that window's scheduled fifth decision. Friday's first price remains in the example. |
+| `schedule_comparison` independent positions | Prices available by the final study decision. This includes Monday's correction. |
+| `schedule_comparison` shared cash | The original funded simulation using scheduled decisions. Use this for exposure and drawdown. |
+
+Both independent views keep the original signals, quantities planned
+under each cost schedule, and matched controls. If the first usable
+price arrives late, the earlier comparison can remain unresolved.
+Look for `normal_due_incomplete_outcomes`, `normal_due_incomplete_controls`
+and `normal_due_incomplete_benchmark`, and their doubled-cost equivalents.
+Compare `comparisons.top_3.benchmark.matched_windows` and
+`excluded_windows` before interpreting any change in excess returns.
+
+`due_date_comparison.evidence_id` binds every original snapshot to
+the evidence visible at its fifth decision, in schedule order. The
+identifier can change when an observation reaches a later window even
+if the earlier simulated sale stays the same. A standalone archive
+review has no registered study schedule and omits this extra view.
+
 The result keeps `verified_forward` and `verified_accuracy` false. The witness
 acknowledges the plan and original screens only. Check outcome prices and
 settlement receipts separately, including after the last capture. Signed

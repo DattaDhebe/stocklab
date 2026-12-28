@@ -1358,20 +1358,17 @@ _SLOTS = {"top_1": 1, "top_3": 3, "trend_1": 1, "trend_3": 3,
           "random_1": 1, "random_3": 3, "eligible_pool": None}
 
 
-class _Scenario:
-    def __init__(self, terms, capital):
+class _IndependentSlots:
+    """Compare frozen plans and controls against one outcome vintage per window."""
+
+    def __init__(self, terms):
         self.terms = terms
-        self.portfolio = _Portfolio(capital)
         self.books = {name: _Stats() for name in _SLOTS}
         self.cash = []
         self.index = []
 
-    def step(self, market, index, period, selections, signals, vintage):
+    def settle(self, market, day, period, selections, plans):
         terms = self.terms
-        day = market.sessions[index]
-        budget = self.portfolio.initial / 10
-        plans = [_size(market, row, day, terms, budget) for row in selections["eligible_pool"]]
-        self.portfolio.step(market, index, period, selections["top_3"], terms, signals, vintage)
         fills = {p["ticker"]: _fill(market, p, day, period, terms) for p in plans}
         for key, fill in fills.items():
             _check_fill(fill, day, period=period, ticker=key, terms=terms, allow_notice=False)
@@ -1414,8 +1411,25 @@ class _Scenario:
             **{name: {**book.report(), "unselected": eligible - book.states.total()}
                for name, book in self.books.items()},
             "cash": _path(self.cash), "benchmark": _path(self.index) if benchmark else None,
-            "comparisons": comparisons, "shared_cash": self.portfolio.report(),
+            "comparisons": comparisons,
         }
+
+
+class _Scenario(_IndependentSlots):
+    def __init__(self, terms, capital):
+        super().__init__(terms)
+        self.portfolio = _Portfolio(capital)
+
+    def step(self, market, index, period, selections, signals, vintage):
+        day = market.sessions[index]
+        budget = self.portfolio.initial / 10
+        plans = [_size(market, row, day, self.terms, budget) for row in selections["eligible_pool"]]
+        self.portfolio.step(market, index, period, selections["top_3"], self.terms, signals, vintage)
+        self.settle(market, day, period, selections, plans)
+        return plans
+
+    def report(self, benchmark):
+        return {**super().report(benchmark), "shared_cash": self.portfolio.report()}
 
 
 @research_arithmetic()

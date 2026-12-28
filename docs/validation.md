@@ -89,6 +89,12 @@ Both percentages give each completed fill one vote. If every sale loses money,
 a model predicting only non-wins has perfect classification accuracy and a
 zero hit rate. The threshold has no effect on selection or calibration.
 
+Use `outer.fit_predicts_win` for the baseline's decision. StockLab
+averages the fitting dates' exact win fractions before comparing the
+result with one half. A tie predicts a win. A value just below one half
+can also display as `0.5` in `outer.fit_rate` after rounding. Both cost
+scenarios use the same original decision.
+
 Paired intervals use 300 circular moving-block bootstrap draws for each of
 5, 10 and 20 consecutive **observed decision dates** with seeds 1729 plus
 block length. The 95% percentile intervals require 80 complete dates and no

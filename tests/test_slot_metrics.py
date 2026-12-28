@@ -43,6 +43,39 @@ def metrics(*args, **kwargs):
 
 
 class SlotMetricsTests(unittest.TestCase):
+    def test_issuer_omission_follows_a_rename_and_keeps_the_next_owner_of_the_old_symbol(self):
+        rows = [sale(0, "OLD", "10", issuer="ALPHA"), sale(9, "NEW", "8", issuer="ALPHA"),
+                sale(20, "OLD", "-6", issuer="BETA")]
+        result = metrics(*sample(rows), settled=True)
+        self.assertEqual(result["without_best_listing"]["remaining_net_pnl"], "2")
+        self.assertTrue(result["without_best_listing"]["positive_net"])
+        self.assertEqual(result["without_best_issuer"], {
+            "fixed_quantities": True, "removed": {"issuer": "ALPHA", "completed": 2, "net_pnl": "18"},
+            "remaining_completed": 1, "remaining_net_pnl": "-6", "positive_net": False})
+
+    def test_issuer_ties_use_the_identifier_and_preserve_small_cash_remainders(self):
+        rows = [sale(0, "Z", "5", issuer="ALPHA"), sale(9, "Y", "-1", issuer="ALPHA"),
+                sale(20, "A", "4", issuer="BETA"), sale(30, "B", "-3.999999999999999999999999999999")]
+        account, forecasts = sample(rows)
+        with localcontext(prec=3) as hostile:
+            hostile.traps[Inexact] = True
+            result = metrics(account, forecasts, settled=True)
+        self.assertEqual(result["without_best_listing"]["removed"]["ticker"], "XTEST:Z")
+        review = result["without_best_issuer"]
+        self.assertEqual(review["removed"], {"issuer": "ALPHA", "completed": 2, "net_pnl": "4"})
+        self.assertEqual(Decimal(review["remaining_net_pnl"]), Decimal("1e-30"))
+        self.assertTrue(review["positive_net"])
+
+    def test_issuer_omission_needs_settlement_a_positive_contributor_and_other_sales(self):
+        rows = [sale(0, "OLD", "10", issuer="ONE"), sale(9, "NEW", "-3", issuer="ONE")]
+        sole = metrics(*sample(rows), settled=True)["without_best_issuer"]
+        self.assertEqual((sole["remaining_completed"], sole["remaining_net_pnl"]), (0, "0"))
+        self.assertIsNone(sole["positive_net"])
+        for trades, settled in (([], True), (rows[1:], True), (rows, False)):
+            review = metrics(*sample(trades), settled=settled)["without_best_issuer"]
+            self.assertEqual(review, {"fixed_quantities": True, "removed": None, "remaining_completed": None,
+                                      "remaining_net_pnl": None, "positive_net": None})
+
     def test_chart_checks_purchases_and_after_cost_win_rate(self):
         from stock_pick_lab.horizon_account_metrics import sales_summary
         from stock_pick_lab.order_dashboard import _sales, _slot_panel

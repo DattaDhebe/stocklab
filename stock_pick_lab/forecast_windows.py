@@ -90,7 +90,7 @@ class WindowAudit:
         self.next_disjoint = 0
         self.last = -1
 
-    def add(self, index, watch, reservation, grades, *, market, cases, mature, disjoint, still_open):
+    def add(self, index, watch, reservation, grades, *, market, cases, mature, disjoint, still_open, continuity):
         day, entry, end = (self.days[index + offset] for offset in (0, 1, HORIZON))
         decision = self.calendar[day].decision
         opening, maturity = self.calendar[entry].opening, self.calendar[end].decision
@@ -118,6 +118,7 @@ class WindowAudit:
             "mature": mature, "disjoint": disjoint, "watch": len(watch), "scored": score_count,
             "abstentions": len(watch) - score_count if score_count is not None else None,
             "shortlists": reservation["shortlists"] if reservation else None,
+            "continuity": continuity,
             "selections": _selections(watch, reservation, grades, mature, maturity, self.cutoff,
                                       market=market, day=day, period=self.days[index + 1:index + HORIZON + 1],
                                       cases=cases),

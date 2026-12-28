@@ -229,6 +229,14 @@ new evidence arrives. The client cannot change the book or recording dates.
 > signals. Did any correct price calls lose money? Show the stop, simulated
 > sale, costs and missing outcomes. Compare the two fee assumptions.
 
+> Did the first pick keep changing while the top three stayed the same?
+> Compare the number of offers with the number of distinct issuers.
+> How much does the win rate depend on one company? Show the smallest
+> remaining sample when you leave out one issuer at a time.
+
+See [repeat picks](forecasts.md#count-repeat-picks) for the fields
+and a worked example.
+
 The [offline dashboard](dashboard.md) compares the historical screen with
 its controls. Use the CLI to write the report. The server has no file-writing tool.
 
