@@ -298,6 +298,8 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
 
             Compare original terminal evidence with later corrections. Report pending observations,
             full-path exclusions, profitable fills and benchmark matches under both cost assumptions.
+            Compare first_per_issuer with all offers and paired_advantage_pp with zero on each target.
+            Show unresolved bounds, scored counts and overlap before interpreting a difference.
             Inspect walk_forward for prior error corrections, training dates and matched sales.
             If peer_momentum is present, compare adjusted subsets with their original forecasts.
             If rsi_momentum is present, compare matched profit and direction errors with the score correction.

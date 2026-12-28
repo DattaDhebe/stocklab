@@ -308,6 +308,15 @@ computes the report once at startup. Restart after updating the evidence.
 > attempted exits were blocked? Did any later corrections change the
 > sample? Show the doubled-cost result and explain what remains unknown.
 
+To [check for repeated picks](horizons.md#check-whether-repeat-picks-matter),
+use the same report.
+
+> Compare all offers with the first forecast per issuer for each holding
+> period. How many repeats did you remove? Show the net profit model's
+> accuracy and the accuracy of always predicting no gain on the same
+> sales. Could unresolved exits reverse the difference? Keep price rises,
+> profitable sales and forecast accuracy separate.
+
 To [compare estimates learned from earlier errors](horizons.md#learn-from-earlier-forecast-errors),
 ask the following with the same tool enabled.
 

@@ -1280,6 +1280,73 @@ paired sales regardless of the account selected above. Lower Brier scores mean s
 A dash means no paired sales.</p><div class="stop-grid">{cards}</div>{note}</section>"""
 
 
+_ISSUER_STYLE = """
+.issuer-chart{margin:18px 0}
+.issuer-chart .grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,330px),1fr));margin-bottom:0}
+.issuer-chart .grid>div{padding:16px;background:#f1f5fc;border-radius:13px}
+.issuer-chart h3{margin:0 0 12px}
+.issuer-chart .line b{color:#173d97}
+.issuer-chart .hint{margin:0 0 15px}
+.issuer-chart .hint:last-child{margin-bottom:0}
+.issuer-scale{position:relative;background:#dce6f2;height:8px;border-radius:6px;margin:14px 7px 10px}
+.issuer-scale::before{content:"";position:absolute;top:-5px;left:50%;height:18px;border-left:1px solid #415474}
+.issuer-range,.issuer-dot{position:absolute;border-radius:9px}
+.issuer-range{top:1px;height:6px;min-width:2px;background:#5279bd}
+.issuer-dot{top:50%;width:16px;height:16px;transform:translate(-50%,-50%);background:#122c54;border:2px solid white}
+@media print{.issuer-scale{print-color-adjust:exact;-webkit-print-color-adjust:exact}}
+"""
+
+
+def _issuer_row(label, sample):
+    score = sample["original"]["normal"]["all"]["profit_forecast"]
+    n = _count(score["scored"])
+    missing = _count(score["unresolved_predictions"])
+    margin = _count(score["correct"], n) - _count(score["always_negative_correct"], n)
+    point = score["paired_advantage_pp"]
+    bounds = score["paired_advantage_bounds_pp"]
+    if (n + missing != _count(score["predictions"]) or (point is None) != (n == 0)
+            or (bounds is None) != (n + missing == 0)):
+        raise ValueError("Inconsistent profit prediction counts")
+    marks, measured, interval = "", "Unmeasured", "No predictions"
+    if bounds is not None:
+        if not isinstance(bounds, list) or len(bounds) != 2 or any(
+                type(v) not in (float, int) or not -100 <= v <= 100 for v in bounds):
+            raise ValueError("Invalid paired accuracy bounds")
+        low, high = bounds
+        if low > high:
+            raise ValueError("Reversed paired accuracy bounds")
+        interval = _number(low, signed=True) + " to " + _number(high, signed=True, suffix=" pp")
+        marks = f'<i class="issuer-range" style="left:{50 + low/2:.5f}%;width:{(high-low)/2:.5f}%"></i>'
+    if point is not None:
+        if type(point) not in (float, int) or not low <= point <= high or point != 100 * margin / n:
+            raise ValueError("Inconsistent paired accuracy difference")
+        measured = _number(point, signed=True, suffix=" pp")
+        marks += f'<i class="issuer-dot" style="left:{50 + point/2:.5f}%"></i>'
+    return f"""<div class="line"><strong>{escape(label)}</strong><b>{measured}</b></div>
+<div class="issuer-scale" aria-hidden="true">{marks}</div>
+<p class="hint">{n:,} scored · {missing:,} unresolved · {interval}</p>"""
+
+
+def _issuer_chart(report):
+    cards = []
+    for name, length in (("swing", 15), ("positional", 90)):
+        section = report[name]
+        if type(section["horizon_sessions"]) is not int or section["horizon_sessions"] != length:
+            raise ValueError("Expected the original replay horizon")
+        full = _issuer_row("All offers", section)
+        first = _issuer_row("First per issuer", section["first_per_issuer"])
+        cards.append(f"<div><h3>{_name(name)}</h3>{full}{first}</div>")
+    return f"""<section class="issuer-chart"><div class="line"><h2>Do repeat offers change the result?</h2>
+<span class="pill">Normal costs · Original evidence</span></div>
+<p>Profit forecast accuracy minus the accuracy of always predicting no net gain, in percentage points (pp).
+Each offer uses its own budget. These results cover all dates across the original top three.</p>
+<p>First per issuer skips repeat offers through the scheduled end, even if the first purchase never filled.</p>
+<div class="grid">{''.join(cards)}</div>
+<p class="hint">Each scale runs from −100 to +100 pp. A dot right of center favors the forecast.
+The blue line shows possible differences if unresolved predictions settle or remain unscored.
+Only completed sales with forecasts contribute to the dot.</p></section>"""
+
+
 def _page(report):
     funded, context = report["funded"], report["context"]
     cases = funded["scenarios"]
@@ -1314,6 +1381,9 @@ def _page(report):
         style += _LOT_STYLE
     if any(case.get("action_audit") for case in cases):
         style += _ACTION_STYLE
+    if any("first_per_issuer" in report.get(k, {}) for k in ("swing", "positional")):
+        panels += _issuer_chart(report)
+        style += _ISSUER_STYLE
     if report.get("stop_review") is not None:
         panels += _stop_comparison(report)
     if report.get("recency_review") is not None:

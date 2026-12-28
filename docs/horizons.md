@@ -391,6 +391,73 @@ unfilled entries, unavailable paths and pending windows. Show those
 counts alongside the bounds. These scenarios are descriptive and do
 not provide a confidence interval or independent validation.
 
+## Check whether repeat picks matter
+
+A company can appear on a shortlist for several days during one price
+move. Compare the full replay with `first_per_issuer` to see how much
+those repeat picks affect the result. Every replay includes this view,
+even with `--detail-limit 0`.
+
+| Session after first offer | 15-session view | 90-session view |
+| ---: | --- | --- |
+| 0 | Keep the first offer | Keep the first offer |
+| 15 | Skip the repeat on the final day | Skip the repeat |
+| 16 | Keep a new offer | Skip the repeat |
+
+The table follows one fictional issuer with offers on just these dates.
+StockLab uses the issuer identity across ticker changes and year ends.
+Each reservation lasts through the scheduled final session, even when
+the entry fails, the model abstains or the position exits early. Skipped
+repeats never extend it. A missing end on the frozen calendar blocks
+later offers for that issuer and horizon. `unknown_release_overlaps`
+counts those repeats within `overlapping`. Other issuers can still overlap.
+
+Try this with `report` from the [fictional replay](#replay-the-original-ranked-stocks).
+Selection happens before checking prices, costs or whether the filter
+kept the offer. The same `selection_digest` applies to both cost cases
+and both data vintages. Training, the full replay and the funded accounts
+continue to use their original rules.
+
+For a chart, add `--funded-horizons --order-review --order-dashboard first.stocklab.html`
+to `replay-horizons` and open the new file. The **Do repeat offers change
+the result?** panel compares profit forecasts at normal costs using the
+original evidence. Its dots and ranges stay fixed when you switch the
+account above. Use the JSON report below to check doubled costs.
+
+```python
+for name in ("swing", "positional"):
+    full = report[name]
+    first = full["first_per_issuer"]
+    print(name, first["reservations"], "retained", first["overlapping"], "repeats")
+    for label, sample in (("full", full), ("first", first)):
+        view = sample["original"]
+        print(label, sample["pending"], "pending", sample["outside_calendar"],
+              "outside calendar", view["excluded_paths"], "excluded paths")
+        for cost in ("normal", "doubled"):
+            result = view[cost]["all"]
+            p = result["profit_forecast"]
+            print(cost, result["states"], p["scored"], "scored",
+                  p["accuracy_pct"], p["always_negative_accuracy_pct"],
+                  p["paired_advantage_pp"], p["paired_advantage_bounds_pp"])
+```
+
+Read `paired_advantage_pp` as the difference in percentage points between
+the model and a constant negative prediction on the **same scored sales**.
+For example, six correct predictions out of ten trail a baseline of seven
+correct by ten points. The baseline predicts no net profit for
+`profit_forecast` and no price rise for `sale_rise_forecast`. Each model
+makes a positive call at an exact probability of 0.5 or higher.
+
+The paired bounds allow each unresolved forecast to become a positive
+outcome, a negative outcome or no graded sale. Only the
+`unresolved_positive_calls` can change which side gets more predictions
+right. When both sides predict no gain, a completed sale can still
+change the denominator. Without scored sales, the observed advantage
+is unknown. Bounds of `[0, 0]` alone can simply mean the two forecasts
+always agree. These scenarios exclude pending windows, missing paths
+and abstentions. They measure sensitivity to missing labels, separate
+from sampling uncertainty and after-cost profitability.
+
 ## Test market and peer momentum
 
 Can a stock's recent peers improve its probability estimates beyond the
