@@ -8,6 +8,8 @@ license: MIT
 
 Use the connected StockLab tools for research only. Never place trades, request brokerage credentials, or imply a promised return. If the tools are missing, say which connection is needed. Never fabricate results.
 
+With `--rank-review --release-before YYYY-MM-DD` in a historical replay, inspect `replay_horizons().rank_review`. Compare `purchase.mean_cash` with direction order, uniform selection and cash. Give the complete and incomplete date counts, overlapping windows, bounds and both costs. Distinguish dates containing a winner from winning fills and quote the completed denominator. Explain replacements using `details[].listings`. Flag reconstructions below third and keep isolated orders separate from portfolio performance.
+
 For a corrected headline, compare `pick_stocks(basis="reports", compare_sessions=1)` with the combined screen. Show the two news counts, means and lost signals. A lost signal alone cannot distinguish a withdrawal from expiry. Check the dated evidence before attributing the change. Use only supplied scores. The local `import-news` command prepares evidence outside the read-only server.
 
 1. Check `data_health()` and `market_overview()`. State the venue, decision time, selector, price units and benchmark. Label synthetic observations. Distinguish supplied coverage from the whole exchange. Withhold a current assessment on stale or incomplete data. Keep venues and currencies separate.

@@ -304,9 +304,16 @@ def replay_sale(view, row, signal, period, terms, capital, levels, *, retry_afte
     return _simulate(view, row, signal, period, terms, capital, levels, retry_after_receipt=retry_after_receipt)
 
 
-def _simulate(view, row, signal, period, terms, capital, levels, *, interrupt_at=None, retry_after_receipt=False):
+def _simulate(view, row, signal, period, terms, capital, levels, *, interrupt_at=None, retry_after_receipt=False,
+              reservation=None):
     """Keep the full maturity clock even if an audit stops before a particular session."""
-    position = _Position(view, row, signal, period, terms, capital, levels, retry_after_receipt=retry_after_receipt)
+    quantity = None
+    if reservation is not None:
+        from .horizon_position import _check_reservation
+        _check_reservation(row, terms, reservation, levels)
+        capital, quantity = reservation["reserved"], reservation["quantity"]
+    position = _Position(view, row, signal, period, terms, capital, levels, retry_after_receipt=retry_after_receipt,
+                         fixed_quantity=quantity)
     if terms.bps is None:
         return position.end("costs_unknown")
     if position.stop < position.price * Fraction(9, 10):
@@ -323,6 +330,8 @@ def _simulate(view, row, signal, period, terms, capital, levels, *, interrupt_at
         if result := position.session(previous, day, day == period[0], day == period[-1]):
             if result["status"] == "completed":
                 from .sale_integrity import verify_sale
+                _require(quantity is None or result["quantity"] == position.fixed_quantity,
+                         "Purchase differs from the adjusted reservation")
                 verify_sale(position, result, period)
             return result
         previous = day

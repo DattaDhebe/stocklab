@@ -11,6 +11,10 @@ weekend. Choose a date after the first planned signal and no later than
 the last session of the original study calendar. Pick the boundary
 before studying the results.
 
+With `--rank-review`, the same boundary also separates the
+[top-three comparison](rank_review.md). Its order simulations have
+independent budgets. Use the funded report for shared portfolio results.
+
 ## Try the offline dashboard
 
 After [installation](../README.md), run the example in a new directory.

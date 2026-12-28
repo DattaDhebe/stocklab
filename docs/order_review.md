@@ -7,6 +7,9 @@ benchmark and see whether a revised return estimate changed the outcome.
 
 ## Open the order dashboard
 
+To see how moving the ranking step changes the three selections,
+try the [full screen example](rank_review.md) with the same dashboard.
+
 Use a checkout with the order review installed. Run
 `python -m pip install ".[mcp]"` from the checkout, then run this Python
 example in an empty directory.

@@ -719,6 +719,88 @@ class ReleaseReview(_Fields):
     trading_authority: Literal[False]
 
 
+class RankArms(_Fields):
+    chosen: float | None
+    reference: float | None
+    uniform: float | None
+    cash: float | None
+
+
+class RankComparison(_Fields):
+    dates: int
+    listings: int
+    changed_dates: int
+    choice_dates: int
+    complete_dates: int
+    incomplete_dates: int
+    mean_cash: RankArms
+    winner_frequency: RankArms
+    winner_bounds: dict[str, list[float]] | None
+
+
+class RankSales(_Fields):
+    offers: int
+    empty_slots: int
+    completed: int
+    no_fill: int
+    unknown: int
+    wins: int
+    rises: int
+    net_win_rate_pct: float | None
+    wilson_95_pct: list[float] | None
+    mean_net_per_sale: float | None
+    profit_factor: float | None
+    mean_cash_per_slot: float | None
+
+
+class RankBenchmark(_Fields):
+    dates: int
+    missing_index: int
+    budget_per_slot: float
+    mean_index_return_pct: float | None
+    mean_excess_pp: RankArms
+
+
+class RankCase(_Fields):
+    ranking: RankComparison
+    purchase: RankComparison
+    sales: dict[str, RankSales]
+    paired_benchmark: dict[str, RankBenchmark]
+    checks: dict[str, bool | None]
+
+
+class RankPeriod(_Fields):
+    recorded_dates: int
+    mature_dates: int
+    pending_dates: int
+    outside_calendar_dates: int
+    normal: RankCase
+    doubled: RankCase
+
+
+class RankHorizon(_Fields):
+    horizon_sessions: Literal[15, 90]
+    status: Literal["failed", "insufficient_evidence", "met_in_sample"]
+    recorded_dates: int
+    withheld_dates: int
+    released: RankPeriod
+    later: RankPeriod
+
+
+class RankReview(_Fields):
+    method: Literal["full-screen-profit-rank-v1"]
+    before: str
+    currency: str
+    selection_id: str
+    review_id: str
+    swing: RankHorizon
+    positional: RankHorizon
+    verified_accuracy: Literal[False]
+    verified_forward: Literal[False]
+    automatic_promotion: Literal[False]
+    trading_authority: Literal[False]
+
+
 class ProfitPeriods(_Fields):
     all: dict
     main: dict

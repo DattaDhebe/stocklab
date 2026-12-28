@@ -354,7 +354,16 @@ Add `--peer-momentum` to compare [market and peer adjustments](horizons.md#test-
 Add `--recover-sales` for [exits before a price interruption](recovery.md).
 For [separate evaluation periods](release_review.md), start the server
 with `--horizon-replay --release-before YYYY-MM-DD`. Add
-`--funded-horizons` to inspect the earlier account. For example, ask
+`--funded-horizons` to inspect the earlier account. Add
+`--rank-review` to [compare stock rankings](rank_review.md) before selecting
+three stocks. Ask the agent to distinguish these outcomes.
+
+> How many dates had at least one winner? How many completed sales
+> made money after costs? Compare net cash per slot with the original
+> direction order and a uniform draw on the same dates. Which names
+> entered from below third place? Show me the unresolved cases.
+
+For the earlier account, ask
 
 > At the chosen cutoff, how many forecasts were already due and how many
 > crossed the boundary? Did rolling estimates beat the estimates frozen

@@ -22,7 +22,7 @@ from .snapshot import _encode, _unique
 _PART = r"(?:0|[1-9][0-9]*)"
 _VERSION = rf"{_PART}\.{_PART}\.{_PART}(?:(?:a|b|rc){_PART})?(?:\.post{_PART})?(?:\.dev{_PART})?"
 _AUXILIARY = {
-    "__main__", "collection", "dashboard", "dashboard_chart", "exposure", "forecast_capacity", "levels",
+    "__main__", "choice_dashboard", "collection", "dashboard", "dashboard_chart", "exposure", "forecast_capacity", "levels",
     "model_check", "order_dashboard", "pick_affordability", "pick_dashboard", "picks",
     "release", "server", "setup", "stop_demo", "tool_results",
 }

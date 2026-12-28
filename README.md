@@ -49,6 +49,7 @@ Try asking the agent to look for **contradictory signals** before summarizing a 
 
 | Research question | Start here |
 | --- | --- |
+| Can a list contain a winner every day and still lose money? | [Compare two top-three rankings with a uniform draw](docs/rank_review.md). See the cost of each slot and how missing prices affect the result. |
 | Did a corrected headline change the pick? | [Replay a local RSS or Atom feed](docs/news_feeds.md). Compare the original score with the next decision after a correction. |
 | Is the market broad or concentrated? | Check [market breadth](docs/agents.md), benchmark strength and [issuer exposure](docs/exposure.md) across currencies. |
 | Can the portfolio add another stock in this sector? | Check the [dated sector classification](docs/evidence.md#update-a-sector-classification) and the [shared portfolio limits](docs/economics.md). |

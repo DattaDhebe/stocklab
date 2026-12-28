@@ -1684,6 +1684,9 @@ def _page(report):
     if report.get("release_review") is not None:
         panels += _release_chart(report["release_review"])
         style += _RELEASE_STYLE
+    if report.get("rank_review") is not None:
+        from .choice_dashboard import render_choices
+        panels += render_choices(report["rank_review"])
     if report.get("stop_review") is not None:
         panels += _stop_comparison(report)
     if report.get("recency_review") is not None:

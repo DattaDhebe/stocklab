@@ -550,6 +550,7 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
             report = (await client.call_tool("replay_horizons", {})).structuredContent
             self.assertNotIn("profit_review", report)
             self.assertNotIn("release_review", report)
+            self.assertNotIn("rank_review", report)
             self.assertEqual(report["evidence_id"], expected["feedback_replay_id"])
             self.assertEqual(report["evidence_id"], expected["quantity_replay_id"])
             self.assertEqual(report["quantity_review"]["unknown"], 11)
@@ -658,7 +659,7 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
                      "--retry-after-receipt", "--positive-feedback", "--quantity-model", "--opening-cap",
                      "--forecast-deviation", "--training-spacing", "--gross-correction", "--order-review",
                      "--account-dependence", "--stop-correction", "--recency", "--profit-review",
-                     "--release-before", "2025-09-14"])
+                     "--release-before", "2025-09-14", "--rank-review"])
         expected = await cli("replay-horizons", *args)
         params = StdioServerParameters(command=CLI[0], args=[*CLI[1:], "serve", *args, "--horizon-replay",
                                                            "--reactions", "--reaction-limit", "1"])
@@ -721,6 +722,11 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("profit_review", tool.outputSchema["required"])
             self.assertIn("release_review", tool.outputSchema["required"])
             self.assertIn("release_review", tool.description)
+            self.assertIn("rank_review", tool.outputSchema["required"])
+            self.assertIn("rank_review", tool.description)
+            self.assertIn("winner_bounds", json.dumps(tool.outputSchema))
+            self.assertEqual(expected["rank_review"]["before"], "2025-09-14")
+            self.assertFalse(expected["rank_review"]["verified_accuracy"])
             split = expected["release_review"]
             self.assertEqual(split["before"], "2025-09-14")
             self.assertTrue(split["funded"]["scenarios"])

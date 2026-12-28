@@ -449,7 +449,7 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
                     gross_correction: bool = False, order_review: bool = False, account_dependence: bool = False,
                     stop_correction: bool = False, recency: bool = False, market_filter: bool = False,
                     breadth_gap: bool = False, slot_study: bool = False, profit_review: bool = False,
-                    release_before: date | None = None) -> dict:
+                    release_before: date | None = None, rank_review: bool = False) -> dict:
     """Check original ranked names on two historical evidence vintages. No change to forward grades."""
     _require(isinstance(market, EvidenceMarket) and isinstance(history, ForecastHistory)
              and history.horizon_models_id, "Supply a dated book with frozen horizon forecasts")
@@ -460,6 +460,8 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
     _require(type(retry_after_receipt) is bool, "Expected an explicit target retry timing flag")
     _require(type(positive_feedback) is bool, "Expected an explicit positive feedback flag")
     _require(type(profit_review) is bool, "Expected an explicit profit review flag")
+    _require(type(rank_review) is bool and (not rank_review or type(release_before) is date),
+             "Use --release-before with --rank-review to separate historical windows")
     _require(type(forecast_deviation) is bool, "Expected an explicit forecast deviation flag")
     _require(type(training_spacing) is bool, "Expected an explicit training spacing flag")
     _require(type(gross_correction) is bool, "Expected an explicit gross return correction flag")
@@ -508,6 +510,11 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
         locked = calendar[:history.planned_indexes[0] + history.horizon_calendar_sessions]
         release = ReleaseReview(release_before, locked, history.planned_indexes, _PERIODS,
                                 len(_mature_sessions(market)), detail_limit, _Vintage)
+    choices = None
+    if rank_review:
+        from .choice_replay import review_choices
+        choices = review_choices(market, history, terms, release_before, locked, _PERIODS, detail_limit,
+                                 retry_after_receipt=retry_after_receipt)
     exits = None
     if profit_review:
         from .profit_review import ProfitReview
@@ -748,6 +755,11 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
             "Profit review is an isolated exit comparison. The original offers and funded accounts stay unchanged.")
     if release is not None:
         release.attach(report, exits)
+    if choices is not None:
+        report["rank_review"] = choices
+        report["evidence_id"] = _digest([report["evidence_id"], choices["method"], choices["review_id"]])
+        report["limitations"].append(
+            "Rank comparisons use standalone reservations. Reconstructed names below third place are historical only.")
     if orders is not None:
         orders.bind(pools, report)
     return report
