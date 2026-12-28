@@ -31,12 +31,17 @@ args = ["--evidence", demo["evidence"], "--selector", demo["selector"],
 report = lab("replay-horizons", *args, "--order-dashboard", "slots.stocklab.html")
 screen = report["funded"]["slot_screen"]["swing"]
 print(screen["reviewed"], screen["feasible"], screen["slots"])
+print(report["slot_review"]["stress_screen"]["swing"]["cohorts"]["all"])
 for cohort, counts in screen["choices"].items():
     print(cohort, counts["order_only"], counts["membership_changed"], counts["membership_dates"])
 for case in report["funded"]["scenarios"]:
     if case["horizon"] == "swing":
         lower = case["slot_sales"]["affordable"]["below_top_three"]
         print(case["costs"], lower["offers"], lower["purchases"], lower["completed"])
+        test = case["slot_stress"]
+        print(test["charged_costs"], test["control_hurdle"]["purchased"])
+        for name, account in test["accounts"].items():
+            print(name, account["reserved"], account["sales"]["completed"], account["return_pct"])
 ```
 
 Open **slots.stocklab.html** and choose **Affordable**. Under **Before the
@@ -221,6 +226,78 @@ when an order would be unaffordable. `excess_charges` counts hypothetical
 sale bills above proceeds. Treat the entire comparison as exploratory.
 An unsettled mark cannot measure a completed return. No amount here is a
 training label or independent accuracy evidence.
+
+## Would these picks cover higher costs?
+
+In the [offline example](#try-the-offline-example), open the section with
+this heading. The comparison asks whether demanding a larger margin
+before committing cash changes the outcome. It runs automatically with
+`--funded-horizons --slot-study`. The original three lists and their
+ten research checks stay separate.
+
+Suppose a stock fits the budget at 100 shares and the sale forecast
+leaves a small profit after ordinary costs. After doubling fees and
+slippage, only 99 shares fit and the estimate is negative. Guarded keeps
+the stock in its slot and tests the size its own portfolio can reserve.
+Rescreened can give that slot to a lower-ranked stock before the list
+freezes. After that, a rejection leaves the slot empty.
+
+| Compare | What changes |
+| --- | --- |
+| Guarded vs Affordable | Keep the Affordable names. At the proposed quantity, require strictly positive projected gain after doubled costs. |
+| Rescreened vs Guarded | Start from all positive calls. Check ordinary and doubled costs separately at each schedule's own whole-lot size. Select up to three passing both, in original screen order. |
+| Ranked vs Rescreened | Sort that same passing pool by the smaller of the two projected cash gains. Take up to three. Original rank breaks ties. |
+
+```mermaid
+flowchart TD
+    A[Positive forecasts at the signal close] --> B[Ordinary sizing and fees]
+    A --> C[Doubled sizing and fees]
+    B --> D[Affordable names]
+    B --> E[Positive under both schedules]
+    C --> E
+    D --> F[Guarded]
+    E --> G[Rescreened in original order]
+    E --> H[Ranked by smaller projected gain]
+    F --> I[Freeze each list before issuer review]
+    G --> I
+    H --> I
+    I --> J[Check doubled costs at each account's proposed size]
+    J --> K[Replay the next opening and charge the scenario rates]
+```
+
+Each alternative maintains independent cash and holdings. All three
+recheck doubled costs before reserving, even when the scenario charges
+ordinary costs. The optimizer uses this same hurdle to compare order
+permutations. A projected gain assumes a purchase. No estimate of the
+probability of buying enters this ranking.
+
+### Reading the counts
+
+* **Before allocation**, use `slot_review.stress_screen` by horizon and
+  cohort. The counts `normal_only`, `doubled_only`, `both` and `neither`
+  sum to `positive`. Even a higher fee schedule can move an invoice below
+  a rounding boundary. `dropped` and `added` compare Rescreened with
+  Guarded. `order_only` and `membership_changed` count dates when Ranked
+  rearranges or replaces names from Rescreened. Use `funded.stress_examples`
+  for individual quantities and projected gains. Hiding these rows leaves
+  the summary and all decisions unchanged.
+* **At reservation**, read the scenario's `slot_stress.orders` by list.
+  A cost refusal counts a positive quantity that failed the doubled
+  hurdle. An issuer veto and an order too small for one lot have separate
+  reasons. The scenario's `charged_costs` apply to actual paper cash flows.
+* **After the opening**, check `slot_stress.control_hurdle.purchased`.
+  This checks Affordable purchases using the quantities reserved at their
+  original signal closes. A later split cannot rewrite that estimate.
+  `completed` is a subset of `purchased`. Add purchases, unfilled orders
+  and pending openings to reconcile `reserved`. These counts describe
+  forecasts. Use `accounts` for simulated sales and drawdowns.
+* **At comparison**, `slot_stress.marks` shows a separate date for each
+  pair. Never chain differences across unequal dates. A missing valuation,
+  an idle account and a settled loss have different meanings. An idle
+  account has no measured success rate.
+
+These historical alternatives reuse the same observations. They cannot
+establish independent accuracy, provide training labels or authorize orders.
 
 ## When the share count changes
 

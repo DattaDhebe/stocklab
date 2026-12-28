@@ -181,6 +181,13 @@ accounts. Separate fees and slippage from changes in purchase selection,
 size and exit. Report later movement in `extensions` separately. Keep these
 hypothetical comparisons out of accuracy estimates and training.
 
+For a [stricter entry rule](slot_study.md#would-these-picks-cover-higher-costs),
+ask the agent to compare Guarded with Affordable, Rescreened with Guarded,
+and Ranked with Rescreened. Check `slot_review.stress_screen` first and
+then each scenario's `slot_stress`. Request the charged costs, the number
+of purchases and completed sales, and each pair's shared valuation date.
+Keep the result exploratory even when the account settles.
+
 For the [bonus issue example](slot_study.md#when-the-share-count-changes), ask
 the agent to count distinct events in `slot_review.action_audit`, show both
 price changes and explain what the account actually booked. Require a

@@ -543,6 +543,116 @@ def _cost_panels(report, cases, currency):
     return [panels[key(case)] for case in cases]
 
 
+_STRESS_STYLE = """
+.stress{margin:16px 0}
+.stress .cards{grid-template-columns:repeat(auto-fit,minmax(min(100%,255px),1fr));gap:12px;margin-bottom:8px}
+.stress-card{display:flex;flex-direction:column;padding:15px;background:#f1f5fc;border-radius:13px}
+.stress-card h4{margin:0;font-size:17px}
+.stress-card>p:first-of-type{flex:1}
+.stress-card .distribution{height:9px;margin-top:7px}
+.stress-card .facts{font-size:14px;margin:8px 0 3px}
+.stress-card .facts div{padding:3px 0}
+.stress-card .metric{font-size:13px;margin:0;padding-top:8px;border-top:1px solid #c9d6e6}
+.stress-card .metric b{font-size:19px;color:#173d97}
+.stress-card .hint{margin-top:3px}
+@media print{.stress-card{print-color-adjust:exact;-webkit-print-color-adjust:exact}}
+"""
+
+
+def _stress_mark(case, book, mark, currency):
+    """Each alternative can share a different closing date with Affordable."""
+    control = case["affordable"]
+    dates = (book["last_valued"], control["last_valued"])
+    if None in dates:
+        if mark is not None:
+            raise ValueError("Unexpected stress comparison without a closing valuation")
+        return '<div class="metric">No shared close with Affordable</div>'
+    day = min(map(date.fromisoformat, dates))
+    settled = book["complete"] and control["complete"]
+    if mark is None:
+        raise ValueError("Missing shared close for cost check")
+    excluded = _count(mark["excluded_sessions"])
+    if (str(day) != mark["date"]
+            or not 1 <= _count(mark["sessions"]) <= (day - date.fromisoformat(case["first_signal"])).days + 1
+            or mark["settled"] is not settled or type(control["complete"]) is not bool
+            or case["due"] and day > date.fromisoformat(case["due"])
+            or settled and (excluded or str(day) != case["due"])):
+        raise ValueError("Invalid shared close for cost check")
+    delta = _net(mark["equity_change"])
+    before, after = (Fraction(_net(mark[k]["equity"])) for k in ("before", "after"))
+    if min(before, after) <= 0 or after - before != Fraction(delta):
+        raise ValueError("Inconsistent stress comparison")
+    label = "Settled" if settled else "Partial"
+    return f"""<div class="metric"><b>{_lot_cash(delta)} {escape(currency)}</b> vs Affordable</div>
+<p class="hint">{label} · Shared close {day}</p>"""
+
+
+def _stress_card(case, name, summary, currency):
+    stress = case["slot_stress"]
+    book, order = stress["accounts"][name], stress["orders"][name]
+    total = _count(book["considered"])
+    proposed = _count(order["proposed"], total)
+    refused = _count(order["cost_hurdle"], proposed)
+    reserved = _count(book["reserved"], proposed - refused)
+    completed = _count(book["sales"]["completed"], reserved)
+    held, pending, unresolved = (_count(book[k]) for k in ("open_positions", "pending_orders", "unresolved"))
+    if (order["reconciled"] is not True or type(book["complete"]) is not bool
+            or _count(order["considered"]) != total or _count(order["reserved"]) != reserved
+            or _count(order["completed"]) != completed
+            or any(_count(source["reasons"].get("cost_hurdle", 0)) != refused for source in (book, order))
+            or reserved != completed + held + pending + unresolved + _count(book["unfilled"])
+            or book["complete"] and (held or pending or unresolved or book["halt"])):
+        raise ValueError("Inconsistent stress order counts")
+    if book["complete"]:
+        status = "Settled" if completed else "Idle · no purchases"
+    else:
+        status = "Halted" if book["halt"] else "In progress"
+    count = f"{refused:,} of {proposed:,}" if proposed else "No positive sizes"
+    fraction = 100 * refused / proposed if proposed else 0
+    bar = (f'<i class="refused" style="width:{fraction:.5f}%"></i>' if refused else "")
+    orders = _facts([("Cost refusals", count)])
+    totals = _facts([("Completed sales", f"{completed:,}"), ("Unresolved", f"{unresolved:,}"),
+                     ("Open", f"{held:,}"), ("Pending", f"{pending:,}")])
+    comparison = _stress_mark(case, book, stress["marks"][name + "_vs_affordable"], currency)
+    return f"""<div class="stress-card"><div class="line"><h4>{name.capitalize()}</h4>
+<span class="pill">{status}</span></div><p>{summary}</p>
+{orders}<div class="distribution" aria-hidden="true">{bar}</div>{totals}{comparison}</div>"""
+
+
+def _stress_panel(case, currency):
+    if "slot_stress" not in case:
+        return ""
+    stress = case["slot_stress"]
+    costs = case["costs"]
+    if (stress["policy"] != "shortlist-stress-v1" or stress["training_allowed"] is not False
+            or costs not in ("normal", "doubled") or stress["charged_costs"] != costs
+            or stress["hurdle_costs"] != "doubled"):
+        raise ValueError("Expected a historical shortlist cost check")
+    variants = (
+        ("guarded", "Keep the ordinary Affordable list."),
+        ("rescreened", ("Check the full pool in screen order. Require a projected gain at both ordinary and doubled "
+                        "costs, each at its own size.")),
+        ("ranked", ("Sort the rescreened pool by the smaller of the two projected net gains, highest first. "
+                    "Ties keep screen rank.")),
+    )
+    cards = "".join(_stress_card(case, name, summary, currency) for name, summary in variants)
+    purchases = stress["control_hurdle"]["purchased"]
+    total, positive, flat, negative = (_count(purchases[k]) for k in ("count", "positive", "break_even", "negative"))
+    if total != positive + flat + negative:
+        raise ValueError("Inconsistent Affordable purchase counts")
+    coverage = (f"Affordable purchases with a projected gain at doubled costs · <b>{positive:,} of {total:,}</b>. "
+                f"At the reserved sizes, {flat:,} broke even and {negative:,} fell short of estimated costs."
+                if total else "No Affordable purchases to check at the reserved size.")
+    return f"""<section class="stress"><h3>Would these picks cover higher costs?</h3>
+<p>Each account requires a positive projected gain at doubled costs for the size it can reserve.
+This scenario charges {costs} costs. Each list keeps up to three names before issuer review.
+Withdrawals leave empty slots.</p><p>{coverage}</p>
+<div class="cards">{cards}</div>
+<p class="hint">Bars show cost refusals among positive sizes. Counts cover each account’s own history.
+Equity differences use each pair’s last shared close. Dates can differ. Partial values may include open holdings.</p>
+</section>"""
+
+
 _ACTION_STYLE = """
 .bonus{margin:16px 0}
 .bonus-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,288px),1fr));gap:12px;margin:16px 0}
@@ -783,7 +893,7 @@ The selected account keeps its original quantities. {intro}</p>
 </div>{replay}</div></section>"""
 
 
-def _panel(case, name, currency, benchmark, first, preview="", costs=""):
+def _panel(case, name, currency, benchmark, first, preview="", costs="", stress=""):
     order, book = case["order_review"][name], case[name]
     if (order["reconciled"] is not True or order["completed"] != book["sales"]["completed"]
             or order["considered"] != book["considered"] or order["reserved"] != book["reserved"]
@@ -805,7 +915,7 @@ def _panel(case, name, currency, benchmark, first, preview="", costs=""):
 <div class="grid">{_flow(order)}{_performance(case, book, benchmark)}</div>
 {_market_panel(case, name, currency)}
 {preview}
-{_slot_panel(case, currency)}{_slot_marks(case, currency)}{costs}
+{_slot_panel(case, currency)}{_slot_marks(case, currency)}{costs}{stress}
 {_action_panel(case, currency)}
 <div class="cards">{_orders(order, book)}{_costs(order)}{_sales(book['sales'], currency)}</div>
 {_lot_panel(case, name, currency)}
@@ -1185,7 +1295,8 @@ def _page(report):
                      f"{_number(funded['initial_cash'])} {currency}")
     previews = [_slot_preview(case, funded.get("slot_screen") or {}, currency) for case in cases]
     costs = _cost_panels(report, cases, currency)
-    panels = "".join(_panel(case, name, currency, benchmark, i == 0 and name == names[0], previews[i], costs[i])
+    stress = [_stress_panel(case, currency) for case in cases]
+    panels = "".join(_panel(case, name, currency, benchmark, i == 0 and name == names[0], previews[i], costs[i], stress[i])
                      for i, case in enumerate(cases) for name in names)
     study = funded.get("account_dependence")
     if study is not None:
@@ -1195,6 +1306,8 @@ def _page(report):
         style += _CHOICE_STYLE
     if any(costs):
         style += _SHORTLIST_STYLE
+    if any(stress):
+        style += _STRESS_STYLE
     if any(costs) or any("affordable_vs_original" in (case.get("slot_marks") or {}) for case in cases):
         style += _MARK_STYLE
     if any("lot_test" in order for case in cases for order in case["order_review"].values()):

@@ -1,4 +1,4 @@
-"""Separate the close-time proposal and ordinary-cost test from any later opening."""
+"""Separate the close-time proposal and chosen cost test from any later opening."""
 
 from collections import Counter, deque
 from copy import deepcopy
@@ -24,22 +24,25 @@ def _charges(terms, buy, sale, total, flat_sale):
     if not any(line.rate for line in rules):
         # A zero projected sale has no invoice. Break-even still requires a
         # positive sale, so price that ticket independently from the projection.
-        tickets = schedule.assess("buy", buy).total + schedule.assess("sell", flat_sale).total
+        tickets = (schedule.assess("buy", buy, terms.multiple).total
+                   + schedule.assess("sell", flat_sale, terms.multiple).total)
         return _plain(total), "0", str(Fraction(buy + tickets) / Fraction(flat_sale) - 1)
     if any(line.rate and (line.fixed or line.minimum or line.on) for line in rules):
         return None, None, None
     fixed = sum((line.amount(buy, {}) for line in schedule.buy + schedule.session if not line.rate), Decimal(0))
     if sale:
-        fresh = schedule.assess("sell", sale)
-        combined = schedule.sale_after_buy(buy, sale)
+        fresh = schedule.assess("sell", sale, terms.multiple)
+        combined = schedule.sale_after_buy(buy, sale, terms.multiple)
         lines = schedule.sell + (schedule.session if fresh.total >= combined.total else ())
         fixed += sum(line.amount(sale, {}) for line in lines if not line.rate)
+    # As in the venue invoice, multiply after each standalone line has rounded.
+    fixed *= terms.multiple
     # A rounded, variable invoice can jump across zero more than once.
     return _plain(fixed), _plain(total - fixed), None
 
 
 def proposal(row, stage, quantity=None, ordinary=None):
-    """Called at the close for the selected permutation only, using ordinary rates."""
+    """Use the selected hurdle schedule for the chosen permutation at the close."""
     value = row.get("expected_gross")
     details = {"stage": stage, "proposed_quantity": quantity,
                "forecast": _plain(_decimal(value)) if value is not None else None,

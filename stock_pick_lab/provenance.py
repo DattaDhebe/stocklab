@@ -13,7 +13,7 @@ _MODULES = (
     "calendar_worksheet", "data", "demo", "direction", "disclosure_sources", "updates",
     "breadth_input", "breadth_fit", "breadth_study", "spaced_alternative", "market_coverage",
     "outcome_links", "exit_history", "trade_bars", "proposal_volume", "purchase_checks", "lot_sensitivity",
-    "screen_forecasts", "slot_screen", "slot_metrics", "slot_review", "slot_marks", "slot_costs",
+    "screen_forecasts", "slot_screen", "slot_metrics", "slot_review", "slot_marks", "slot_costs", "slot_stress",
     "entry_history", "entry_review", "quote_disputes",
     "action_audit", "action_scenario",
     "economics", "evidence", "forecast_calendar", "forecast_codec", "forecast_sales", "forecast_windows",

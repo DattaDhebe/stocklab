@@ -40,6 +40,32 @@ class SlotReplayTests(unittest.TestCase):
         json.dumps(study, allow_nan=False)
         self.assertNotIn("slot_review", base)
         self.assertNotEqual(study["evidence_id"], base["evidence_id"])
+        stress = study["slot_review"]["stress_screen"]
+        self.assertFalse(stress["training_allowed"] or stress["purchase_probability_used"])
+        self.assertEqual(stress["swing"]["cohorts"]["all"]["positive"], 33)
+        self.assertEqual(stress["swing"]["cohorts"]["all"]["normal"], 24)
+        self.assertEqual(study["slot_review"], hidden["slot_review"])
+        self.assertNotIn("details", stress["swing"])
+        self.assertTrue(study["funded"]["stress_examples"]["swing"]["details"])
+        self.assertEqual(hidden["funded"]["stress_examples"]["swing"], {"details": [], "omitted": 33})
+        for full, brief in zip(study["funded"]["scenarios"], hidden["funded"]["scenarios"], strict=True):
+            experiment = full["slot_stress"]
+            self.assertEqual(experiment["digest"], brief["slot_stress"]["digest"])
+            self.assertFalse(experiment["training_allowed"])
+            self.assertEqual(experiment["charged_costs"], full["costs"])
+            self.assertEqual(experiment["hurdle_costs"], "doubled")
+            for method in ("guarded", "rescreened", "ranked"):
+                account = experiment["accounts"][method]
+                orders = experiment["orders"][method]
+                mark = experiment["marks"][method + "_vs_affordable"]
+                self.assertTrue(account["complete"] and mark["settled"])
+                self.assertEqual(orders["considered"], account["considered"])
+                self.assertEqual(orders["reserved"], account["reserved"])
+                self.assertEqual(orders["completed"], account["sales"]["completed"])
+                self.assertFalse(brief["slot_stress"]["orders"][method]["details"])
+                self.assertAlmostEqual(float(mark["equity_change"]),
+                                       account["ending_cash"] - full["affordable"]["ending_cash"])
+            self.assertEqual(experiment["accounts"]["guarded"]["considered"], full["affordable"]["considered"])
         self.assertEqual(study["funded"]["comparison_id"], hidden["funded"]["comparison_id"])
         costs = study["slot_review"]["cost_comparisons"]
         self.assertEqual(costs, hidden["slot_review"]["cost_comparisons"])

@@ -281,6 +281,8 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
                                          breadth_history=(schema.BreadthHistory, ...))
         if "slot_review" in horizon_replay:
             funded = create_model("SlotFunding", __base__=replay_schema.model_fields["funded"].annotation,
+                                  scenarios=(list[schema.ReviewedSlotPair | schema.SlotPair], ...),
+                                  stress_examples=(dict[str, schema.StressExamples], ...),
                                   slot_screen=(schema.SlotScreen, ...))
             replay_schema = create_model("Slots" + replay_schema.__name__, __base__=replay_schema,
                                          funded=(funded, ...), slot_review=(schema.SlotReview, ...))
@@ -312,6 +314,12 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
             Use slot_marks to attribute the difference at the last shared close. Report excluded sessions and
             open holdings. Keep partial comparisons in mark_comparisons separate from completed returns.
             Use slot_review.cost_comparisons for cost sensitivity at one close across all six accounts.
+            Use slot_review.stress_screen for the full pool and slot_stress for the three independent accounts
+            that require a positive projected gain after doubled costs. Compare guarded with affordable,
+            rescreened with guarded and ranked with rescreened. Report the scenario rates separately.
+            Check control_hurdle for the original Affordable purchases at their reserved quantities.
+            Use funded.stress_examples for individual estimates. Only the full counts describe coverage.
+            No purchase probability is used. An idle account has no measured win rate.
             Separate fees and slippage from changed purchases, sizes and exits. Exclude later movement
             in extensions and never use hypothetical repricing as training data or accuracy evidence.
             Use slot_review.action_audit to count distinct bonus events. Hypothetical proceeds never

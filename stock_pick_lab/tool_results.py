@@ -174,10 +174,31 @@ class CostComparisons(_Fields):
     training_allowed: Literal[False]
 
 
+class StressHorizon(_Fields):
+    cohorts: dict[Literal["all", "earlier", "later"], dict[str, int]]
+
+
+class StressExamples(_Fields):
+    details: list[dict]
+    omitted: int
+
+
+class StressScreen(_Fields):
+    policy: Literal["shortlist-stress-v1"]
+    digest: str
+    training_allowed: Literal[False]
+    purchase_probability_used: Literal[False]
+    sort: Literal["smaller_net_gain_desc"]
+    tie_break: Literal["screen_rank"]
+    swing: StressHorizon
+    positional: StressHorizon
+
+
 class SlotReview(_Fields):
     action_audit: ActionAudit
     mark_comparisons: MarkComparisons
     cost_comparisons: CostComparisons
+    stress_screen: StressScreen
     primary: Literal["swing"]
     review: Literal["first_close", "none"]
     split_on: str | None
@@ -653,6 +674,26 @@ class LotComparison(_Fields):
 class ReviewedFundedPair(FundedPair):
     order_review: dict
     lot_comparison: dict[str, LotComparison]
+
+
+class StressAccounts(_Fields):
+    policy: Literal["shortlist-stress-v1"]
+    digest: str
+    training_allowed: Literal[False]
+    charged_costs: Literal["normal", "doubled"]
+    hurdle_costs: Literal["doubled"]
+    control_hurdle: dict[str, dict[str, int]]
+    accounts: dict[Literal["guarded", "rescreened", "ranked"], dict]
+    orders: dict[Literal["guarded", "rescreened", "ranked"], dict]
+    marks: dict[str, dict | None]
+
+
+class SlotPair(FundedPair):
+    slot_stress: StressAccounts
+
+
+class ReviewedSlotPair(ReviewedFundedPair):
+    slot_stress: StressAccounts
 
 
 class FundedStudy(_Fields):

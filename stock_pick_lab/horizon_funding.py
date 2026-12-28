@@ -27,6 +27,7 @@ from .sale_labels import _plain
 from .slot_costs import CostHistory
 from .slot_marks import MarkHistory, summarize_marks
 from .slot_screen import LISTS, SlotScreen
+from .slot_stress import StressAccounts, StressScreen
 from .validation import _digest
 
 _POLICY = "confirmed-horizon-accounts-v1"
@@ -173,7 +174,7 @@ def _cohorts(days, schedule, split):
 
 class _Pair:
     def __init__(self, days, cohort, indexes, horizon, length, costs, terms, capital, scenario, notices, detail,
-                 methods, quantity_pools, first_year, order_review=False, dependence=False):
+                 methods, quantity_pools, first_year, order_review=False, dependence=False, *, stress_study=False):
         allocation, stop, review = scenario
         self.settings = {"cohort": cohort, "horizon": horizon, "costs": costs, "allocation": allocation,
                          "stop": stop, "review": review, "first_signal": str(days[indexes[0]]),
@@ -215,6 +216,8 @@ class _Pair:
                           openings=OpeningLedger(name == "capped") if "capped" in methods and name in _CAP else None)
             for name in methods
         }
+        _require(type(stress_study) is bool and (not stress_study or self.slots), "Expected a funded slot study")
+        self.stress = StressAccounts(self.books["affordable"], detail) if stress_study else None
         # Only compare controls whose original ranked rows go straight to
         # reserve. The second account owns every holding, refusal and invoice.
         self.filtered = {
@@ -259,6 +262,8 @@ class _Pair:
             self.common_by_pair[pair] = self._common_close(day, pair, previous)
         if self.marks is not None:
             self.marks.observe(view, self.books)
+        if self.stress is not None:
+            self.stress.close(view)
         if i not in self.indexes:
             return
         gap = None
@@ -310,6 +315,8 @@ class _Pair:
                 book.reserve(view, adjusted, period, cache)
             else:
                 book.reserve(view, rows, period, cache)
+        if self.stress is not None:
+            self.stress.reserve(view, period, cache, selections, gap)
         for book in self.filtered.values():
             if gap:
                 book.stop(day, gap)
@@ -344,6 +351,8 @@ class _Pair:
         extra = {}
         if self.slots:
             from .slot_metrics import slot_sales
+            if self.stress is not None:
+                extra["slot_stress"] = self.stress.report(self.due, self.last_signal, benchmark, self.settings)
             extra["slot_marks"] = self.marks.report(self.books, due=self.due, last_signal=self.last_signal)
             if self.halts:
                 control = self.books["original"].cash if accounts["original"]["complete"] else None
@@ -504,6 +513,7 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
                  and slot_history.study_capital == capital and original_span == slot_history.horizon_calendar_sessions,
                  "Use the original screen schedule, calendar and capital")
         slots = SlotScreen(detail_limit, split_on=options.split_on)
+        stress = StressScreen(detail_limit, split_on=options.split_on)
         methods += LISTS[1:]
     days = tuple(market.evidence._source.calendar)
     if market_filter or breadth_gap:
@@ -521,7 +531,7 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
     pairs = [
         _Pair(days, group, dates, name, length, cost, model, initial, variant, active[variant[2]],
               detail_limit if variant == primary else 0, methods, quantity_pools, days[schedule[0]].year,
-              order_review, account_dependence and variant[0] == "rank")
+              order_review, account_dependence and variant[0] == "rank", stress_study=slots is not None)
         for group, dates in cohorts.items() for name, length in lengths.items()
         for cost, model in terms.items() for variant in variants
     ]
@@ -557,7 +567,8 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
             _check_signals(view, pool)
             for name in lengths:
                 if offers[name].get(i) is not None:
-                    selections[name] = slots.freeze(view, pool, name, offers[name][i], terms["normal"], initial)
+                    selections[name] = slots.freeze(view, pool, name, offers[name][i], terms["normal"], initial,
+                                                    stress=stress)
         for name in lengths:
             if offers[name].get(i) is not None and i in scheduled:
                 _check_signals(view, offers[name][i])
@@ -607,7 +618,9 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
         screen = slots.report()
         marks = summarize_marks(scenarios)
         cost_comparisons = cost_history.report()
-        identity = _digest([identity, screen["policy"], screen["digest"], marks["digest"], cost_comparisons["digest"]])
+        stress_screen = stress.report()
+        identity = _digest([identity, screen["policy"], screen["digest"], marks["digest"], cost_comparisons["digest"],
+                            stress_screen["policy"], stress_screen["digest"], [s["slot_stress"]["digest"] for s in scenarios]])
         actions = summarize_actions(scenarios)
         if actions["halts"]:
             identity = _digest([identity, actions["policy"], actions["digest"]])
@@ -646,6 +659,18 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
         report["slot_review"]["action_audit"] = actions
         report["slot_review"]["mark_comparisons"] = marks
         report["slot_review"]["cost_comparisons"] = cost_comparisons
+        report["stress_examples"] = {
+            name: {key: stress_screen[name].pop(key) for key in ("details", "omitted")}
+            for name in lengths
+        }
+        report["slot_review"]["stress_screen"] = stress_screen
+        report["slot_review"]["limitations"].append(
+            "Guarded, rescreened and ranked test doubled costs at each account's proposed quantity before "
+            "reserving cash. They pay the scenario rates. The ranked list uses the lower standalone gain. "
+            "No purchase probability is assumed. These comparisons cannot validate or train a model.")
+        report["limitations"][1] = (
+            "The three original shortlists keep ordinary cost hurdles. Only the separate slot_stress accounts "
+            "test the doubled hurdle. Actual costs affect sizing and settlement in every account.")
         report["slot_review"]["limitations"].append(
             "Compare costs only through the last close booked by all six accounts. Repricing fixes the original "
             "purchases and exits and assumes proportional income when resizing. It cannot establish affordability, "

@@ -60,9 +60,14 @@ class Account:
 
     def __init__(self, initial, terms, allocation, adverse, notices, method, detail, *, track=False,
                  quantity_audit=None, openings=None, order_review=False, omission=None, lot_filter=False,
-                 slot_repricing=False):
+                 slot_repricing=False, stress_hurdle=False):
         _require(type(order_review) is bool, "Invalid order review flag")
         _require(type(slot_repricing) is bool, "Invalid shortlist repricing flag")
+        _require(type(stress_hurdle) is bool and (not stress_hurdle or (
+            method == "original" and track is True and order_review and quantity_audit is None
+            and openings is None and omission is None and not lot_filter and not slot_repricing)),
+            "A stressed hurdle needs a separate tracked original account with order review")
+        self._stress_hurdle = stress_hurdle
         self.slot_repricing = slot_repricing
         self._slot_sales = {} if slot_repricing and terms.multiple == 1 else None
         _require(type(lot_filter) is bool and (not lot_filter or order_review and quantity_audit is None),
@@ -251,7 +256,8 @@ class Account:
         held = [lot.exposure() for lot in self.lots]
         plans = allocate(view, passed, held, self.terms, self.cash, self.equity, self.peak, self.initial,
                          allocation=self.allocation, returns_cache=returns_cache, quantity_check=check,
-                         order_review=self._orders is not None, gross_fit=self._gross_fit, lot_filter=self._lot_filter)
+                         order_review=self._orders is not None, gross_fit=self._gross_fit, lot_filter=self._lot_filter,
+                         stress_hurdle=self._stress_hurdle)
         commitment = Fraction(0)
         for row, plan in zip(passed, plans, strict=True):
             _require(row["ticker"] == plan["ticker"], "Reservation order changed")

@@ -68,7 +68,7 @@ class SlotScreen:
             for name in HORIZONS}
 
     @_cash_arithmetic()
-    def freeze(self, view, pool, name, original, terms, initial):
+    def freeze(self, view, pool, name, original, terms, initial, *, stress=None):
         _require(terms.multiple == 1 and initial > 0, "Use ordinary costs and fresh capital for preselection")
         summary = self.summary[name]
         summary["dates"] += 1
@@ -77,6 +77,7 @@ class SlotScreen:
         offers = {k: [] for k in LISTS}
         start = len(summary["details"])
         gains = {}
+        positive = []
         for rank, source in enumerate(pool, 1):
             _require(source["screen_rank"] == rank, "Changed screen order")
             estimate = source["horizons"][name]
@@ -96,6 +97,8 @@ class SlotScreen:
                     if len(offers["qualified"]) < 3:
                         slots["qualified"] = len(offers["qualified"]) + 1
                     quantity, gain, reason = _proposal(view, row, terms, initial)
+                    if stress is not None:
+                        positive.append((row, quantity, gain, reason))
                     if reason == "size_below_lot":
                         # Test the identical ticket without the stop allowance
                         # to distinguish a risk refusal from price or volume.
@@ -135,6 +138,8 @@ class SlotScreen:
         self.digest.update(_encode([cohort, list(ranks)]) + b"\n")
         for detail in summary["details"][start:]:
             detail["gain_rank"] = ranks.get(detail["screen_rank"])
+        if stress is not None:
+            offers.update(stress.freeze(view, name, terms, initial, positive, offers["affordable"]))
         return offers
 
     def report(self):
