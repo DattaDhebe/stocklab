@@ -65,6 +65,7 @@ Complete each **execution** with these fields.
 | `previous_event_at` | Same instant as the position's `bar_at`. |
 | `print_at`, `price`, `fee` | Sale fill time, raw price and local fee. |
 | `volume` | Optional integer volume at that print, at least the quantity sold and at most the day's volume. Omit entirely if unknown. |
+| `session_volume` | Optional cumulative share count for this listing at `print_at`. Supply a whole number from 0 through 10¹⁵. Omit or use `null` if unknown. |
 
 To audit the original selection too, include both `study_id` and
 `decisions`. Follow the [forecast link rules](sales.md#trace-a-purchase-to-the-original-forecast)
@@ -116,17 +117,17 @@ A manual approval supplies no reading and cannot erase a prior one.
 The purchase itself must meet the highest earlier approved total.
 
 For the same ticker, issuer and exchange session, a reported total must
-also cover earlier purchases' cumulative readings. If a checked purchase
+also cover earlier verified purchase and sale readings. If a checked purchase
 recorded 120 shares, selling that lot and buying again at 100 leaves the
 new purchase disputed even if all fills together used only six shares.
 An unchanged reading of 120 passes this comparison.
 
-Only a strictly earlier purchase with a matching, undisputed purchase
-check can set this minimum. Its receipt must have arrived by the new
-approval's quote event or the new purchase's fill time, whichever is
-being checked. The order of lots, sales and checks in the file has no
-effect. You can still record `null` when only another lot has supplied
-a reading. Missing readings neither establish nor reset the minimum.
+Only a strictly earlier fill can set this minimum. Its matching purchase
+check or completed sale must have arrived by the new approval's quote
+event or the new fill time, whichever is being checked. The order of
+lots, sales and checks in the file has no effect. You can still record
+`null` when only another lot has supplied a reading. Missing readings
+neither establish nor reset the minimum.
 
 Read `reasons` and `details[].reason` for the cause. A failed check
 withholds both price and economic results before the review applies
@@ -144,6 +145,28 @@ disputed approval or the final purchase. Compare `reported` with both
 `required` and `floor`. A reading of 99 covers two shares but still
 falls below an earlier total of 100. A `null` floor means no earlier
 reading established a minimum for that session.
+
+### Check a cumulative reading at sale
+
+Use `executions[].session_volume` only when the source separately
+reported the session total at the sale print. For example, a two-share
+sale might have a print size of 10 and a session total of 120. Record
+`"volume": 10, "session_volume": 120`. Keep the original receipt times.
+The reviewer never substitutes a print size, a daily total or the sum
+of simulated fills for a missing cumulative reading.
+
+Even without `purchase_checks`, a reported sale total must cover the
+print size and all visible shares bought or sold through that instant,
+including simultaneous fills. It must meet the earlier verified minimum
+and stay within the raw daily volume. A contradiction withholds both
+grades with reason `sale_volume`. Compare `required`, `reported` and
+`floor` in `details[].sale_volume` for numeric readings. A faulty print
+size still has reason `execution_volume`.
+
+The sale can raise the minimum for later readings only after the final
+exit receipt arrives and the sale passes review, including any supplied
+purchase and forecast checks. A disputed or incomplete sale cannot
+raise the minimum or erase an earlier verified purchase reading.
 
 ### Trace a release across receipts
 

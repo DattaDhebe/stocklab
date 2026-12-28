@@ -604,10 +604,19 @@ class Affordability(_Fields):
     trading_authority: Literal[False]
 
 
+class ExtensionChecks(_Fields):
+    examined: int
+    excluded: int
+    reasons: dict[str, int]
+    examples: list[dict]
+    trading_authority: Literal[False]
+
+
 def _pick_schema(schema):
     # Advertise the optional extension without adding a null field to
     # existing responses on clients that serialize every model default.
     schema["properties"]["affordability"] = Affordability.model_json_schema()
+    schema["properties"]["extension_checks"] = ExtensionChecks.model_json_schema()
 
 
 class Picks(_Report):

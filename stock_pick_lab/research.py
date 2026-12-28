@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from bisect import bisect_left, bisect_right
 from collections import Counter
+from dataclasses import replace
 from datetime import date
 from decimal import Decimal
 from fractions import Fraction
@@ -13,12 +14,30 @@ from itertools import pairwise
 from math import isfinite, lcm, log, sqrt, ulp
 from statistics import fmean, pstdev
 
-from .data import Bar
+from .data import Bar, _valid_volume
 from .demo import is_demo
 
 LOOKBACK = 200
 POLICY = "trend-momentum-relative-volume-v1"
 FULL_POLICY = "full-pool-risk-trend-v1"
+
+
+def _volume_token(value):
+    """Keep valid IDs unchanged and never pass a malformed count to the JSON encoder."""
+    if _valid_volume(value):
+        return value
+    # Preserve scalar distinctions, even outside JSON's numeric range. Unknown
+    # objects represent an unusable count and must never invoke a custom repr.
+    kind = type(value)
+    if kind is int:
+        token = hex(value)
+    elif kind is float:
+        token = value.hex()
+    elif kind in (bool, Decimal, str):
+        token = str(value)
+    else:
+        token = None
+    return ["invalid_volume", kind.__name__, token]
 
 
 def _scaled_ticks(prices):
@@ -250,7 +269,10 @@ class Market:
                 dates.add(b.date)
         self.sessions = tuple(sorted(dates))
         self.first = {k: min(v) for k, v in self.series.items() if k != self.benchmark}
-        self.synthetic = any(is_demo(list(history.values())) for history in self.series.values())
+        # Demo detection hashes bars. Keep malformed (possibly unhashable) counts
+        # out of those hashes without dropping a listing or hiding its symbol.
+        self.synthetic = any(is_demo([b if _valid_volume(b.volume) else replace(b, volume=-1)
+                                      for b in history.values()]) for history in self.series.values())
         self.warnings = [
             "Observed dates only. Verify calendar, completed bars, currency, corporate actions and membership.",
             "Historical research only. Scores are ranks. No validated probability or execution authority.",
@@ -263,8 +285,12 @@ class Market:
             self.warnings.append("No benchmark provided. Relative strength and benchmark tests unavailable.")
         elif self.benchmark not in self.series:
             self.warnings.append("Requested benchmark absent. Current watchlist withheld.")
-        elif any(d not in self.series[self.benchmark] for d in self.sessions):
+        elif any(not self._benchmark_available(d) for d in self.sessions):
             self.warnings.append("Benchmark coverage incomplete. Check session alignment.")
+
+    def _benchmark_available(self, day: date) -> bool:
+        quote = getattr(self, "_raw", self.series).get(self.benchmark, {}).get(day)
+        return quote is not None and _valid_volume(quote.volume)
 
     @property
     def lookback(self) -> int:
@@ -282,7 +308,7 @@ class Market:
                 if not isinstance(b, Bar) or b.key != key or b.date != day:
                     raise ValueError("Bar does not match its listing and session")
                 row = [key, day.isoformat(), float(b.open), float(b.high), float(b.low),
-                       float(b.close), b.volume]
+                       float(b.close), _volume_token(b.volume)]
                 digest.update(json.dumps(row, allow_nan=False, separators=(",", ":")).encode() + b"\n")
         return digest.hexdigest()
 
@@ -312,13 +338,17 @@ class Market:
         day = days[-1]
         bench = self.series.get(self.benchmark, {})
         aligned = None
-        if self.benchmark and len(days) >= 64 and all(d in bench for d in days[-64:]):
+        if self.benchmark and len(days) >= 64 and all(
+                d in bench and self._benchmark_available(d) for d in days[-64:]):
             aligned = [bench[d] for d in days[-64:]]
         rows = []
         for ticker, first in self.first.items():
             if first > day:
                 continue
             history = self.series[ticker]
+            # Evidence views can have fractional split-adjusted counts. Validate
+            # the corresponding raw observations at this decision cutoff only.
+            raw = getattr(self, "_raw", self.series).get(ticker, {})
             bar = history.get(day)
             reasons = []
             row = {
@@ -331,8 +361,10 @@ class Market:
                 reasons.append("missing_session")
             if len(days) < self.lookback or first > days[0]:
                 reasons.append("short_history")
-            elif any(d not in history for d in days):
+            elif any(d not in history or d not in raw for d in days):
                 reasons.append("history_gap")
+            if any(d in raw and not _valid_volume(raw[d].volume) for d in days):
+                reasons.append("invalid_volume")
             if reasons:
                 continue
             window = [history[d] for d in days]
@@ -350,7 +382,7 @@ class Market:
                 reasons.append("nonpositive_momentum")
             if f["risk_adjusted_trend" if full else "volatility_adjusted_momentum"] is None:
                 reasons.append("unmeasurable_volatility")
-            if any(b.volume == 0 for b in (window if full else window[-21:])):
+            if any(raw[d].volume == 0 for d in (days if full else days[-21:])):
                 reasons.append("inactive_session")
             if f["mean_traded_value_20_proxy"] < self.min_turnover:
                 reasons.append("below_turnover_floor")
@@ -393,7 +425,7 @@ class Market:
             "breadth_population": len(population),
             "watch": sum(r["status"] == "WATCH" for r in rows),
             "benchmark_sessions_matched": (
-                sum(d in self.series.get(self.benchmark, {}) for d in self.sessions)
+                sum(self._benchmark_available(d) for d in self.sessions)
                 if self.benchmark else None
             ),
         }
@@ -409,7 +441,7 @@ class Market:
         index = self.series.get(self.benchmark, {})
         days = self.sessions[-253:]
         if (len(days) != 253 or days[-1] != self.as_of or not count or unknown
-                or any(d not in index for d in days)):
+                or any(d not in index or not self._benchmark_available(d) for d in days)):
             return result
         closes = [index[d].close for d in days]
         vol = pstdev(log(b / a) for a, b in pairwise(closes[-21:]))
@@ -425,7 +457,7 @@ class Market:
 
     def _history(self, ticker: str) -> dict:
         """Count the usable tail on the supplied calendar, capped at this selector's warmup."""
-        series = self.series.get(ticker, {})
+        series = getattr(self, "_raw", self.series).get(ticker, {})
         evidence = getattr(self, "evidence", None)
         usable = 0
         reason, last_break = None, None
@@ -434,6 +466,8 @@ class Market:
                 reason = "before_listing"
             elif day not in series:
                 reason = "missing_price"
+            elif not _valid_volume(series[day].volume):
+                reason = "invalid_volume"
             elif self.selector == "full" and not series[day].volume:
                 reason = "inactive_session"
             elif evidence is not None:

@@ -6,6 +6,7 @@ from fractions import Fraction
 from math import isfinite
 
 from .arithmetic import research_arithmetic
+from .data import _valid_volume
 from .economics import (
     _GAP,
     _bar_at,
@@ -49,7 +50,7 @@ def _validate_offer(row, terms, levels):
              "Supply the original normal or doubled terms")
     _require(isinstance(row, dict) and row.get("status") == "WATCH"
              and all(type(row.get(k)) is str and row[k] for k in ("ticker", "issuer"))
-             and type(row.get("volume")) is int and 0 < row["volume"] < 10**18
+             and _valid_volume(row.get("volume")) and row["volume"] > 0
              and type(row.get("close")) in (int, float) and 1e-8 <= row["close"] <= 1e12,
              "Expected the original WATCH price, volume and identity")
     _require(type(levels) is tuple and len(levels) == 2 and all(type(v) is Fraction for v in levels)
@@ -174,6 +175,10 @@ class _Position:
         self.result.update(prior_volume_cap=self.capacity // self.lot * self.lot, planned_quantity=qty)
         if not qty:
             return self.end("size_below_lot", "unfilled")
+        # The opening and prior capacity can refuse a purchase before the
+        # day's volume is known. An execution still requires a valid report.
+        if not _valid_volume(bar.volume):
+            return self.end("invalid_volume")
         if (bar.high == bar.low or not bar.volume
                 or _limited(self.view, self.ticker, bar.date, opening, entry)):
             return self.end("entry_locked_or_limited")
@@ -291,8 +296,11 @@ class _Position:
         self.known = max(self.known, received)
         if problem := self.adjust(previous, day):
             return problem
-        if first and (problem := self.enter(bar)):
-            return problem
+        if first:
+            if problem := self.enter(bar):
+                return problem
+        elif not _valid_volume(bar.volume):
+            return self.end("invalid_volume")
         return self.try_exit(bar, first, final, adverse=adverse, notice_exit=notice_exit)
 
 

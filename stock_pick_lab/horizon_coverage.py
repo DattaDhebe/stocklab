@@ -3,6 +3,7 @@
 from bisect import bisect_left
 from datetime import date
 
+from .data import _valid_volume
 from .economics import _bar_at, _mature_sessions
 from .evidence import Evidence, EvidenceMarket, _require
 
@@ -75,11 +76,14 @@ def coverage(view: EvidenceMarket, row: dict, signal: date, period: tuple[date, 
                 # Mirror Evidence._adjust without relying on a listing-wide
                 # blocker that might concern an ex-date after this window.
                 prior = _bar_at(bars, ticker, previous)
-                if prior is None or action["amount"] >= prior.close:
+                if prior is None or not _valid_volume(prior.volume) or action["amount"] >= prior.close:
                     return _gap(day, "actions_unknown")
             elif action["kind"] != "split":
                 return _gap(day, "unsupported_action")
-        if _bar_at(bars, ticker, day) is None:
+        bar = _bar_at(bars, ticker, day)
+        if bar is None:
             return _gap(day, "missing_session")
+        if not _valid_volume(bar.volume):
+            return _gap(day, "invalid_volume")
         previous = day
     return {"complete": True, "first_gap": None, "reason": None}

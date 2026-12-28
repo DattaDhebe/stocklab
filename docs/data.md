@@ -49,6 +49,7 @@ date,exchange,symbol,open,high,low,close,volume
 - Symbols start with a letter or digit and have up to 32 ASCII characters. Letters, digits, periods, hyphens, underscores and ampersands are accepted. Exchange and symbol are uppercased.
 - Prices must be finite and between `1e-8` and `1e12`. Open and close must fall within the day's range. Use one consistent currency and adjustment method throughout.
 - Volume is a non-negative whole number of shares up to 18 digits. Use zero for an index with no volume. Missing volume is an error.
+- Python callers supplying raw bars must use integers. A Boolean, a float such as `20000.0` or an out-of-range count invalidates the observation. Screens keep affected listings visible under `invalid_volume`. A bad index observation can leave a benchmark comparison unavailable. Split adjustments can still produce fractional values internally.
 
 ## Import a single stock or index
 

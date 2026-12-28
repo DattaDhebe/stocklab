@@ -10,7 +10,7 @@ from itertools import islice
 from math import isfinite, ulp
 
 from .arithmetic import research_arithmetic
-from .data import _identity
+from .data import _identity, _valid_volume
 from .economics import (
     _GAP,
     HORIZON,
@@ -40,7 +40,7 @@ def _check_direction(state, fill=None):
     if fill is None or state == "unknown":
         # Missing later observations can coexist with an earlier sale.
         return
-    _require(fill.reason != "missing_session"
+    _require(fill.reason not in ("missing_session", "invalid_volume")
              and (fill.entry is None if state == "unfilled"
                   else fill.reason not in ("open_gap", "slipped_gap", "entry_risk")),
              "Price direction contradicts the simulated opening or observed sessions")
@@ -106,7 +106,7 @@ def _direction(market, row, day, period, terms):
         return "unknown"
     bars = market.series.get(key, {})
     path = [_bar_at(bars, key, d) for d in period]
-    if any(bar is None or bar.volume <= 0 for bar in path):
+    if any(bar is None or not _valid_volume(bar.volume) or not bar.volume for bar in path):
         return "unknown"
     first = path[0]
     opening, close, stop = map(_decimal, (first.open, row["close"], row["stop"]))

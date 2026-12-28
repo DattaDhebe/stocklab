@@ -18,6 +18,7 @@ from .charges import ChargeBill, ChargeSchedule
 from .correlation import aligned_closes
 from .correlation import simple_returns as _moves
 from .coverage import decision_coverage, decision_gap
+from .data import _valid_volume
 from .evidence import EvidenceMarket
 from .provenance import implementation_pin, require_implementation
 from .replay import _matched, _path, _pct, _wilson
@@ -97,7 +98,9 @@ class _Terms:
     def benchmark_return(self, market, period) -> float | None:
         market = _outcome_view(market, period[-1])
         bars = market.series.get(market.benchmark, {})
-        if self.bps is None or any(_bar_at(bars, market.benchmark, d) is None for d in period):
+        if self.bps is None or any(
+                (bar := _bar_at(bars, market.benchmark, d)) is None or not _valid_volume(bar.volume)
+                for d in period):
             return None
         if hasattr(market, "evidence") and not all(
                 market.evidence.calendar_allows_fill(day) for day in period):
@@ -207,12 +210,15 @@ def _charged_lots(terms, price, budget, capacity, lot, stop=None, risk_limit=Non
 def _size(market, row, day, terms, budget, risk_limit=None):
     """Budget the independent label or reserve an exact quantity for shared cash."""
     ticker = row["ticker"]
-    volume = row.get("volume")
-    if volume is None:
+    if "volume" in row:
+        volume = row["volume"]
+    else:
         signal_bar = _bar_at(market.series.get(ticker, {}), ticker, day)
         if signal_bar is None:
             raise ValueError("Missing or mismatched signal bar for sizing")
         volume = signal_bar.volume
+    if not _valid_volume(volume):
+        raise ValueError("Invalid raw signal volume for sizing")
     lot = _lot(row.get("lot_size", terms.lot_size))
     plan = {"ticker": ticker, "issuer": row.get("issuer"), "close": row["close"], "stop": row["stop"],
               "lot_size": lot, "volume": volume, "prior_volume_cap": volume // (100 * lot) * lot,
@@ -509,7 +515,7 @@ def _check_capacity(capacity, *, blocked=False):
         raise ValueError("Sale status contradicts exit capacity")
     if "reported_volume" in capacity or "earlier_shares" in capacity:
         volume, used = capacity.get("reported_volume"), capacity.get("earlier_shares")
-        if (type(volume) is not int or type(used) is not int or used < 0
+        if (not _valid_volume(volume) or type(used) is not int or used < 0
                 or volume // 100 - used != capacity["available_shares"]):
             raise ValueError("Exit capacity contradicts session volume")
 
@@ -518,7 +524,7 @@ _REFUSALS = ("open_gap", "slipped_gap", "entry_risk", "size_below_lot", "entry_c
 _SKIPS = ("size_below_lot", "invalid_stop", "issuer_notice", "budget_limit", "sector_limit",
           "sector_unavailable", "duplicate_issuer", "correlation_unknown", "correlation_limit",
           "drawdown_limit", "unknown_exposure")
-_UNKNOWN = ("costs_unknown", "issuer_changed", "missing_session", "actions_unknown", "action_timing",
+_UNKNOWN = ("costs_unknown", "issuer_changed", "missing_session", "invalid_volume", "actions_unknown", "action_timing",
             "unsupported_split", "invalid_dividend", "dividend_unresolved", "unsupported_action",
             "entry_locked_or_limited", "exit_capacity_or_limit", "charges_exceed_proceeds")
 
@@ -741,6 +747,8 @@ def _fill(market, plan, signal, period, terms, *, vintage=None, notice_dates=Non
 
 def _simulate_fill(market, plan, signal, period, terms, *, vintage=None, notice_dates=None):
     """Read only the exposure prefix for actions, never resize from observed fill volume."""
+    if not _valid_volume(plan.get("volume")):
+        raise ValueError("Invalid frozen signal volume")
     key = plan["ticker"]
     independent = "budget" in plan
     qty = 0 if independent else plan["quantity"]
@@ -849,7 +857,12 @@ def _simulate_fill(market, plan, signal, period, terms, *, vintage=None, notice_
                     return _Fill(key, "unfilled", "size_below_lot", day, proxy_quantity=0,
                                  entry_blocker="prior_volume" if prior_capacity < lot else None)
                 result.quantity = qty
-            # Freeze this diagnostic before consulting the session's range, volume or limits.
+        # An opening refusal uses no later session data. A malformed report
+        # cannot establish that a purchase could have taken place.
+        if not _valid_volume(bar.volume):
+            result.reason = "invalid_volume"
+            return result
+        if i == 0:
             result.proxy_quantity = qty
         capacity = bar.volume // 100
         locked = bar.high == bar.low or bar.volume == 0

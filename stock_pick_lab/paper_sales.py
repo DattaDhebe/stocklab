@@ -248,13 +248,22 @@ def review_sales(market: EvidenceMarket, path: Path, *, detail_limit: int = 20, 
             totals[lot["ticker"], last] += lot["exit"]["quantity"]
     pin = implementation_pin()
     context = market.context()
-    issues, purchases, chain = {}, {}, {}
+    issues, purchases, chain, inspected = {}, {}, {}, {}
     with localcontext(prec=600):
         if source["format"] == 3:
             from .sale_chain import reconcile_chain
-            issues, purchases, chain["chain"] = reconcile_chain(market, source, lots)
+
+            def settled(first, last, lot):
+                # A matched execution can still fail the issuer, economic or
+                # forecast review. Its reading cannot constrain another lot.
+                code = lot["id"]
+                inspected[code] = _inspect(market, first, last, lot, totals, links.get(code))
+                return inspected[code]["status"] == "completed"
+
+            issues, purchases, chain["chain"] = reconcile_chain(market, source, lots, settled=settled)
         visible_id = _digest({**source, "lots": [lot for _, _, lot in lots]})
-        rows = [_inspect(market, first, last, lot, totals, links.get(lot["id"]), issues.get(lot["id"]))
+        rows = [inspected.get(lot["id"]) or
+                _inspect(market, first, last, lot, totals, links.get(lot["id"]), issues.get(lot["id"]))
                 for first, last, lot in lots]
         for row in rows:
             if row["id"] in purchases:

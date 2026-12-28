@@ -2,11 +2,12 @@
 
 from collections import Counter
 
+from .data import _valid_volume
 from .evidence import EvidenceMarket
 from .research import LOOKBACK
 
 _DECISION_GAPS = {
-    "missing_session", "history_gap", "benchmark_gap", "price_conflict", "price_withdrawn",
+    "missing_session", "history_gap", "benchmark_gap", "invalid_volume", "price_conflict", "price_withdrawn",
     "issuer_conflict", "listing_unknown", "ambiguous_listing", "action_identity_unknown",
     "action_review_stale", "dividend_reference_missing", "actions_unknown",
     "calendar_expired", "calendar_unavailable", "calendar_history_gap",
@@ -22,7 +23,8 @@ def decision_gap(market, index, candidates, selected):
     if index + 1 < lookback:
         reasons.add("insufficient_warmup")
     visible = market.series
-    if isinstance(market, EvidenceMarket):
+    evidence = isinstance(market, EvidenceMarket)
+    if evidence:
         prefix = market.at(index)
         visible = prefix.received
         # These reviews apply to the venue, including dates with no eligible members.
@@ -35,7 +37,9 @@ def decision_gap(market, index, candidates, selected):
             reasons.add("actions_unknown")
     if market.benchmark:
         benchmark = visible.get(market.benchmark, {})
-        if any(d not in benchmark for d in market.sessions[max(0, index - 63):index + 1]):
+        # A manifest supplies receipt timestamps here, a plain market supplies raw bars.
+        if any(d not in benchmark or (not evidence and not _valid_volume(benchmark[d].volume))
+               for d in market.sessions[max(0, index - 63):index + 1]):
             reasons.add("benchmark_gap")
     affected = 0
     for row in candidates:

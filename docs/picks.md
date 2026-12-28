@@ -10,6 +10,36 @@ forecast calendar or rankings changed during the calculation, it stops.
 To use a newer report, load an updated snapshot and rerun the comparison.
 Each decision still uses only information available by its own cutoff.
 
+## Check how far the price has risen
+
+Use the optional daily ceiling to inspect a rally before assigning paper
+research slots. Run these commands in a fresh directory.
+
+```sh
+stocklab demo --market us --output prices.csv
+stocklab pick-stocks --data prices.csv --as-of 2025-12-31 --benchmark INDEX:DEMO_US
+stocklab pick-stocks --data prices.csv --as-of 2025-12-31 --benchmark INDEX:DEMO_US --limit-extension --affordable-first --pick-dashboard limits.stocklab.html
+```
+
+The second screen keeps only WATCH listings whose decision close is at
+or below the **mean of the previous 20 closes plus three times ATR14**.
+The mean excludes the decision day. ATR14 averages 14 true ranges through
+that day, including overnight gaps. Each comparison uses prices adjusted
+with information available at its own cutoff.
+
+With a prior mean of 100 and an average true range of 1, a close of 103
+passes. A higher close fails at the same inputs. StockLab compares exact
+decimal ticks before rounding. Use `current.extension.within_limit` and
+`previous.extension` for the decisions. The displayed `maximum_close`
+rounds down when necessary.
+
+In MCP or Python, pass `limit_extension=True`. The `extension_checks`
+summary counts matching names before entry coverage, affordability and
+the display limit. It includes up to five exclusions with explanations.
+An explicitly requested ticker can also be unavailable or fail the WATCH
+screen. Full-universe direction counts and earlier forecast records stay
+unchanged. This optional rule has no established performance benefit.
+
 ## Check the next session
 
 An upcoming dividend can change the terms of a simulated entry even

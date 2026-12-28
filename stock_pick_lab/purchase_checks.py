@@ -1,4 +1,4 @@
-"""Check paper purchase evidence before computing either outcome of a sale."""
+"""Check purchase evidence and cumulative readings across paper fills."""
 
 from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
@@ -29,6 +29,13 @@ def _fill_totals(lots):
     return totals
 
 
+def _floor(previous, event):
+    # The receipt must be visible and the fill strictly earlier. A simultaneous
+    # trade counts toward the required quantity but cannot set a prior reading.
+    index = bisect_left(previous, (event, event))
+    return previous[index - 1][2] if index else None
+
+
 def _volume_review(market, check, grants, bought, totals, readings):
     source = market.evidence._source
     ticker = check["ticker"]
@@ -37,12 +44,9 @@ def _volume_review(market, check, grants, bought, totals, readings):
     def compare(stage, day, event, reading, required):
         bar = market.series.get(ticker, {}).get(day)
         floor = floors.get(day)
-        earlier = readings[ticker, check["issuer"], day]
-        # Receipt <= event and fill < event. A simultaneous fill cannot
-        # become an earlier reading just because its lot was listed first.
-        index = bisect_left(earlier, (event, event))
-        if index:
-            floor = max(floor or 0, earlier[index - 1][2])
+        previous = _floor(readings[ticker, check["issuer"], day], event)
+        if previous is not None:
+            floor = max(floor or 0, previous)
         detail = {"stage": stage, "required": required, "reported": reading, "floor": floor}
         if reading is None:
             # A different lot constrains a supplied reading, but does not
@@ -125,13 +129,39 @@ def _index_copies(row, copies):
                     copies[owner].append((source, event))
 
 
-def purchase_issues(market, source, lots):
-    """An explicitly supplied inventory must cover each visible lot once."""
-    if "purchase_checks" not in source:
-        return {}, {}
+def _events(lots, purchases):
+    for first, last, lot in lots:
+        if purchases:
+            buy = lot["entry"]
+            yield _clock(buy["received_at"]), _clock(buy["filled_at"]), first, last, lot, False
+        if last:
+            # A verified sale requires the execution and holding receipts
+            # to exist by the time the sale itself was recorded.
+            sale = lot["exit"]
+            yield _clock(sale["received_at"]), _clock(sale["filled_at"]), first, last, lot, True
+
+
+def _sale_volume(market, lot, day, sold, execution, totals, previous):
+    ticker = lot["ticker"]
+    clocks, shares = totals[ticker, day]
+    minimum = max(shares[bisect_right(clocks, sold)], execution.get("volume", 0))
+    floor = _floor(previous, (sold, ""))
+    try:
+        count = session_volume(execution["session_volume"])
+    except ValueError:
+        return False, None
+    # A visible, matched execution has already passed the raw bar check.
+    bar = market._outcome_market(day).series[ticker][day]
+    return (max(minimum, floor or 0) <= count <= bar.volume,
+            {"required": minimum, "reported": count, "floor": floor})
+
+
+def purchase_issues(market, source, lots, *, verify_sale, settled):
+    """Only matching receipts may raise the minimum for a subsequent trade."""
+    purchases = "purchase_checks" in source
     checks, visible, counts = {}, [], Counter()
     copies = defaultdict(list)
-    for row in source["purchase_checks"]:
+    for row in source.get("purchase_checks", ()):
         _require(type(row) is dict, "Expected a purchase receipt")
         if _instant(row.get("received_at")) > (market.evidence.cutoff, ""):
             continue
@@ -140,24 +170,43 @@ def purchase_issues(market, source, lots):
         counts.update(_keys(row))
         _index_copies(row, copies)
         visible.append(_digest(row))
-    source["purchase_checks"] = sorted(visible)
-    totals = _fill_totals(lots)
+    if purchases:
+        source["purchase_checks"] = sorted(visible)
+    totals = _fill_totals(lots) if purchases else None
     issues, details = {}, {}
-    # Process purchases by receipt, independent of sale order. Keep a prefix
-    # maximum so an earlier approval can query only what was available then.
+    # A delayed reading must never lower an already established minimum.
     readings = defaultdict(list)
-
-    def order(item):
-        entry = item[2]["entry"]
-        return _clock(entry["received_at"]), _clock(entry["filled_at"])
-
-    for day, _, lot in sorted(lots, key=order):
+    events = _events(lots, purchases)
+    for received, filled, first, last, lot, closing in sorted(events, key=lambda item: item[:2]):
         code = lot["id"]
+        previous = readings[lot["ticker"], lot["issuer"], last if closing else first]
         row = checks.get(code)
-        if row is None:
+        if closing:
+            if code in issues:
+                continue
+            reason, execution = verify_sale(first, last, lot)
+            if reason:
+                issues[code] = reason
+                continue
+            if execution.get("session_volume") is None:
+                continue
+            if totals is None:
+                totals = _fill_totals(lots)
+            valid, detail = _sale_volume(market, lot, last, filled, execution, totals, previous)
+            if detail:
+                details.setdefault(code, {})["sale_volume"] = detail
+            if not valid:
+                issues[code] = "sale_volume"
+                continue
+            if not settled(first, last, lot):
+                continue
+            count = detail["reported"]
+        elif row is None:
             issues[code] = "purchase_missing"
+            continue
         elif any(counts[key] > 1 for key in _keys(row)):
             issues[code] = "purchase_ambiguous"
+            continue
         else:
             try:
                 reason, detail = _check(market, lot, row, totals, copies, readings)
@@ -167,8 +216,9 @@ def purchase_issues(market, source, lots):
                 reason = "purchase_unverified"
             if reason:
                 issues[code] = reason
-            elif row["session_volume"] is not None:
-                previous = readings[lot["ticker"], lot["issuer"], day]
-                high = max(previous[-1][2] if previous else 0, row["session_volume"])
-                previous.append((_instant(row["received_at"]), _instant(lot["entry"]["filled_at"]), high))
+                continue
+            count = row["session_volume"]
+        if count is not None:
+            high = max(previous[-1][2] if previous else 0, count)
+            previous.append(((received, ""), (filled, ""), high))
     return issues, details

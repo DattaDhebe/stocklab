@@ -456,6 +456,7 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
                     sector_review: picks.SectorReview = "any", call_filter: picks.CallFilter = "any",
                     rsi_trend: picks.RsiTrend = "any", affordable_first: StrictBool = False,
                     require_entry_review: StrictBool = False,
+                    limit_extension: StrictBool = False,
                     keep_slots: list[str] | None = None,
                     profit_filter: picks.ProfitFilter = "any", min_profit_probability: StrictFloat | None = None,
                     max_stop_sigma: StrictFloat | None = None,
@@ -469,6 +470,7 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
         Use call_filter for original rise calls or stocks added, retained or removed between recorded dates.
         Use rsi_trend for five-session changes in 14-change RSI. The filter adds no vote or probability.
         Use require_entry_review to check next-session actions and a usable time window before assigning slots.
+        Use limit_extension to keep WATCH closes up to the prior 20-close mean plus three ATR14.
         The interval starts at opens_at and ends just before expires_at. A current review may expire before open.
         Check entry_checks for exclusions. Covered names still require separate risk and price checks.
         Use affordable_first to check individual lot, cost and net target constraints before assigning
@@ -511,6 +513,7 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
             sector_review=sector_review, call_filter=call_filter, rsi_trend=rsi_trend,
             affordable_first=affordable_first, keep_slots=keep_slots,
             require_entry_review=require_entry_review,
+            limit_extension=limit_extension,
             min_profit_probability=min_profit_probability, profit_filter=profit_filter,
             max_stop_sigma=max_stop_sigma,
             report_days=report_days, news_days=news_days,

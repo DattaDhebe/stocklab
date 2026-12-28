@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 
 from .arithmetic import research_arithmetic
 from .coverage import decision_coverage, decision_gap
+from .data import _valid_volume
 from .research import LOOKBACK
 
 if TYPE_CHECKING:
@@ -66,6 +67,8 @@ def _trade(bars: dict[date, Bar], dates: tuple[date, ...], pick: dict, fee: Deci
     entry = None
     for day in dates:
         bar = bars.get(day)
+        if bar is not None and not _valid_volume(bar.volume):
+            return _Outcome("invalid_volume", day, entry=entry)
         if bar is None or bar.volume == 0:
             return _Outcome("missing_or_inactive_bar", day, entry=entry)
         if entry is None:
@@ -211,7 +214,8 @@ def backtest(market: Market, limit: int = 3, horizon: int = 5, cost_bps: float =
             })
         if market.benchmark:
             first, last = bench.get(period[0]), bench.get(period[-1])
-            benchmark_returns.append(_net_return(first.open, last.close, fee) if first and last else None)
+            available = first and last and _valid_volume(first.volume) and _valid_volume(last.volume)
+            benchmark_returns.append(_net_return(first.open, last.close, fee) if available else None)
 
     warnings = [
         "Hypothetical daily fills. Price limits, liquidity, taxes and slippage can change outcomes.",

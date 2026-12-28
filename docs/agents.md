@@ -466,6 +466,12 @@ For the [three return estimates](stop_correction.md), add
 active sales, forecast errors and account outcomes. It should explain
 why a missing or inactive estimate limits the comparison.
 
+To review a [sharp price rise](picks.md#check-how-far-the-price-has-risen),
+ask for `pick_stocks(limit_extension=True)` alongside the unfiltered list.
+Compare each decision's close with its own `extension.maximum_close`.
+Report exclusions from `extension_checks` before checking entry coverage.
+An earlier forecast keeps its original rank and outcome.
+
 For [next-session checks](picks.md#check-the-next-session), ask the agent
 to compare `pick_stocks()` with `pick_stocks(require_entry_review=True)`
 on the same dated inputs. Report the local session date, known actions,

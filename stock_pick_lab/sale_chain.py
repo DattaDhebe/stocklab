@@ -107,7 +107,7 @@ def _bar(market, ticker, instant, price):
 
 def _check(market, first, last, lot, position, execution):
     entry, sale, ticker = lot["entry"], lot["exit"], lot["ticker"]
-    if (position.keys() != _POSITION or not _EXECUTION <= execution.keys() <= _EXECUTION | {"volume"}
+    if (position.keys() != _POSITION or not _EXECUTION <= execution.keys() <= _EXECUTION | {"volume", "session_volume"}
             or any(row["entry_id"] != entry["id"] or row["issuer"] != lot["issuer"] or row["ticker"] != ticker
                    for row in (position, execution))
             or _label(position["id"]) != execution["position_id"] or _label(execution["id"]) != sale["execution_id"]
@@ -152,7 +152,7 @@ def _check(market, first, last, lot, position, execution):
     return _claims(entry, sale, scale)
 
 
-def reconcile_chain(market, source, lots):
+def reconcile_chain(market, source, lots, *, settled):
     """Project the local book to the cutoff and withhold every contested sale."""
     cutoff = market.evidence.cutoff
     opened = {lot["id"]: lot for _, _, lot in lots}
@@ -167,31 +167,31 @@ def reconcile_chain(market, source, lots):
     }
     holds, repeated_holds, extra_holds, _ = _inventory(source, "positions", cutoff, opened)
     counts = Counter(key for _, _, lot in lots for key in _lot_keys(lot))
-    purchases, details = purchase_issues(market, source, lots)
-    issues = {}
+
+    def verify_sale(first, last, lot):
+        # Defer adjustments until the corresponding purchase passes review.
+        code = lot["id"]
+        if code in repeated_holds or code in repeated_fills or any(counts[key] > 1 for key in _lot_keys(lot)):
+            return "ambiguous_chain", None
+        if code not in holds or code not in fills:
+            return ("missing_position" if code not in holds else "missing_execution"), None
+        try:
+            return _check(market, first, last, lot, holds[code], fills[code]), fills[code]
+        except (ValueError, KeyError, TypeError, OverflowError):
+            return "invalid_chain", None
+
+    issues, details = purchase_issues(market, source, lots, verify_sale=verify_sale, settled=settled)
     conflicts = {}
     for first, last, lot in lots:
         code = lot["id"]
-        if code in purchases:
-            (issues if last else conflicts)[code] = purchases[code]
+        if last:
             continue
-        if not last:
-            buy = lot["entry"]
-            if (code in executed_positions or ("lot_id", code) in claims or ("entry_id", buy["id"]) in claims
-                    or ("opened_at", lot["ticker"], _clock(buy["received_at"])) in claims):
-                conflicts[code] = "execution_without_exit"
-            continue
-        if code in repeated_holds or code in repeated_fills or any(counts[key] > 1 for key in _lot_keys(lot)):
-            issues[code] = "ambiguous_chain"
-        elif code not in holds or code not in fills:
-            issues[code] = "missing_position" if code not in holds else "missing_execution"
-        else:
-            try:
-                reason = _check(market, first, last, lot, holds[code], fills[code])
-            except (ValueError, KeyError, TypeError, OverflowError):
-                reason = "invalid_chain"
-            if reason:
-                issues[code] = reason
+        buy = lot["entry"]
+        if code in issues:
+            conflicts[code] = issues.pop(code)
+        elif (code in executed_positions or ("lot_id", code) in claims or ("entry_id", buy["id"]) in claims
+              or ("opened_at", lot["ticker"], _clock(buy["received_at"])) in claims):
+            conflicts[code] = "execution_without_exit"
     disputes = Counter(item["purchase_conflict"] for item in details.values() if "purchase_conflict" in item)
     return issues | conflicts, details, {
         **({"purchase_conflicts": dict(disputes)} if disputes else {}),

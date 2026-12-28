@@ -197,6 +197,29 @@ def _coverage(checks, matches, matched):
 <p>Calendar and corporate action checks are separate from the price forecast.</p>{details}</section>"""
 
 
+def _extension_review(checks, remaining, matches):
+    examined, excluded = checks["examined"], checks["excluded"]
+    reasons, examples = checks["reasons"], checks["examples"]
+    if (checks["trading_authority"] is not False
+            or any(type(n) is not int or n < 0 for n in (examined, excluded))
+            or examined != excluded + remaining or sum(reasons.values()) != excluded
+            or len(examples) != min(5, excluded)
+            or any(m["current"]["extension"]["within_limit"] is not True
+                   or m["current"]["screen_status"] != "WATCH" for m in matches)):
+        raise ValueError("Inconsistent extension review")
+    rows = []
+    for item in examples:
+        label = _label(item["reason"])
+        if item["reason"] == "above_limit":
+            label += f' · {escape(str(item["close"]))} &gt; {escape(str(item["maximum_close"]))}'
+        rows.append(f'<li class="row"><b>{escape(item["ticker"])}</b><span>{label}</span></li>')
+    details = f'<ul>{"".join(rows)}</ul>' if rows else ""
+    return f"""<section class="coverage"><h2>Daily price ceiling</h2>
+<p><strong>{excluded:,} of {examined:,} excluded</strong> before next-session review.
+The limit is the mean of the previous 20 closes plus three times the 14-session average true range.</p>
+{details}</section>"""
+
+
 def _instant(value):
     # Compare normalized UTC timestamps at full precision, including fractional seconds.
     return canonical(parse_receipt(value)).removesuffix("+00:00")
@@ -297,6 +320,8 @@ def _page(report):
     audit, context, matches = report["affordability"], report["context"], report["matches"]
     _validate(audit, matches, report["matched"])
     coverage = _coverage(report["entry_checks"], matches, report["matched"]) if "entry_checks" in report else ""
+    if "extension_checks" in report:
+        coverage = _extension_review(report["extension_checks"], report["entry_checks"]["examined"], matches) + coverage
     kind = "Synthetic or mixed inputs" if context["data_kind"] == "synthetic_or_mixed" else "Unverified local inputs"
     prior = escape(report["previous_date"] or "No earlier decision")
     currency = escape(context.get("currency") or "local units")

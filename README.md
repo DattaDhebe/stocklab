@@ -37,6 +37,8 @@ Try this with the [fictional forecast example](docs/picks.md).
 
 To see which names made the original shortlist, ask for `pick_stocks(call_filter="added")` or `pick_stocks(call_filter="removed")`. Then [trace simulated purchases back to those forecasts](docs/sales.md#trace-a-purchase-to-the-original-forecast) and check which results have enough evidence to count.
 
+To investigate a sharp price rise, compare the usual list with `pick_stocks(limit_extension=True)`. The [daily price ceiling](docs/picks.md#check-how-far-the-price-has-risen) shows which stocks moved more than three average true ranges above their recent mean.
+
 One worked example shows a stock that **rose as predicted and still lost money**. Ask the agent for `pick_stocks(prior_accuracy="correct", prior_result="loss")` on the [December 29 practice snapshot](docs/picks.md#learn-from-previous-calls) to inspect the simulated exit and costs.
 
 Another [fictional example](docs/profit.md#try-a-disagreement) shows a profit forecast rising while a price forecast falls. Use `pick_stocks(profit_filter="kept")` to see which original picks survived a fixed rule. Compare both accounts through the last shared close to see whether the filter helped.

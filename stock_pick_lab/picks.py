@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from collections import Counter
 from datetime import date
-from math import isfinite
+from fractions import Fraction
+from math import inf, isfinite, nextafter
 from sys import float_info
 from typing import Literal, get_args
 
@@ -20,7 +21,13 @@ from .levels import _levels
 from .pick_affordability import requested_slots, select_affordable
 from .provenance import implementation_pin
 from .quantity_picks import QuantityIndex, prepare_indexes
-from .research import Market, stop_distance, trend_relation
+from .research import (
+    Market,
+    _range_bounds,
+    _scaled_ticks,
+    stop_distance,
+    trend_relation,
+)
 from .rsi_momentum import feature as rsi_feature
 from .snapshot import _snapshot_view
 from .updates import disclosure_updates
@@ -80,7 +87,41 @@ def _opinion(votes):
     return "mixed"
 
 
-def _view(market, index, basis, history, report_days, news_days):
+def _extension(window):
+    """Compare in decimal ticks, including the decision day only in ATR14."""
+    quotes = [bar.close for bar in window]
+    quotes.extend(price for bounds in _range_bounds(window) for price in bounds)
+    ticks, scale = _scaled_ticks(quotes)
+    prior = Fraction(sum(ticks[:20]), 20 * scale)
+    atr = Fraction(sum(ticks[21::2]) - sum(ticks[22::2]), 14 * scale)
+    limit = prior + 3 * atr
+    # A rounded-up display could invite a price the exact check would reject.
+    display = float(limit)
+    if Fraction(str(display)) > limit:
+        display = nextafter(display, -inf)
+    return {"prior_mean_20": float(prior), "atr_14": float(atr), "maximum_close": display,
+            "within_limit": Fraction(ticks[20], scale) <= limit}
+
+
+def _filter_extension(matches):
+    kept, reasons, examples = [], Counter(), []
+    for item in matches:
+        current = item["current"]
+        check = current["extension"]
+        if check and check["within_limit"] and current["screen_status"] == "WATCH":
+            kept.append(item)
+            continue
+        reason = ("unavailable" if not check else "screen_rejected"
+                  if current["screen_status"] != "WATCH" else "above_limit")
+        reasons[reason] += 1
+        if len(examples) < 5:
+            examples.append({"ticker": item["ticker"], "reason": reason, "close": current["close"],
+                             **(check or {})})
+    return kept, {"examined": len(matches), "excluded": len(matches) - len(kept),
+                  "reasons": dict(reasons), "examples": examples, "trading_authority": False}
+
+
+def _view(market, index, basis, history, report_days, news_days, limit_extension=False):
     current = index == len(market.sessions) - 1
     rows = market._current() if current else market.candidates(index)
     reports = disclosure_updates(market, index, report_days=report_days, news_days=news_days)
@@ -126,6 +167,10 @@ def _view(market, index, basis, history, report_days, news_days):
             "evidence_count": sum(v is not None for v in selected.values()),
             "balance": sum(v or 0 for v in selected.values()) if direction != "unavailable" else None,
         }
+        if limit_extension:
+            result[key][1]["extension"] = (
+                _extension([series[key][d] for d in market.sessions[index-20:index+1]])
+                if closes and index >= 20 else None)
     count = sum(r["status"] == "WATCH" for r in rows)
     return result, decision_gap(market, index, rows, count)
 
@@ -287,11 +332,13 @@ def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticke
                 news_days: int = 7, min_rise_probability: float | None = None, reward_risk: float = 2.0,
                 capital: float = 100000.0, cost_bps: float | None = None,
                 gross_move_pct: float | None = None, affordable_first: bool = False,
-                keep_slots: list[str] | None = None, require_entry_review: bool = False) -> dict:
+                keep_slots: list[str] | None = None, require_entry_review: bool = False,
+                limit_extension: bool = False) -> dict:
     """Research only. Compare the same issuer without retroactively changing either screen."""
     _require(type(limit) is int and 1 <= limit <= 50, "Choose a limit from 1 to 50")
     _require(type(affordable_first) is bool, "Use a boolean affordable_first flag")
     _require(type(require_entry_review) is bool, "Use a boolean require_entry_review flag")
+    _require(type(limit_extension) is bool, "Use a boolean limit_extension flag")
     _require(not require_entry_review or isinstance(market, EvidenceMarket),
              "Use dated evidence to require an entry review")
     requested = requested_slots(keep_slots, limit, affordable_first)
@@ -357,7 +404,7 @@ def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticke
              else latest - (compare_sessions or 1))
     if prior is not None and prior < 0:
         prior = None
-    args = basis, history, report_days, news_days
+    args = basis, history, report_days, news_days, limit_extension
     past, past_gap = _view(market, prior, *args) if prior is not None else ({}, None)
     previous_cutoff = market.at(prior).cutoff if isinstance(market, EvidenceMarket) and prior is not None else None
     current, gap = _view(market, latest, *args)
@@ -459,6 +506,8 @@ def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticke
     else:
         matches.sort(key=lambda item: item["current"]["forecast"]["model_rank"])
 
+    if limit_extension:
+        matches, extension_checks = _filter_extension(matches)
     matches, entry_checks = filter_entries(matches, require_entry_review)
 
     def levels_for(symbol, index=latest, table=current):
@@ -540,6 +589,9 @@ def pick_stocks(market: Market, *, history: ForecastHistory | None = None, ticke
               if history and history.horizon_models_id else []),
         ],
     }
+    if limit_extension:
+        report["filters"]["limit_extension"] = True
+        report["extension_checks"] = extension_checks
     if require_entry_review:
         report["filters"]["require_entry_review"] = True
     if affordable_first:

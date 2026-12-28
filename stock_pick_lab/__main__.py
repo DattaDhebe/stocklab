@@ -316,6 +316,8 @@ def parser():
                              help="Filter on the five-session change in 14-change RSI without changing forecasts")
             sub.add_argument("--require-entry-review", action="store_true",
                              help="Require next-session action coverage and time for a quote before expiry")
+            sub.add_argument("--limit-extension", action="store_true",
+                             help="Keep WATCH closes at or below the previous 20-close mean plus three ATR14")
             sub.add_argument("--affordable-first", action="store_true",
                              help="Check individual lot size and net target before assigning contested shortlist slots")
             sub.add_argument("--keep-slot", dest="keep_slots", action="append", metavar="REF",
@@ -793,6 +795,7 @@ def run(args):
                              sector_review=args.sector_review, call_filter=args.call_filter, rsi_trend=args.rsi_trend,
                              affordable_first=args.affordable_first, keep_slots=args.keep_slots,
                              require_entry_review=args.require_entry_review,
+                             limit_extension=args.limit_extension,
                              profit_filter=args.profit_filter, min_profit_probability=args.min_profit_probability,
                              max_stop_sigma=args.max_stop_sigma,
                              report_days=args.report_days,

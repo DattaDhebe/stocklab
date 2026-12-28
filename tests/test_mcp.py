@@ -123,6 +123,14 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(result.structuredContent, expected)
             self.assertEqual(expected["entry_checks"]["covered"], 1)
             self.assertTrue((await client.call_tool(tool.name, {"require_entry_review": 1})).isError)
+            self.assertIn("extension_checks", tool.outputSchema["properties"])
+            limited = await client.call_tool(tool.name, {"limit_extension": True})
+            self.assertFalse(limited.isError)
+            expected = json.loads(await asyncio.to_thread(
+                subprocess.check_output, [*CLI, "pick-stocks", *flags, "--limit-extension"], timeout=30))
+            self.assertEqual(limited.structuredContent, expected)
+            self.assertTrue(expected["filters"]["limit_extension"])
+            self.assertTrue((await client.call_tool(tool.name, {"limit_extension": 1})).isError)
 
     async def test_slot_study_compares_ranked_purchases_read_only(self):
         from tests.test_slot_replay import arguments

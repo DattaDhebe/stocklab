@@ -34,6 +34,11 @@ class Bar:
         return f"{self.exchange}:{self.symbol}"
 
 
+def _valid_volume(value: object) -> bool:
+    """Raw share counts follow the CSV contract. Split-adjusted series can be fractional."""
+    return type(value) is int and 0 <= value < 10**18
+
+
 def _identity(venue: str, symbol: str) -> tuple[str, str]:
     if not _VENUE.fullmatch(venue):
         raise ValueError("invalid exchange code")
