@@ -560,6 +560,16 @@ The other report can still show a valid reading.
 
 ## Verify a restart
 
+StockLab reads the paper account again before returning its review. If a
+holding, quote, receipt time or other input changes during the calculation,
+the review stops. This includes a new trade at the same price. Wait for
+the writer to finish and repeat the review. Whitespace and object key
+order can change without invalidating the input.
+
+This check compares two reads. It cannot detect an edit that was undone
+before the second read or a later update. Use a stable local snapshot
+when preparing a report for an agent.
+
 Retain the latest `risk_id` independently of the book. Append the next
 paired observations while preserving the entire original sequence.
 Repeat the review with `--prior-risk-id` and the saved value, or supply

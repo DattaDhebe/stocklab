@@ -10,7 +10,7 @@ from .arithmetic import research_arithmetic
 from .evidence import _require
 from .horizon_learning import _decimal, revise
 from .horizon_walk import _display
-from .positive_metrics import Comparison
+from .positive_metrics import Comparison, confirmation_change
 from .validation import _digest
 
 _PENALTY = 120
@@ -33,11 +33,7 @@ def _correct(forecast, score, offsets):
 
 
 def _change(positive, before, after):
-    if not positive:
-        return "original_rejection"
-    if before == "kept":
-        return "retained" if after == "kept" else "removed"
-    return "added" if after == "kept" else "both_vetoed"
+    return confirmation_change(positive, before == "kept", after == "kept")
 
 
 class Feedback:

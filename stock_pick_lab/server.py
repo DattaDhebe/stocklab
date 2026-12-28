@@ -94,6 +94,7 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
             Use only for an explicitly requested paper account review. Report the first breach,
             missing evidence and carried triggers. For version 2, report missing_holding_fields
             when present, joint_quantity and each available next_lot_limits. Null means unknown.
+            Later quote changes require a fresh startup review. This tool returns the saved snapshot.
             If trade_audit is present, distinguish pending trades from conflicts with closed bars.
             Explain which price or size was disputed and keep the first loss breach visible.
             For proposal_volume, compare both cumulative readings to the approval floor.
@@ -313,6 +314,9 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
             If peer_momentum is present, compare adjusted subsets with their original forecasts.
             If rsi_momentum is present, compare matched profit and direction errors with the score correction.
             Read feedback_review for earlier positive calls, unknown tests and matched account outcomes.
+            Use positive_feedback.comparison at both costs. In winner_capture report eligible_wins,
+            captured, missed and unresolved. Check by_decision for added and removed winners.
+            Capture uses separate simulated budgets. It cannot show funded returns or forecast accuracy.
             With forecast deviation enabled, compare deviation_review and both funded accounts.
             For training_spacing, inspect the first activation dates and spacing_review. Use spacing_matches
             on identical purchases and spacing_attribution for the separate effects on account cash.

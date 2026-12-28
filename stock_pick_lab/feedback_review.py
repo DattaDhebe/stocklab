@@ -33,6 +33,9 @@ def _isolated(comparison, period, years):
     summary = {key: deepcopy(sample.get(key)) for key in
                ("completed", "adjusted", "unresolved", "unfilled", "skipped", "feedback_minus_refit")}
     summary.update(completed_by_year=counts, supported=supported)
+    capture = comparison[period].get("normal", {}).get("winner_capture")
+    if capture is not None:
+        summary["winner_capture"] = deepcopy(capture)
     return summary, sample.get("feedback_minus_refit", {}) if supported else {}
 
 
@@ -126,6 +129,7 @@ def decision_review(report, *, schedule=None):
     accounts = _accounts(funding, first, last, checks)
     return _summary(data, checks, isolated, accounts, [
         "Development comparison on annual positives. Months, issuers and overlapping sales can be dependent.",
+        "Winner capture describes which separately simulated net gains passed confirmation. It adds no verdict.",
         "Inspect unresolved outcome bounds and same-purchase comparisons before interpreting a difference.",
         "A missing check cannot pass. Even ten passes require independent evaluation.",
     ])

@@ -78,7 +78,7 @@ Try asking the agent to look for **contradictory signals** before summarizing a 
 | Did a higher sale price cover costs? | [Review simulated sales](docs/sales.md) after fees. Compare the result with settled income and reconcile previous receipts. |
 | Was that winning paper trade ever approved? | [Trace a release across receipts](docs/sale_chain.md#trace-a-release-across-receipts) and see how it changes the sample behind the win rate. |
 | Can I trust a reported sale? | [Match positions, executions and signed returns](docs/sale_chain.md). Keep disputed and missing receipts visible. |
-| Did earlier positive calls help? | [Compare the next forecast with and without feedback](docs/feedback_review.md). Trace the same purchases through [shared accounts](docs/funded_matches.md) and stress the costs. |
+| Did earlier positive calls help? | [Compare forecasts](docs/feedback_review.md), [see which winners passed or were missed](docs/positive_feedback.md#which-profitable-offers-passed) and trace purchases through [shared accounts](docs/funded_matches.md). |
 | Did a higher accuracy hide missed rises? | [Read both sides of the forecast](docs/shortlist.md#check-both-classes). [Test a probability correction](docs/forecast_deviation.md) on the same sales, then check the effect of changing purchases. |
 | Would fees erase a gain on a smaller order? | [Test a proposed share count](docs/order_size.md) at two decisions. Separate the effect of higher costs from changes in order size or selection. |
 | Could a gap change which stock was selected? | [Follow the reservation timeline](docs/signal_budget.md). Check when cash becomes available and why an opening gap can prevent a fill. |

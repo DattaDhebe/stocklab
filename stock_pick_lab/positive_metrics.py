@@ -15,6 +15,13 @@ _TARGETS = ("sale_rise", "profit")
 _STATES = ("completed", "unresolved", "unfilled", "skipped")
 _COSTS = ("normal", "doubled")
 _GROUPS = ("all", "annual_positive", "refit_confirmed", "feedback_confirmed")
+_DECISIONS = {(True, True): "retained", (True, False): "removed",
+              (False, True): "added", (False, False): "both_vetoed"}
+
+
+def confirmation_change(positive, before, after):
+    """Classify the two frozen confirmation votes on an original positive."""
+    return _DECISIONS[before, after] if positive else "original_rejection"
 
 
 def _paired(models):
@@ -83,6 +90,10 @@ class PairedSales:
             for target, positives in zip(_TARGETS, (self._rises, self._wins), strict=True):
                 models[name][target] = {
                     **events[target].report(n),
+                    "actual_positives": positives,
+                    "missed_positives": positives - events[target].hits,
+                    "false_positive_calls": events[target].calls - events[target].hits,
+                    "recall": _ratio(events[target].hits, positives),
                     "always_negative_accuracy_pct": _ratio(100 * (n - positives), n),
                     "always_negative_brier": _ratio(positives, n),
                 }
@@ -103,23 +114,80 @@ class PairedSales:
         }
 
 
+class _DecisionSales:
+    """One mutually exclusive selection decision, including ungraded outcomes."""
+
+    def __init__(self):
+        self.counts = Counter()
+        self.rises = self.wins = self.losses = 0
+        self.net = Decimal(0)
+
+    def add(self, status, sale):
+        self.counts[status] += 1
+        if sale is not None:
+            gross, _, net = sale
+            self.rises += gross > 0
+            self.wins += net > 0
+            self.losses += net < 0
+            self.net += net
+
+    def report(self):
+        n = self.counts["completed"]
+        return {
+            "offers": self.counts.total(), **{k: self.counts[k] for k in _STATES},
+            "sale_rises": self.rises, "wins": self.wins, "losses": self.losses,
+            "breakeven": n - self.wins - self.losses, "net_pnl": _ratio(self.net, 1) if n else None,
+        }
+
+
+def _capture(annual, confirmed):
+    """Bound the fraction captured if any unresolved positive offers turn out to win."""
+    wins, caught = annual["wins"], confirmed["wins"]
+    accepted = confirmed["unresolved"]
+    rejected = annual["unresolved"] - accepted
+    bounds = None
+    if wins:
+        bounds = [_ratio(100 * caught, wins + rejected), _ratio(100 * (caught + accepted), wins + accepted)]
+    elif accepted or rejected:
+        # Conditional on there being a winner, only the unresolved sides are possible.
+        bounds = [0 if rejected else 100, 100 if accepted else 0]
+    return {"captured": caught, "missed": wins - caught, "capture_pct": _ratio(100 * caught, wins),
+            "capture_bounds_pct": bounds}
+
+
 class _Period:
     def __init__(self):
         self.mature = self.interrupted = 0
         self.costs = {cost: {k: PairedSales() for k in _GROUPS} for cost in _COSTS}
+        self.decisions = {cost: {k: _DecisionSales() for k in (*_DECISIONS.values(), "original_rejection", "abstained")}
+                          for cost in _COSTS}
 
     def include(self, paired, groups, results, adjusted, interrupted):
         self.mature += 1
         self.interrupted += interrupted
+        change = (confirmation_change(paired["original"][3], paired["refit"][3], paired["feedback"][3])
+                  if paired else "abstained")
         for cost, (status, sale) in results.items():
+            self.decisions[cost][change].add(status, sale)
             gross, _, net = sale or (None, None, None)
             for group in groups:
                 self.costs[cost][group]._include(paired, status, gross > 0 if sale else None,
                                                  net > 0 if sale else None, adjusted, net)
 
+    @research_arithmetic()
     def report(self):
-        return {"mature": self.mature, "interrupted": self.interrupted,
-                **{cost: {k: sample.report() for k, sample in groups.items()} for cost, groups in self.costs.items()}}
+        report = {"mature": self.mature, "interrupted": self.interrupted}
+        for cost, groups in self.costs.items():
+            rows = {k: sample.report() for k, sample in groups.items()}
+            annual = rows["annual_positive"]
+            rows["winner_capture"] = {
+                "eligible_wins": annual["wins"], "unresolved": annual["unresolved"],
+                "refit": _capture(annual, rows["refit_confirmed"]),
+                "feedback": _capture(annual, rows["feedback_confirmed"]),
+                "by_decision": {k: sample.report() for k, sample in self.decisions[cost].items()},
+            }
+            report[cost] = rows
+        return report
 
 
 class Comparison:

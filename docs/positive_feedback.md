@@ -24,7 +24,7 @@ inputs = ["--evidence", demo["evidence"], "--as-of", demo["as_of"],
           "--selector", demo["selector"], "--book", demo["book"], "--study-id", demo["study_id"]]
 audit = lab("review-forecasts", *inputs)
 report = lab("replay-horizons", *inputs, "--reservation-set-id", audit["reservation_set_id"],
-             "--positive-feedback", "--funded-horizons")
+             "--positive-feedback", "--funded-horizons", "--order-dashboard", "offers.html")
 for name in ("swing", "positional"):
     section = report[name]["positive_feedback"]
     print(name, section["states"])
@@ -32,6 +32,11 @@ for name in ("swing", "positional"):
         sample = section["comparison"][cost]["annual_positive"]
         print(cost, sample["offers"], sample["completed"], sample["unresolved"], sample["adjusted"])
         print(sample["feedback_minus_refit"]["profit"])
+        capture = section["comparison"][cost]["winner_capture"]
+        print("Eligible winners", capture["eligible_wins"], "Unresolved", capture["unresolved"])
+        for method in ("refit", "feedback"):
+            branch = capture[method]
+            print(method, branch["captured"], branch["missed"], branch["capture_bounds_pct"])
 print(report["feedback_review"]["status"])
 for case in report["funded"]["scenarios"]:
     matched = case["funded_matches"]["all"]
@@ -111,6 +116,60 @@ classification accuracy and the always-negative control. In
 lower mean squared probability error. The bounds allow each unresolved
 case to be absent, positive or negative. They describe missing outcomes
 only. They do not measure sampling uncertainty.
+
+## Which profitable offers passed?
+
+Open `offers.html` from the example. The chart shows how many winners
+survived each second check. It covers all elapsed offers, even when
+the dashboard is displaying one funded scenario. Compare the 15-session
+and 90-session charts separately under normal and doubled costs.
+
+Suppose five offers passed the annual model. In five separate simulations,
+one earned 6 and four lost 3 each after costs. A forecast that predicts
+no profit on every offer gets four classifications right. If the new
+confirmation rule rejects all five, it misses the only winner.
+
+| Measure in this fictional example | Result |
+| --- | ---: |
+| Correct profit classifications | 4 of 5 |
+| Correct if always predicting no profit | 4 of 5 |
+| Profitable offers that passed confirmation | 0 of 1 |
+| Completed sales from those confirmations | 0 |
+| Win rate on confirmed sales | Unavailable |
+
+Read `winner_capture` under `positive_feedback.comparison.normal` or
+`doubled`. The same report is available in `main`, `follow_up` and
+`by_signal_year`. The eligible winners are completed original positives
+with strictly positive net cash. For each method, `captured` plus
+`missed` equals `eligible_wins`. When there are no known winners,
+`capture_pct` is null. A value of zero means the method missed every
+known winner.
+
+| `by_decision` group | Refit | Feedback |
+| --- | --- | --- |
+| `retained` | Passed | Passed |
+| `removed` | Passed | Rejected |
+| `added` | Rejected | Passed |
+| `both_vetoed` | Rejected | Rejected |
+
+The four groups partition the original positives. Two more groups keep
+`original_rejection` and `abstained` visible outside that denominator.
+Each group reports skipped, unfilled, unresolved and completed offers,
+price rises, net wins, losses, break-even sales and total net cash.
+Compare `added` and `removed` even if both methods kept the same number.
+
+`capture_bounds_pct` lets unresolved offers become winners or remain
+outside the denominator. The low end assigns possible wins to rejected
+offers and the high end to accepted offers. Each endpoint requires at
+least one winner. If none is possible, the bounds are null. These are
+missing-outcome scenarios. They cannot measure sampling uncertainty.
+
+For binary forecasts, `recall` measures the fraction of actual positives
+called positive at 0.5. A confirmation also depends on the original vote,
+the sale-rise estimate and the profit prior. A profit estimate of 0.47
+can pass a prior of 0.45 when the sale-rise estimate is 0.60.
+Always check [the funded books](funded_matches.md) for shared cash,
+changed purchases, exposure and drawdown.
 
 ## Read the fixed checks
 

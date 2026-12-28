@@ -668,6 +668,13 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("rsi_momentum", expected["swing"])
             self.assertIn("positive_feedback", expected["swing"])
             self.assertIn("feedback_review", expected)
+            self.assertIn("winner_capture", next(t.description for t in tools if t.name == "replay_horizons"))
+            for horizon in ("swing", "positional"):
+                sample = expected[horizon]["positive_feedback"]["comparison"]
+                for cost in ("normal", "doubled"):
+                    capture = sample[cost]["winner_capture"]
+                    self.assertEqual(sum(v["offers"] for v in capture["by_decision"].values()), sample["mature"])
+                    self.assertEqual(capture["eligible_wins"], sample[cost]["annual_positive"]["wins"])
             self.assertIn("forecast_deviation", expected["positional"])
             self.assertEqual(expected["deviation_review"]["unknown"], 12)
             self.assertIn("deviation_matches", expected["funded"]["scenarios"][0])

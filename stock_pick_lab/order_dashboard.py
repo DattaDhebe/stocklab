@@ -1427,6 +1427,73 @@ The blue line shows possible differences if unresolved predictions settle or rem
 Only completed sales with forecasts contribute to the dot.</p></section>"""
 
 
+_CAPTURE_STYLE = """
+.capture-chart{margin:18px 0}
+.capture-chart .grid{grid-template-columns:repeat(2,minmax(0,1fr));margin-bottom:0}
+.capture-chart .grid>div{background:#f1f5fc;border-radius:13px;padding:16px}
+.capture-chart .line small{letter-spacing:.04em}
+.capture-chart .capture-arm{margin:14px 0}
+.capture-chart .capture-arm b{color:#173d97}
+.capture-chart .capture-arm+.capture-arm b{color:#006257}
+.capture-chart .capture-bar{margin:5px 0;background:#d7e1ef;border-radius:5px;height:10px;overflow:hidden}
+.capture-chart .capture-bar i{display:block;height:100%;background:#375ee6}
+.capture-chart .capture-arm+.capture-arm i{background:#007c70}
+.capture-chart .capture-arm p{margin:0;font-size:13px}
+.capture-chart .changes{border-top:1px solid #cdd9ea;padding-top:10px;font-size:14px}
+@media(max-width:720px){.capture-chart .grid{grid-template-columns:minmax(0,1fr)}}
+@media print{.capture-chart .grid>div{break-inside:avoid;print-color-adjust:exact;-webkit-print-color-adjust:exact}}
+"""
+
+
+def _capture_arm(label, row, winners, passed):
+    captured = _count(row["captured"], winners)
+    missed = _count(row["missed"], winners)
+    rate = row["capture_pct"]
+    if (captured != passed or captured + missed != winners
+            or (rate is None) != (winners == 0)
+            or winners and (type(rate) not in (int, float) or rate != 100 * captured / winners)):
+        raise ValueError("Inconsistent winner capture")
+    bar = ""
+    if winners:
+        bar = (f'<div class="capture-bar" aria-hidden="true"><i style="width:{rate:.5f}%"></i></div>'
+               f'<p>{captured:,} captured · {missed:,} missed</p>')
+    return f"""<div class="capture-arm"><div class="line"><strong>{label}</strong>
+<b>{_number(rate, suffix="%")}</b></div>{bar}</div>"""
+
+
+def _capture_card(name, cost, sample):
+    winners = _count(sample["eligible_wins"])
+    pending = _count(sample["unresolved"])
+    decisions = sample["by_decision"]
+    # Only offers that passed the annual model enter either confirmation test.
+    groups = ("retained", "removed", "added", "both_vetoed")
+    wins = {k: _count(decisions[k]["wins"], _count(decisions[k]["completed"])) for k in groups}
+    if winners != sum(wins.values()) or pending != sum(_count(decisions[k]["unresolved"]) for k in groups):
+        raise ValueError("Inconsistent winner totals")
+    refit = _capture_arm("Refit", sample["refit"], winners, wins["retained"] + wins["removed"])
+    feedback = _capture_arm("Feedback", sample["feedback"], winners, wins["retained"] + wins["added"])
+    count = "No settled winners" if not winners else "1 winner" if winners == 1 else f"{winners:,} winners"
+    changes = (f'<div class="line changes"><strong>Winners after feedback</strong>'
+               f'<span>{wins["added"]:,} added · {wins["removed"]:,} removed</span></div>') if winners else ""
+    return f"""<div><div class="line"><h3>{_name(name)}</h3><small>{_name(cost)}</small></div>
+<p>{count} · {pending:,} unresolved</p>{refit}{feedback}{changes}</div>"""
+
+
+def _capture_chart(report):
+    cards = []
+    for name in ("swing", "positional"):
+        comparison = report[name]["positive_feedback"]["comparison"]
+        for cost in ("normal", "doubled"):
+            cards.append(_capture_card(name, cost, comparison[cost]["winner_capture"]))
+    return f"""<section class="capture-chart"><div class="line"><h2>Which profitable offers passed?</h2>
+<span class="pill">All signal dates</span></div>
+<p>Each bar shows the share of winners that passed a second check. A winner is an offer the annual model
+accepted whose simulated sale earned a positive return after costs.</p>
+<div class="grid">{''.join(cards)}</div>
+<p class="hint">Added and removed winners compare feedback with the refit. Unresolved sales stay out
+of the percentages. Each offer uses its own budget, separate from the selected funded account.</p></section>"""
+
+
 def _page(report):
     funded, context = report["funded"], report["context"]
     cases = funded["scenarios"]
@@ -1466,6 +1533,9 @@ def _page(report):
     if any("first_per_issuer" in report.get(k, {}) for k in ("swing", "positional")):
         panels += _issuer_chart(report)
         style += _ISSUER_STYLE
+    if report.get("feedback_review") is not None:
+        panels += _capture_chart(report)
+        style += _CAPTURE_STYLE
     if report.get("stop_review") is not None:
         panels += _stop_comparison(report)
     if report.get("recency_review") is not None:

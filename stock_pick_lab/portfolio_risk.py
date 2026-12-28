@@ -462,16 +462,41 @@ def _review(market, data, prior_risk_id):
     }
 
 
+def _book_bytes(path):
+    with path.open("rb") as stream:
+        raw = stream.read(_LIMIT + 1)
+    _require(len(raw) <= _LIMIT, "Supply at most 4 MiB of paper account data")
+    return raw
+
+
+def _decode_book(raw):
+    return json.loads(raw.decode("utf-8-sig"), object_pairs_hook=_unique,
+                      parse_float=_decimal, parse_constant=_decimal)
+
+
+def _check_book(path, raw, data):
+    """Check the whole account again, including the two clocks on each held quote."""
+    message = "Risk book changed during risk review or became unreadable"
+    try:
+        current = _book_bytes(path)
+        if current == raw:
+            return
+        latest = _decode_book(current)
+    except (OSError, ValueError, InvalidOperation, OverflowError, RecursionError):
+        raise ValueError(message) from None
+    # Equality rejects an object imitating a decimal tag. The receipt digest
+    # also distinguishes equal-valued booleans, integers and decimal amounts.
+    _require(latest == data and _digest(latest) == _digest(data), message)
+
+
 @research_arithmetic()
 def review_risk(market: EvidenceMarket, path: Path, *, prior_risk_id: str | None = None) -> dict:
     """Replay the complete supplied history and optionally verify a saved prefix."""
     _require(isinstance(market, EvidenceMarket), "Supply a dated evidence market for risk review")
-    with Path(path).open("rb") as stream:
-        raw = stream.read(_LIMIT + 1)
-    _require(len(raw) <= _LIMIT, "Supply at most 4 MiB of paper account data")
+    path = Path(path)
+    raw = _book_bytes(path)
     try:
-        data = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=_unique,
-                          parse_float=_decimal, parse_constant=_decimal)
+        data = _decode_book(raw)
         # Resolve the same issuer, lot and action inventory for every mark.
         # A caller's editable projection is not the source of those terms.
         frozen = market.reproject()
@@ -490,6 +515,7 @@ def review_risk(market: EvidenceMarket, path: Path, *, prior_risk_id: str | None
             for row in result["reviews"]:
                 current = review_entries(final, cutoff=_clock(row["compared_at"]), tickers=[ticker])[ticker]
                 _require(current == row["entry_review"], "Entry evidence changed during risk review")
+        _check_book(path, raw, data)
         return result
     except (AttributeError, Inexact, InvalidOperation, KeyError, OverflowError, RecursionError, TypeError):
         raise ValueError("Malformed paper account or quote reports") from None

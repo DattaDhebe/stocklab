@@ -348,6 +348,9 @@ Add `--peer-momentum` to compare [market and peer adjustments](horizons.md#test-
 Add `--recover-sales` for [exits before a price interruption](recovery.md).
 Add `--positive-feedback` to enable [earlier positive call comparisons](feedback_review.md)
 in both the replay and stock picker. This includes sale recovery.
+Ask which winners disappeared after confirmation. Compare
+[`winner_capture`](positive_feedback.md#which-profitable-offers-passed) at
+normal and doubled costs, then check how many purchases the account could fund.
 Add `--forecast-deviation` with `--horizon-replay` to [test an additional
 probability correction](forecast_deviation.md) on historical sales. Ask
 the agent to compare missed rises and Brier scores on the same sales,
