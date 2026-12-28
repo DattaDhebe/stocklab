@@ -192,6 +192,35 @@ class HorizonMetricTests(unittest.TestCase):
             for name in ("accuracy_pct", "precision", "recall", "brier", "prior_brier"):
                 self.assertIsNone(forecast[name])
 
+    def test_every_outcome_checks_the_forecast_even_without_an_entry(self):
+        for status in ("skipped", "unfilled", "unresolved", "completed"):
+            outcome = sale() if status == "completed" else {"status": status}
+            for key in ("profit", "sale_rise"):
+                probability = key + "_probability"
+                prior = key + "_prior"
+                for change in ({probability: False}, {probability: math.nan}, {probability: 1.2},
+                               {probability + "_exact": "0.9"}, {probability: None, probability + "_exact": "0.4"},
+                               {prior: -1}, {prior: None}, {probability: None, prior: math.inf}):
+                    with self.subTest(status=status, change=change), self.assertRaises(ValueError):
+                        summarize([(estimate_pair(), sale(), None), (estimate_pair() | change, outcome, None)])
+
+    def test_incomplete_sale_must_still_match_the_offer(self):
+        terms = {"ticker": "XNAS:007", "issuer": "seven", "signal_date": "2025-01-03", "rank": 1}
+        for status in ("skipped", "unfilled", "unresolved"):
+            for mismatch in ({"ticker": "XLON:007"}, {"issuer": "other"}, {"signal_date": "2025-01-02"},
+                             {"rank": 2}, {"rank": True}):
+                with self.subTest(status=status, mismatch=mismatch), self.assertRaises(ValueError):
+                    summarize([(terms | estimate_pair(), dict(terms | mismatch, status=status), None)])
+
+    def test_non_entries_leave_probability_and_profit_denominators_unchanged(self):
+        completed = (estimate_pair(), sale(4., .02, False), None)
+        control = summarize([completed])
+        for forecast in ({}, estimate_pair(None, None), estimate_pair(0., 1.)):
+            result = summarize([completed, (forecast, {"status": "unfilled"}, None),
+                                (forecast, {"status": "skipped"}, None)])
+            self.assertEqual(result.pop("states"), {"completed": 1, "unresolved": 0, "unfilled": 1, "skipped": 1})
+            self.assertEqual(result, {k: v for k, v in control.items() if k != "states"})
+
     def test_contradictory_or_nonfinite_inputs_do_not_enter_a_summary(self):
         for invalid in (dict(sale(), win=False), dict(sale(), sale_rise=1), dict(sale(), status="unresolved"),
                         dict(sale(), status="pending"), dict(sale(), net_return=-.1),

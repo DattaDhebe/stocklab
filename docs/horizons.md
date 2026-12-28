@@ -377,6 +377,12 @@ forecast was too high. Check Brier scores, profit factor and the signed
 net returns on added, removed and shared sales separately. A model may
 lower its errors while selecting losing positions.
 
+StockLab checks the reported probabilities, their exact values and the
+prior estimates even when a proposal was skipped or went unfilled. If
+both records give a ticker, issuer, signal date or rank, those fields
+must match. Skipped and unfilled proposals stay in the status counts
+and contribute no wins, losses or prediction scores.
+
 For the broader complete-path sample, `conditional_coverage_pct` divides
 completed sales by completed plus unresolved outcomes. The binary
 `accuracy_bounds_pct` values show what happens if every unresolved
