@@ -962,6 +962,85 @@ class PairedDifference(_Fields):
     mean_win_pp: float | None
 
 
+class ArchivedList(PairedList):
+    pending: int
+    mean_principal_weighted_return_pct: float | None
+
+
+class ArchivedSales(_Fields):
+    dates: int
+    control: ArchivedList
+    model: ArchivedList
+    difference: PairedDifference
+
+
+class ArchivedPicks(ArchivedSales):
+    common_places: int
+    membership_changed_dates: int
+    reorder_only_dates: int
+    both_complete: int
+    control_only_complete: int
+    model_only_complete: int
+    neither_complete: int
+    paired_sales: ArchivedSales
+    return_uncertainty: dict
+
+
+class ArchivedPool(_Fields):
+    dates: int
+    complete_dates: int
+    mean_return_pct: float | None
+    mean_win_pct: float | None
+
+
+class ArchivedCosts(_Fields):
+    pool: ArchivedPool
+    top_1: ArchivedPicks | None
+    top_3: ArchivedPicks | None
+    ordering: float | None
+    control_ordering: float | None
+    direction: float | None
+    control_direction: float | None
+    comparable_pairs: int
+    missing_pairs: int
+    scored_dates: int
+    difference_bounds: list[float] | None
+    uncertainty: dict
+
+
+class ArchivedPeriod(_Fields):
+    dates: int
+    completed: int
+    unfilled: int
+    unresolved: int
+    pending: int
+    top: dict
+    base: ArchivedCosts
+    double: ArchivedCosts
+
+
+class ArchivedRanking(_Fields):
+    format: Literal[1]
+    exchange: str
+    as_of: str
+    policy: str
+    model: str
+    control: str
+    horizon_sessions: int
+    kind: Literal["historical", "paper", "forward", "synthetic"]
+    selection_id: str
+    input_id: str
+    status: Literal["diagnostic_only"]
+    overall: ArchivedPeriod
+    years: dict[str, ArchivedPeriod]
+    limitations: list[str]
+    verified_forward: Literal[False]
+    verified_accuracy: Literal[False]
+    source_verified: Literal[False]
+    automatic_promotion: Literal[False]
+    trading_authority: Literal[False]
+
+
 class PairedResults(_Fields):
     dates: int
     price: PairedList

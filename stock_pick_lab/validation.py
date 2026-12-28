@@ -397,6 +397,9 @@ def _save(path, record):
 
 def review_file(manifest: Path, checkpoint: Path) -> dict:
     """Single-writer local review. Keep frozen decisions and all prior review summaries."""
+    from .study import _outside_forecast_book
+
+    _outside_forecast_book(checkpoint)
     trial = _read(manifest)
     declaration, pins = _pins(trial)
     evidence_id = _digest([declaration, pins])

@@ -6,7 +6,8 @@ import unittest
 from itertools import product
 from pathlib import Path
 
-from stock_pick_lab.ranking import review_ranking
+from stock_pick_lab.__main__ import parser, run
+from stock_pick_lab.ranking import review_ranking, write_ranking_demo
 
 
 def example(exchange="XNAS"):
@@ -138,3 +139,43 @@ class RankingTest(unittest.TestCase):
         self.assertIsNone(result["overall"]["base"]["ordering"])
         self.assertIsNone(result["overall"]["base"]["difference_bounds"])
         self.assertIsNone(result["overall"]["top"]["largest_share"])
+
+    def test_generated_archives_compare_the_actual_baseline_and_the_pool(self):
+        cli = parser()
+        for market, venue in (("india", "NSE"), ("uk", "XLON"), ("us", "XNAS"), ("japan", "XTKS")):
+            with self.subTest(market=market):
+                manifest = self.path.with_name(f"{market}.json")
+                args = cli.parse_args(["demo", "--market", market, "--format", "ranking", "--output", str(manifest)])
+                self.assertEqual(run(args)["exchange"], venue)
+                original = manifest.read_bytes()
+                with self.assertRaises(FileExistsError):
+                    run(args)
+                path = manifest.with_suffix(".html")
+                options = cli.parse_args(["review-ranking", "--manifest", str(manifest),
+                                          "--ranking-dashboard", str(path)])
+                review = run(options)
+                self.assertEqual(review, review_ranking(manifest))
+                self.assertEqual(review["kind"], "synthetic")
+                self.assertIn(venue, path.read_text(encoding="utf8"))
+                for case in ("base", "double"):
+                    summary = review["overall"][case]
+                    self.assertEqual(summary["top_1"]["both_complete"], 3)
+                    self.assertGreater(summary["top_1"]["model"]["mean_return_pct"],
+                                       summary["pool"]["mean_return_pct"])
+                    self.assertAlmostEqual(summary["top_1"]["difference"]["mean_return_pp"], -19 / 30)
+                    self.assertEqual(summary["top_3"]["membership_changed_dates"], 2)
+                    self.assertIsNone(summary["top_1"]["return_uncertainty"]["blocks"])
+                with self.assertRaises(FileExistsError):
+                    run(options)
+                self.assertEqual(original, manifest.read_bytes())
+
+    def test_archive_and_dashboard_outputs_cannot_alter_a_forecast_book(self):
+        from stock_pick_lab.forecasts import _PLAN, _VERSION
+
+        self.path.with_name(_PLAN).write_text(json.dumps({"format": 1, "experiment": _VERSION}))
+        with self.assertRaisesRegex(ValueError, "outside.*forecast"):
+            write_ranking_demo(self.path, "us")
+        with self.assertRaisesRegex(ValueError, "outside.*forecast"):
+            run(parser().parse_args(["review-ranking", "--manifest", str(self.path),
+                                     "--ranking-dashboard", str(self.path.with_suffix(".html"))]))
+        self.assertEqual([p.name for p in self.path.parent.iterdir()], [_PLAN])

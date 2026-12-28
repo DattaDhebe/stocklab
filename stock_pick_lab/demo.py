@@ -112,8 +112,11 @@ def is_demo(bars: list[Bar]) -> bool:
 
 def write_demo(output: Path, market: str = "india") -> dict:
     """Write 90 weekday weeks, ignoring exchange holidays, to a new file."""
+    from .study import _outside_forecast_book
+
     if market not in DEMO_MARKETS:
         raise ValueError(f"unknown demo market, choose from {', '.join(DEMO_MARKETS)}")
+    _outside_forecast_book(output)
     with Path(output).open("x", encoding="utf-8", newline="") as file:
         writer = csv.writer(file, lineterminator="\n")
         writer.writerow(("date", "exchange", "symbol", "open", "high", "low", "close", "volume"))
@@ -168,8 +171,11 @@ def _entry_demo(evidence):
 def write_evidence_demo(output: Path, market: str, *, interrupted=False, market_filter=False, slot_study=False,
                         bonus_replay=False, entry_review=False, paired=False) -> dict:
     """Wrap the same raw demo panel in a fictional receipt and disclosure history."""
+    from .study import _outside_forecast_book
+
     if market not in DEMO_MARKETS:
         raise ValueError(f"unknown demo market, choose from {', '.join(DEMO_MARKETS)}")
+    _outside_forecast_book(output)
     timezone, opening, closing, currency, scale, lot, costs = _TERMS[market]
     try:
         zone = ZoneInfo(timezone)

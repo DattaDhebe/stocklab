@@ -419,6 +419,9 @@ def _demo_pair(venue):
 
 def write_quote_demo(output: Path, venue: str) -> dict:
     """Write two fictional reports for the last session of the matching evidence demo."""
+    from .study import _outside_forecast_book
+
+    _outside_forecast_book(output)
     data = _demo_pair(venue)
     with Path(output).open("x", encoding="utf-8", newline="\n") as stream:
         json.dump(data, stream, indent=2, allow_nan=False)

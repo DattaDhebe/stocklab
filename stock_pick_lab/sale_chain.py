@@ -225,6 +225,9 @@ def _demo_checks(lots):
 @research_arithmetic()
 def write_chain_demo(output: Path, venue: str, *, approvals=False) -> dict:
     """Create a fictional paper ledger with disputed evidence."""
+    from .study import _outside_forecast_book
+
+    _outside_forecast_book(output)
     data = _demo_book(venue, disputed=True)
     data.update(format=3, positions=[], executions=[])
     for i, lot in enumerate(data["lots"]):

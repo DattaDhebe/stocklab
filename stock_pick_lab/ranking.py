@@ -2,13 +2,16 @@
 
 import re
 from collections import Counter, defaultdict
+from datetime import date
+from fractions import Fraction
 from itertools import combinations, groupby
 from math import comb
 from pathlib import Path
 from statistics import fmean
 
 from .data import _identity
-from .validation import _date, _digest, _read, paired_uncertainty
+from .paired_orders import PairedOrders
+from .validation import _date, _digest, _encode, _read, paired_uncertainty
 
 _HEADER = {"format", "exchange", "kind", "policy", "model", "control", "horizon_sessions",
            "as_of", "rows"}
@@ -99,10 +102,14 @@ def _sign(x):
     return (x > 0) - (x < 0)
 
 
+def _net(row, multiple):
+    return row["proceeds"] - row["outlay"] - multiple * row["cost"]
+
+
 def _day(rows, multiple):
     lots = [r for r in rows if r["state"] in ("completed", "unresolved")]
     settled = [r for r in lots if r["state"] == "completed"]
-    amounts = {r["ticker"]: r["proceeds"] - r["outlay"] - multiple * r["cost"] for r in settled}
+    amounts = {r["ticker"]: _net(r, multiple) for r in settled}
     counts = Counter(completed=len(settled), wins=sum(p > 0 for p in amounts.values()))
     votes = control = 0
     optional = Counter()
@@ -139,14 +146,55 @@ def _day(rows, multiple):
     return counts, metrics, extremes
 
 
-def _scores(days, multiple):
+def _choices(rows):
+    # Freeze both shortlists on the full submitted pool, even on pending dates.
+    def choose(field):
+        return [r["ticker"] for r in sorted(rows, key=lambda r: (r[field], r["ticker"]))[:3]]
+
+    return choose("control_rank"), choose("rank")
+
+
+def _sale(row, multiple):
+    if row["state"] == "completed":
+        return {"status": "completed", "net": Fraction(_net(row, multiple)), "principal": Fraction(row["outlay"])}
+    # Both pending and overdue proceeds are unknown to the cash arithmetic.
+    # Keep the number pending separately for each list depth.
+    return {"status": "unfilled" if row["state"] == "unfilled" else "unresolved", "net": None, "principal": None}
+
+
+def _comparison(pair, pending):
+    result = pair.report()["overall"]
+    for side, label in (("price", "control"), ("order", "model")):
+        result[f"{label}_only_complete"] = result.pop(f"{side}_only_complete")
+        for part, count in ((result, pending), (result["paired_sales"], 0)):
+            arm = part[label] = part.pop(side)
+            arm["pending"] = count
+            arm["unresolved"] -= count
+    return result
+
+
+def _scores(days, choices, multiple, stocks):
     counts, scores = Counter(), []
     paired, reference = [], []
     required = [0.0, 0.0]
     optional = [Counter(), Counter()]
-    for rows in days:
+    selections = {depth: PairedOrders() for depth in (1, 3)} if stocks else {}
+    pending = Counter()
+    pool_returns, pool_wins = [], []
+    for rows, (control, model) in zip(days, choices, strict=True):
+        selected = set(control) | set(model)
+        sales = {r["ticker"]: _sale(r, multiple) for r in rows if r["ticker"] in selected}
+        signal = date.fromisoformat(rows[0]["date"])
+        for depth, pair in selections.items():
+            left, right = control[:depth], model[:depth]
+            if rows[0]["state"] == "pending":
+                pending[depth] += len(left)
+            pair.add(signal, left, right, {key: sales[key] for key in set(left) | set(right)})
         totals, metrics, extremes = _day(rows, multiple)
         counts.update(totals)
+        if totals["completed"] == len(rows):
+            pool_returns.append(sum(Fraction(_net(r, multiple), r["outlay"]) for r in rows) / len(rows))
+            pool_wins.append(Fraction(totals["wins"], len(rows)))
         if metrics:
             scores.append(metrics)
         if totals["missing_pairs"]:
@@ -161,7 +209,12 @@ def _scores(days, multiple):
             elif value is not None:
                 optional[i][value] += 1
     lower, upper = [_upper(required[i], len(scores), optional[i]) for i in (0, 1)]
+    full_pool = bool(days) and len(days) == len(pool_returns)
     return {
+        "pool": {"dates": len(days), "complete_dates": len(pool_returns),
+                 "mean_return_pct": float(100 * sum(pool_returns) / len(days)) if full_pool else None,
+                 "mean_win_pct": float(100 * sum(pool_wins) / len(days)) if full_pool else None},
+        **{f"top_{n}": _comparison(selections[n], pending[n]) if stocks else None for n in (1, 3)},
         **{k: counts[k] for k in ("completed", "wins", "comparable_pairs", "missing_pairs",
                                    "return_ties", "rank_ties", "control_rank_ties")},
         **{k: fmean(s[k] for s in scores) if scores else None
@@ -172,10 +225,10 @@ def _scores(days, multiple):
     }
 
 
-def _summary(days):
+def _summary(days, stocks):
     # Choose before filtering outcomes. Stable listing order resolves first-place ties.
-    first = [min(rows, key=lambda r: r["rank"]) for rows in days]
-    controls = [min(rows, key=lambda r: r["control_rank"]) for rows in days]
+    choices = [_choices(rows) for rows in days]
+    first = [next(r for r in rows if r["ticker"] == model[0]) for rows, (_, model) in zip(days, choices)]
     issuers = Counter(r["issuer"] for r in first)
     states = Counter(r["state"] for rows in days for r in rows)
     top_states = Counter(r["state"] for r in first)
@@ -185,12 +238,12 @@ def _summary(days):
         **{k: states[k] for k in _STATES},
         "top": {
             **{k: top_states[k] for k in _STATES},
-            "changed_vs_control": sum(a != b for a, b in zip(first, controls)),
+            "changed_vs_control": sum(a[0] != b[0] for a, b in choices),
             "unique_issuers": len(issuers),
             "repeated_issuers": sum(count > 1 for count in issuers.values()),
             "largest_share": max(issuers.values()) / len(days) if days else None,
         },
-        "base": _scores(days, 1), "double": _scores(days, 2),
+        "base": _scores(days, choices, 1, stocks), "double": _scores(days, choices, 2, stocks),
     }
 
 
@@ -199,15 +252,55 @@ def review_ranking(path: Path) -> dict:
     trial = _read(path)
     days = _groups(trial)
     trial["rows"] = [row for rows in days for row in rows]
+    # Exclude the observation cutoff, receipts and amounts. A later review
+    # can check that its original decision table is still intact.
+    decisions = [[r[k] for k in ("date", "maturity", "ticker", "issuer", "rank", "control_rank", "up", "control_up")]
+                 for r in trial["rows"]]
+    scope = {k: v for k, v in trial.items() if k not in ("as_of", "rows")}
+    stocks = trial["exchange"] != "INDEX"
     return {
         **{key: value for key, value in trial.items() if key != "rows"},
+        "selection_id": _digest(["archived-ranks-v1", scope, decisions]),
         "input_id": _digest(trial), "status": "diagnostic_only", "source_verified": False,
-        "automatic_promotion": False, "overall": _summary(days),
-        "years": {year: _summary(list(group)) for year, group in
+        "verified_accuracy": False, "verified_forward": False, "trading_authority": False,
+        "automatic_promotion": False, "overall": _summary(days, stocks),
+        "years": {year: _summary(list(group), stocks) for year, group in
                   groupby(days, key=lambda rows: rows[0]["date"][:4])},
         "limitations": [
             "Ordering measures relative after-cost returns. Direction uses gross changes.",
             "Pairs share observations. Missing-pair bounds allow independent adverse assignments.",
+            "Up to three stocks per list. Model minus control uses the same dates and submitted minor units.",
+            "Pool averages require all eligible sales. Paired sales alone can be a biased subset.",
+            "Return intervals use fractional units on observed dates only. Schedules and pool coverage are unverified.",
+            *([] if stocks else ["Stock selection comparisons are unavailable for index rankings."]),
             "External dates and ranks are unverified. No training, portfolio or execution claim.",
         ],
     }
+
+
+def write_ranking_demo(output: Path, market: str) -> dict:
+    """A small fictional decision archive with fixed ranks, costs and outcomes."""
+    from .demo import _PROFILES, _TERMS
+    from .study import _outside_forecast_book
+
+    if market not in _PROFILES:
+        raise ValueError("Unknown fictional market")
+    venue, fee = _PROFILES[market][0], _TERMS[market][-1]
+    rows = []
+    for day, end, baseline, gains in (
+        ("2024-12-02", "2024-12-09", (2, 1, 4, 3), (170, 290, 25, -400)),
+        ("2025-02-03", "2025-02-10", (2, 1, 3, 4), (20, 90, -120, -250)),
+        ("2025-03-03", "2025-03-10", (1, 4, 3, 2), (130, -40, 90, -60)),
+    ):
+        for rank, (other, gain) in enumerate(zip(baseline, gains, strict=True), 1):
+            rows.append({"date": day, "maturity": end, "known": end, "state": "completed",
+                         "ticker": f"{venue}:SPL{rank:02d}", "issuer": f"demo-{rank}",
+                         "rank": rank, "control_rank": other, "up": rank < 3, "control_up": other < 3,
+                         "outlay": 10000, "proceeds": 10000 + gain, "cost": fee})
+    manifest = {"format": 1, "kind": "synthetic", "policy": "fictional-five", "horizon_sessions": 5,
+                "model": "example-model", "control": "example-control", "exchange": venue,
+                "as_of": rows[-1]["maturity"], "rows": rows}
+    _outside_forecast_book(output)
+    with Path(output).open("xb") as stream:
+        stream.write(_encode(manifest) + b"\n")
+    return {"synthetic": True, "exchange": venue, "rows": len(rows), "manifest": str(output)}

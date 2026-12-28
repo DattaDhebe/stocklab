@@ -30,6 +30,37 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
             subprocess.check_output([*CLI, "screen", *self.snapshot, "--limit", "3"], timeout=30)
         )
 
+    async def test_archived_ranking_is_fixed_at_startup_and_separate_from_the_screen(self):
+        async def cli(*args):
+            return json.loads(await asyncio.to_thread(subprocess.check_output, [*CLI, *args], timeout=45))
+
+        path = Path(self.snapshot[1]).with_name("saved ranking.json")
+        await cli("demo", "--format", "ranking", "--market", "japan", "--output", str(path))
+        raw = path.read_bytes()
+        expected = await cli("review-ranking", "--manifest", str(path))
+        self.assertEqual(expected["exchange"], "XTKS")
+        self.assertEqual(path.read_bytes(), raw)
+        args = [*CLI[1:], "serve", *self.snapshot, "--ranking-manifest", str(path)]
+        async with stdio_client(StdioServerParameters(command=CLI[0], args=args)) as streams, \
+                ClientSession(*streams) as client:
+            await client.initialize()
+            tools = {t.name: t for t in (await client.list_tools()).tools}
+            tool = tools["review_ranking"]
+            self.assertTrue(tool.annotations.readOnlyHint)
+            self.assertFalse(tool.annotations.openWorldHint)
+            self.assertEqual(tool.inputSchema["properties"], {})
+            self.assertIn("selection_id", tool.outputSchema["required"])
+            self.assertIn("model_only_complete", json.dumps(tool.outputSchema))
+            self.assertEqual(path.read_bytes(), raw)
+            path.unlink()
+            for _ in range(2):
+                result = await client.call_tool(tool.name, {})
+                self.assertFalse(result.isError)
+                self.assertEqual(result.structuredContent, expected)
+            screen = await client.call_tool("screen_stocks", {"limit": 3})
+            self.assertEqual(screen.structuredContent, self.expected)
+            self.assertFalse(path.exists())
+
     async def test_entry_checks_and_coverage_filter_match_cli(self):
         from tests.test_entry_reviews import review, tape
 

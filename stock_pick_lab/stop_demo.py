@@ -35,8 +35,11 @@ def _weekdays():
 
 def write_stop_demo(output: Path, venue: str) -> dict:
     """Create a new local evidence file with no fitted model, labels or forecasts."""
+    from .study import _outside_forecast_book
+
     if not isinstance(venue, str) or venue not in _PROFILES:
         raise ValueError("Choose us, uk, japan or india")
+    _outside_forecast_book(output)
     exchange, _ = _PROFILES[venue]
     timezone, opening, closing, currency, scale, lot, costs = _TERMS[venue]
     try:

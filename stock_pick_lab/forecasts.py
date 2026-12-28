@@ -224,6 +224,7 @@ def _open_study(market, book, study_id, now):
         # The small receipt lets the writer check capacity without reading years of
         # screens. Both readers reconstruct the receipt from the original rows.
         physical = versions[record][2]
+        _require(physical > 0 and versions[receipt][2] > 0, "Empty forecast record or receipt")
         _require(versions[receipt][2] <= 2048 and (compressed or physical <= _LIMIT),
                  "Oversized forecast record or receipt")
         marker = _read(receipt, limit=2048)
@@ -713,6 +714,7 @@ def write_forecast_demo(output: Path, venue: str, *, funded=False, joint=False, 
     """Create a complete fictional book. Accept only the built-in market generator."""
     from .demo import write_evidence_demo
     from .evidence import load_evidence
+    from .study import _outside_forecast_book
 
     replay = replay or interrupted or market_filter or slot_study or bonus_replay or paired
     _require(not (replay and stops), "Choose one fictional study")
@@ -720,6 +722,7 @@ def write_forecast_demo(output: Path, venue: str, *, funded=False, joint=False, 
     joint = joint or stops
     funded = funded or joint
     folder = Path(output)
+    _outside_forecast_book(folder)
     folder.mkdir(mode=0o700)
     evidence, book = folder / "demo.evidence.json", folder / "demo.forecast-book"
     if stops:

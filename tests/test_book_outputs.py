@@ -1,4 +1,4 @@
-"""A successful CLI export must leave the original forecast directory readable."""
+"""Keep archived forecasts readable across CLI and direct Python exports."""
 
 import json
 import unittest
@@ -8,8 +8,20 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+from stock_pick_lab import forecasts
 from stock_pick_lab.__main__ import parser, run
-from tests import test_forecasts
+from stock_pick_lab.dashboard import write_dashboard
+from stock_pick_lab.data import collect
+from stock_pick_lab.demo import write_demo, write_evidence_demo
+from stock_pick_lab.paper_sales import write_sales_demo
+from stock_pick_lab.portfolio_risk import write_risk_demo
+from stock_pick_lab.quotes import write_quote_demo
+from stock_pick_lab.renames import write_rename_demo
+from stock_pick_lab.sale_chain import write_chain_demo
+from stock_pick_lab.setup import setup, setup_skill
+from stock_pick_lab.stop_demo import write_stop_demo
+from stock_pick_lab.validation import review_file
+from tests import test_forecasts, test_validation
 
 
 class BookOutputTests(unittest.TestCase):
@@ -23,13 +35,73 @@ class BookOutputTests(unittest.TestCase):
     def invoke(self, *args):
         return run(parser().parse_args(list(map(str, args))))
 
+    def entries(self):
+        return {p: p.read_bytes() if p.is_file() else None for p in self.book.rglob("*")}
+
     def blocked(self, *args):
-        def entries():
-            return {p: p.read_bytes() if p.is_file() else None for p in self.book.rglob("*")}
-        before = entries()
+        before = self.entries()
         with self.assertRaisesRegex(ValueError, "outside.*forecast"):
             self.invoke(*args)
-        self.assertEqual(before, entries())
+        self.assertEqual(before, self.entries())
+
+    def test_library_forecast_demo_does_not_leave_a_partial_directory_in_a_completed_book(self):
+        self.case.reserve(253)
+        before = self.case.review()
+        destination = self.book / "example"
+        with self.assertRaisesRegex(ValueError, "outside.*forecast"):
+            forecasts.write_forecast_demo(destination, "us")
+        self.assertFalse(destination.exists())
+        self.assertEqual(self.case.review(), before)
+
+    def test_public_library_demo_writers_keep_the_book_unchanged(self):
+        before = self.entries()
+        for write, name in ((write_demo, "bars.csv"), (write_evidence_demo, "demo.evidence.json"),
+                            (write_sales_demo, "sales.json"), (write_risk_demo, "risk.json"),
+                            (write_quote_demo, "quotes.json"), (write_rename_demo, "demo.renames.json"),
+                            (write_chain_demo, "chain.json"), (write_stop_demo, "stops.json")):
+            with self.subTest(writer=write.__name__):
+                with self.assertRaisesRegex(ValueError, "outside.*forecast"):
+                    write(self.book / name, "us")
+                self.assertEqual(before, self.entries())
+
+    def test_library_exports_and_agent_setup_cannot_write_in_a_book(self):
+        c = self.case
+        bars = c.root / "bars.csv"
+        write_demo(bars, "us")
+        manifest = c.root / "trial.json"
+        manifest.write_text(json.dumps(test_validation.example()), encoding="utf-8")
+        before = self.entries()
+        for install in (setup, setup_skill):
+            self.assertFalse(install(self.book, "codex")["applied"])
+        for write, args in ((collect, ([bars], self.book / "bars.csv")),
+                            (write_dashboard, (c.base, self.book / "chart.svg")),
+                            (review_file, (manifest, self.book / "trial.checkpoint")),
+                            (setup, (self.book, "codex", True)),
+                            (setup_skill, (self.book, "codex", True))):
+            with self.subTest(writer=write.__name__):
+                with self.assertRaisesRegex(ValueError, "outside.*forecast"):
+                    write(*args)
+                self.assertEqual(before, self.entries())
+
+    def check_empty_entry(self, suffix):
+        c = self.case
+        c.reserve(253)
+        path, = self.book.glob(suffix)
+        path.write_bytes(b"")
+        before = self.entries()
+        # Earlier inventory still excludes files beyond its own evidence date.
+        self.assertEqual(forecasts.forecast_status(c.view(252), self.book, c.study_id)["capacity"]["used_rows"], 0)
+        for name, operation in (("status", lambda: forecasts.forecast_status(c.view(253), self.book, c.study_id)),
+                                ("reserve", lambda: c.reserve(258)), ("review", c.review)):
+            with self.subTest(operation=name), self.assertRaisesRegex(ValueError, "Empty forecast"):
+                operation()
+        self.assertEqual(before, self.entries())
+
+    def test_empty_archived_reservation_cannot_count_or_allow_new_writes(self):
+        self.check_empty_entry("*.reservation.json")
+
+    def test_empty_archived_receipt_cannot_count_or_allow_new_writes(self):
+        self.check_empty_entry("*.receipt.json")
 
     def test_order_dashboard_cannot_break_a_completed_compressed_book(self):
         with TemporaryDirectory() as root:
@@ -98,6 +170,9 @@ class BookOutputTests(unittest.TestCase):
             import _winapi
             _winapi.CreateJunction(str(self.book), str(link))
         self.blocked("demo", "--output", link / "bars.csv")
+        with self.assertRaisesRegex(ValueError, "outside.*forecast"):
+            write_demo(link / "bars.csv")
+        self.assertFalse((self.book / "bars.csv").exists())
 
     def test_plain_study_and_unrelated_plan_name_do_not_claim_the_directory(self):
         plan = self.case.root / "plan.study.json"

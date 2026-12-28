@@ -5,6 +5,41 @@ Did the same names keep coming first? The local review accepts previously
 recorded ranks and direction calls on a common eligible pool. It does no
 fitting, threshold search, selection replacement or portfolio simulation.
 
+## Did the model beat the control's actual picks?
+
+Run this example in an empty directory with the development version installed.
+It creates a fictional archive and an offline dashboard. Both commands
+require a new output path.
+
+```sh
+stocklab demo --format ranking --market us --output saved-ranks.json
+stocklab review-ranking --manifest saved-ranks.json --ranking-dashboard ranking.html
+```
+
+Open **ranking.html**. Three fictional dates show how the answer changes
+with the number of stocks you select. The model's first pick beat the
+eligible pool and trailed the control's first pick. For up to three
+names, the model came out ahead. The comparison has too few dates for
+an uncertainty interval.
+
+| US example | Model first pick | Control first pick | Eligible pool | First pick gap | Top three gap |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Normal costs | +0.95% | +1.58% | −0.17% | −0.63 pp | +0.49 pp |
+| Doubled costs | +0.83% | +1.46% | −0.29% | −0.63 pp | +0.49 pp |
+
+These are equally weighted mean net returns and model minus control
+differences in percentage points. The demonstration uses made-up prices,
+weekday dates and flat charges. Try `uk`, `india` or `japan` with separate
+outputs. The examples share the same fictional rankings and vary the
+fees. They provide no evidence about market performance.
+
+For an [agent](agents.md), add `--ranking-manifest saved-ranks.json` to
+your usual `stocklab serve` command and call `review_ranking()`. The
+server loads the report once. The report has its own venue, date and
+coverage, independent of the active shortlist.
+
+## Try a single date
+
 Save the fictional example in `ranking.json`, then run
 
 ```sh
@@ -59,8 +94,46 @@ decision dates and 1,000,000 within-date pairs.
 
 ## Read the results
 
-`overall` and each entry in `years` report the observed first and last
-decision dates. Calendar years may be partial. Values are fractions.
+`overall` and each entry in `years` report the first and last observed
+decision dates. Calendar years may be partial. The file cannot establish
+whether any dates or eligible names were omitted.
+
+### Compare selected stocks
+
+Start with `overall.base.top_1` and `overall.base.top_3`, then check
+`overall.double`. Each cost case uses the same submitted lots. Lower ranks
+come first and the qualified ticker breaks ties. Select up to three stocks
+on each side before looking at direction or outcomes. A refusal never
+brings in a substitute. Legacy `INDEX` files retain their ordering results
+and have no stock selections.
+
+| Field | How to read it |
+| --- | --- |
+| `pool` under each cost | All eligible stocks. An unknown sale outside both lists can hide this average while leaving both selected lists measurable. |
+| `common_places` | Number of shared names summed across dates. Reordering the same stocks counts under `reorder_only_dates`. |
+| `both_complete` | Dates when every stock selected by either side had a completed sale. Check `model_only_complete`, `control_only_complete` and `neither_complete` for gaps. |
+| `model` and `control` | Mean return and strictly profitable fraction in percent. Each date has equal weight. Within a date each pick has equal weight, except for `mean_principal_weighted_return_pct`. |
+| `difference` | Model minus control. Return and win gaps use percentage points. Full gaps require both lists to be complete on every submitted date. |
+| `paired_sales` | A separate comparison restricted to fully sold dates. This subset can be biased. |
+| `return_uncertainty` | Fractional return differences and 95% moving-block intervals from 80 to 10,000 fully paired dates. Repeated issuers and overlapping dates can share risks. |
+
+`mean_net_cash` is the mean of daily sums in submitted minor units.
+Verified unfilled orders contribute zero cash. Pending and unresolved
+orders leave cash unknown. Identical orders cancel in the cash difference,
+even when their proceeds are unknown. That cancellation cannot establish
+either list's profit or win rate. These isolated lots cannot measure
+drawdown on a shared account.
+
+Keep `selection_id` alongside the original decisions. It covers the
+study identifiers, horizon, dates, tickers, issuers, ranks and calls.
+New receipts and a later cutoff change `input_id` without changing
+`selection_id` when the decision table stays fixed. Adding another
+signal date changes both. Neither identifier proves when a call was made.
+
+### Compare the entire ordering
+
+Ordering and gross direction scores are fractions. A single-name date
+can have a first-pick return even though it provides no ordering pair.
 
 * `base` uses (proceeds − outlay − costs) / outlay. `double` doubles costs
   on the same completed lots. A tie in realized return removes the pair.

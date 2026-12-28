@@ -625,6 +625,9 @@ def _demo_volume(proposal, snapshots):
 
 def write_risk_demo(output: Path, venue: str, *, sizing=False, trades=False, volume=False, correlation=False) -> dict:
     """Record a fictional loss and recovery with identical local-currency totals across venues."""
+    from .study import _outside_forecast_book
+
+    _outside_forecast_book(output)
     sizing = sizing or trades or volume or correlation
     snapshots = []
     for offset, price in ((-120, 100), (-60, 98 if sizing else 90), (0, 105)):

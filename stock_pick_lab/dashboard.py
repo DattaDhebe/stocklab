@@ -210,6 +210,9 @@ def _html(scenarios, context, economic, selector):
 
 def write_dashboard(market, output: Path, *, cost_bps=None, capital=None):
     """Produce a new local summary without embedding source files, raw quotes or local paths."""
+    from .study import _outside_forecast_book
+
+    _outside_forecast_book(output)
     output = Path(output)
     fmt = output.suffix.lower()
     if fmt not in (".html", ".svg"):

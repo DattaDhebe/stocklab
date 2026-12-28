@@ -467,8 +467,15 @@ and a completion receipt. Keep the returned `reservation_id` for external
 witnessing. An exact retry reads the completed pair without writing, even
 after the deadline. A changed score fails.
 
-Keep this directory private and dedicated to one study. Each input or
-reservation file is limited to 16 MB. A mismatched pair, leftover
+Keep this directory private and dedicated to one study. Save exports,
+demos, trial checkpoints and agent instructions in a separate directory.
+Both the CLI and Python library reject these outputs inside a recognized
+forecast book. After copying a book, check access permissions and run
+`review-forecasts` with the original installation and study ID. An empty
+reservation or receipt for an elapsed signal blocks status checks and new
+reservations even if the other file survived the copy.
+
+Each input or reservation file is limited to 16 MB. A mismatched pair, leftover
 `.pending` marker or unrecognized file blocks grading. Preserve interrupted
 attempts and investigate the original storage and clock evidence. Do not
 delete markers, edit timestamps or backfill a missed forecast.

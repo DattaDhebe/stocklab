@@ -90,6 +90,9 @@ def _read(path: Path) -> str | None:
 
 
 def _write(path: Path, before: str | None, after: str | None) -> None:
+    from .study import _outside_forecast_book
+
+    _outside_forecast_book(path)
     path.parent.mkdir(exist_ok=True, parents=True)
     if after is None:
         if _read(path) != before:

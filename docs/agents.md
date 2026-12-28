@@ -163,6 +163,16 @@ Try asking the agent the following question.
 > how many closed after costs? Show both cost assumptions and explain how
 > much cash remained exposed. Which results still lack an exit price?
 
+For an [archived comparison](ranking.md), add `--ranking-manifest saved-ranks.json`
+to the server startup arguments. Restart to load a new revision. The
+read-only `review_ranking()` tool takes no arguments. Its archive can have
+a different exchange or cutoff from the current screen. Try asking
+
+> On the archive's own dates, did the new first pick beat the old first
+> pick and the eligible pool? Did the answer change for three picks or
+> doubled costs? Include the number of dates with all sales confirmed.
+> Keep any comparison limited to those dates separate.
+
 For a [ranking preview](slot_study.md#preview-a-different-ranking), ask
 how often sorting by projected cash gain changed only the order or
 replaced a name. In `funded.slot_screen[horizon].choices`, compare

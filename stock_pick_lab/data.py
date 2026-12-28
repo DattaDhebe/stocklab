@@ -148,8 +148,11 @@ def read_bars(path: str | Path) -> list[Bar]:
 def collect(inputs: list[Path], output: Path, ticker: str | None = None, *,
             reuse: bool = False) -> dict:
     """Merge canonical and UDiFF files or assign a ticker to single-listing exports."""
+    from .study import _outside_forecast_book
+
     if not inputs:
         raise ValueError("supply at least one input CSV")
+    _outside_forecast_book(output)
     bars, skipped = _load([Path(p) for p in inputs], allow_udiff=True, ticker=ticker)
     output = Path(output)
     existing = reuse and output.exists()

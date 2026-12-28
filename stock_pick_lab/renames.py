@@ -113,7 +113,9 @@ def review_renames(market, plan):
 def write_rename_demo(output: Path, venue: str) -> dict:
     """Write a fictional change and matching raw market without replacing any existing file."""
     from .demo import write_evidence_demo
+    from .study import _outside_forecast_book
 
+    _outside_forecast_book(output)
     suffix = ".renames.json"
     _require(output.name.endswith(suffix), "Use a new .renames.json file")
     evidence = output.with_name(output.name.removesuffix(suffix) + ".evidence.json")

@@ -8,6 +8,8 @@ license: MIT
 
 Use the connected StockLab tools for research only. Never place trades, request brokerage credentials, or imply a promised return. If the tools are missing, say which connection is needed. Never fabricate results.
 
+For a separate archived comparison configured with `--ranking-manifest`, call `review_ranking()`. Use its own venue, study kind and cutoff. Under `overall.base` and `overall.double`, compare `top_1` and `top_3` with the control and `pool`. Report how many dates had every sale on both lists. Give model minus control differences in percentage points. Keep `paired_sales` separate when any dates are incomplete. Never use this archive to claim verified accuracy for a current pick.
+
 With `--rank-review --release-before YYYY-MM-DD` in a historical replay, inspect `replay_horizons().rank_review`. Compare `purchase.mean_cash` with direction order, uniform selection and cash. Give complete and incomplete date counts and both costs. Distinguish dates containing a winner from winning fills and quote the completed denominator. Explain replacements using `details[].listings`. Flag reconstructions below third and keep isolated orders separate from portfolio performance.
 
 Check `overlap` in each ranking period and cost. Report qualifying dates and disjoint windows, then compare first and repeat offers in `profit_first` and `direction_first`. Give known no-fills and unresolved counts separately. Use `win_bounds_pct` for the impact of missing outcomes on profitability and `rise_bounds_pct` for price direction. Treat overlapping signals as potentially dependent.

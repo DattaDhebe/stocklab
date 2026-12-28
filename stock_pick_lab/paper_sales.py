@@ -309,6 +309,9 @@ def _demo_book(venue, *, disputed=False):
 @research_arithmetic()
 def write_sales_demo(output: Path, venue: str) -> dict:
     """Make four fictional receipts that use the same units and bars as the evidence example."""
+    from .study import _outside_forecast_book
+
+    _outside_forecast_book(output)
     data = _demo_book(venue)
     with output.open("x", encoding="utf-8", newline="\n") as stream:
         json.dump(data, stream, indent=2)
