@@ -21,6 +21,56 @@ is pending. Of nine selected slots under normal costs, three are completed,
 three are unfilled and three are pending. These counts check the mechanics.
 Keep real snapshots private because they contain prices and selection details.
 
+## When were the picks saved?
+
+A replay can show six wins out of six even if someone saved both
+three-stock screens after the last exit date. Check `capture_timing`
+before interpreting a hit rate. Each decision date belongs to one group.
+
+| Group | What the record establishes |
+| --- | --- |
+| `before_open` | The declared capture clock is strictly earlier than the next scheduled opening. |
+| `at_or_after_open` | The saved time is at the opening or later. The simulated entry could already have occurred. |
+| `unknown` | The original record lacks an opening time. This includes the CSV example above. |
+
+To see this distinction with dated evidence, run the
+[Japan example](snapshots.md#compare-one-economic-screen) first.
+Then run this Python snippet in the same directory.
+
+```python
+import json
+import subprocess
+
+result = json.loads(subprocess.check_output([
+    "stocklab", "review-archive", "--evidence", "jp.evidence.json",
+    "--selector", "full", "--as-of", "2025-12-31", "--snapshots", "jp.snapshot.json",
+]))
+timing = result["capture_timing"]
+for group in ("before_open", "at_or_after_open", "unknown"):
+    rows = timing[group]
+    print(group, rows["dates"], "dates", rows["selected"], "picks")
+    for cost in ("normal", "doubled"):
+        fills = rows[cost]
+        print(cost, fills["wins"], "wins in", fills["completed"], "completed fills",
+              fills["hit_rate_pct"], fills["wilson_95_pct"])
+print("Captured at or after the fifth decision", timing["at_or_after_horizon_dates"])
+```
+
+Running the example after the last decision places the pick in the late
+group. The early group has zero completed fills and a null hit rate.
+Each group retains abstentions, pending dates, skipped picks, unfilled
+orders and unresolved outcomes. Sum the counts to check the full replay.
+Rates and intervals apply only to completed independent slots within a
+group. Correlation can make the intervals too narrow.
+
+`by_date` shows the declared UTC clocks. `at_or_after_horizon_dates`
+counts captures at or after the fifth scheduled decision. Those dates
+are a subset of the late group. `unknown_horizon_dates` counts records
+that did not freeze all five sessions, even if the first opening is
+known. Appending later sessions cannot supply a missing original clock.
+Local timestamps alone cannot prove when a screen existed. Use
+[a witnessed study](study.md) to check a signed schedule and receipts.
+
 ## Audit the denominator
 
 - Check `records`, `first_signal` and `last_signal` against your own list.

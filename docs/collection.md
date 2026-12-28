@@ -50,6 +50,11 @@ with zero or a previous close.
 
 ## Corrections and conflicts
 
+- Entry reviews have a separate receipt history. A new claim reviewed
+  at or before the last base decision can change an earlier pick even
+  when the price history is identical. Preserve the old study and start
+  a separate one for that correction. Equivalent retries and genuinely
+  later reviews remain valid.
 - A revised price needs a new revision and a later receipt. Two competing
   claims for the same version stay unresolved. Identical claims with the
   same timestamp expressed in different offsets count as repeats.

@@ -1498,6 +1498,9 @@ Unavailable results stay separate from zero returns.</footer></main>
 
 def write_order_dashboard(report, path: Path) -> None:
     """Create an offline summary without embedding individual offers, trades or paths."""
+    from .study import _outside_forecast_book
+
+    _outside_forecast_book(path)
     path = Path(path)
     if path.suffix.lower() != ".html":
         raise ValueError("Choose a new .html file for the order dashboard")

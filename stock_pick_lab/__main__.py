@@ -36,6 +36,7 @@ from .research import Market
 from .server import serve
 from .setup import AGENTS, setup, setup_skill
 from .snapshot import capture, evaluate
+from .study import _outside_forecast_book
 
 
 def _session_date(value: str) -> date:
@@ -406,6 +407,11 @@ def parser():
 
 
 def run(args):
+    for name in ("output", "checkpoint", "pick_dashboard", "order_dashboard"):
+        if (output := getattr(args, name, None)) is not None:
+            _outside_forecast_book(output)
+    if args.command == "prepare-forecasts":
+        _outside_forecast_book(args.book)
     if args.command == "demo":
         forecast_demo = args.format in ("forecasts", "funded", "joint", "stop-controls", "horizons",
                                         "horizon-replay", "interrupted", "market-replay", "slot-replay", "bonus-replay")
@@ -497,6 +503,9 @@ def run(args):
         return review_ranking(args.manifest)
     if args.command == "setup":
         action = setup_skill if args.skill else setup
+        if args.apply:
+            preview = action(args.project, args.agent, undo=args.undo)
+            _outside_forecast_book(Path(preview["path"]))
         return action(args.project, args.agent, args.apply, args.undo)
     if args.command == "dashboard" and args.demo:
         from tempfile import TemporaryDirectory

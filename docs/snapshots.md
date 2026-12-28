@@ -31,7 +31,14 @@ stock-pick-lab evaluate --evidence jp.evidence.json --selector full --as-of 2025
 stock-pick-lab evaluate --evidence jp.evidence.json --selector full --as-of 2025-12-31 --snapshot jp.snapshot.json
 ```
 
-First read `diagnostic_status` and `diagnostic_blockers`. A screen can
+First compare `capture_timing.captured_utc` with `next_open_utc`.
+An exact opening timestamp counts as late. `at_or_after_horizon` is
+null if the original record lacked the fifth decision clock. The
+[archive review](archive.md#when-were-the-picks-saved) groups the
+original results by timing. A late capture can still describe a
+historical replay. A local clock cannot prove a forward prediction.
+
+Next read `diagnostic_status` and `diagnostic_blockers`. A screen can
 reach `status="evaluated"` even when a missing price affected the original
 ranking, or an exit remains unresolved.
 

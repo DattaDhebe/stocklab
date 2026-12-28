@@ -522,8 +522,17 @@ class Backtest(_Report):
     benchmark: dict | None
 
 
+class CaptureTiming(_Fields):
+    status: Literal["unknown", "before_open", "at_or_after_open"]
+    captured_utc: str
+    next_open_utc: str | None
+    horizon_decision_utc: str | None
+    at_or_after_horizon: bool | None
+
+
 class Forward(_Report):
     status: Literal["unavailable", "pending", "evaluated"]
+    capture_timing: CaptureTiming | None
     diagnostic_status: Literal["unavailable", "pending", "incomplete", "diagnostic_only"]
     diagnostic_blockers: list[str]
     verified_forward: Literal[False]

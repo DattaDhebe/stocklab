@@ -8,7 +8,12 @@ from datetime import date, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
-from stock_pick_lab.validation import paired_uncertainty, review_file, review_trial
+from stock_pick_lab.validation import (
+    _save,
+    paired_uncertainty,
+    review_file,
+    review_trial,
+)
 
 
 def day(index):
@@ -150,6 +155,55 @@ class TrialTests(unittest.TestCase):
                         {"horizon_sessions": 15}, {"format": True}, {"holdout_rows": []}):
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 review_trial({**example(), **changes})
+
+    def test_registration_must_be_visible_at_the_exchange_local_cutoff(self):
+        for venue in ("XNAS", "XLON", "XTKS", "NSE"):
+            with self.subTest(venue=venue):
+                trial = example(venue)
+                trial.update(as_of=day(50), registered_on=day(50))
+                trial["rows"] = [row for row in trial["rows"] if row["known"] <= trial["as_of"]]
+                self.assertEqual(review_trial(trial)["status"], "insufficient_evidence")
+                trial["registered_on"] = day(50.1)
+                with self.assertRaisesRegex(ValueError, "registration"):
+                    review_trial(trial)
+
+    def test_future_registration_never_creates_or_changes_a_checkpoint(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source, checkpoint = Path(tmp) / "source.json", Path(tmp) / "review.json"
+            trial = dict(example(), as_of=day(50), registered_on=day(51), rows=[])
+            source.write_text(json.dumps(trial))
+            with self.assertRaisesRegex(ValueError, "registration"):
+                review_file(source, checkpoint)
+            self.assertFalse(checkpoint.exists())
+            trial["as_of"] = day(51)
+            source.write_text(json.dumps(trial))
+            self.assertFalse(review_file(source, checkpoint)["reused"])
+            previous = checkpoint.read_bytes()
+            trial["registered_on"] = day(52)
+            source.write_text(json.dumps(trial))
+            with self.assertRaisesRegex(ValueError, "registration"):
+                review_file(source, checkpoint)
+            self.assertEqual(checkpoint.read_bytes(), previous)
+            self.assertFalse((Path(tmp) / "review.json.lock").exists())
+
+    def test_registration_must_also_cover_earlier_checkpoint_reviews(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source, checkpoint = Path(tmp) / "source.json", Path(tmp) / "review.json"
+            trial = dict(example(), as_of=day(51), registered_on=day(51), rows=[])
+            source.write_text(json.dumps(trial))
+            review_file(source, checkpoint)
+            saved = json.loads(checkpoint.read_bytes())
+            saved.pop("checksum")
+            # A previous version could have recorded a review before registration,
+            # then advanced the cutoff on an empty update without adding a score.
+            saved["history"][0]["as_of"] = day(50)
+            for cutoff in (day(50), day(51)):
+                with self.subTest(cutoff=cutoff):
+                    _save(checkpoint, {**saved, "as_of": cutoff})
+                    previous = checkpoint.read_bytes()
+                    with self.assertRaisesRegex(ValueError, "registration"):
+                        review_file(source, checkpoint)
+                    self.assertEqual(checkpoint.read_bytes(), previous)
 
     def test_resume_maturation_and_reject_rewritten_history(self):
         with tempfile.TemporaryDirectory() as tmp:

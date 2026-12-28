@@ -335,6 +335,9 @@ no target exit. Gaps can exceed the planned loss.</footer></main></body></html>
 
 def write_pick_dashboard(report, path: Path) -> None:
     """Create one new offline HTML file from an existing affordable-first report."""
+    from .study import _outside_forecast_book
+
+    _outside_forecast_book(path)
     path = Path(path)
     if path.suffix.lower() != ".html":
         raise ValueError("Choose a new .html file for the pick dashboard")

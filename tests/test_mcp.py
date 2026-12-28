@@ -321,6 +321,7 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(decoded["evaluate_forward"]["status"], "unavailable")
         self.assertFalse(decoded["evaluate_forward"]["verified_accuracy"])
         self.assertEqual(decoded["evaluate_forward"]["diagnostic_status"], "unavailable")
+        self.assertIsNone(decoded["evaluate_forward"]["capture_timing"])
         self.assertEqual(decoded["evaluate_forward"]["diagnostic_blockers"], ["no_snapshot"])
         self.assertTrue(decoded["explain_rejection"]["rejected"])
         self.assertFalse(decoded["compare_strategies"]["verified_accuracy"])
@@ -792,11 +793,13 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
         async with stdio_client(params) as streams, ClientSession(*streams) as client:
             await client.initialize()
             spec = next(t for t in (await client.list_tools()).tools if t.name == "evaluate_forward")
-            self.assertTrue({"diagnostic_status", "diagnostic_blockers", "verified_accuracy"}
+            self.assertTrue({"diagnostic_status", "diagnostic_blockers", "verified_accuracy", "capture_timing"}
                             <= set(spec.outputSchema["required"]))
             response = await client.call_tool("evaluate_forward", {})
             self.assertEqual(response.structuredContent, expected)
             self.assertEqual(expected["diagnostic_status"], "pending")
+            self.assertEqual(expected["capture_timing"]["captured_utc"], expected["captured_utc"])
+            self.assertIsNotNone(expected["capture_timing"]["next_open_utc"])
             self.assertEqual(expected["sessions_needed"], 1)
             self.assertIn("pending_horizon", expected["diagnostic_blockers"])
             self.assertIsNone(expected["normal"])

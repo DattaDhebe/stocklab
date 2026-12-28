@@ -44,6 +44,9 @@ def _profile(data):
 
 def _publish(output, content):
     """Link a finished file without replacing a previous writer's result."""
+    from .study import _outside_forecast_book
+
+    _outside_forecast_book(output)
     output = Path(output)
     with NamedTemporaryFile(dir=output.parent, delete=False) as tmp:
         name = tmp.name
@@ -194,6 +197,11 @@ def extend_evidence(base: Path, batch: Path, output: Path) -> dict:
         previous = before.input_id
         groups, updates = _extend(data, incoming, before._source.zone)
         source = _Manifest(data)
+        # Entry checks have separate receipt IDs and do not enter the price
+        # history digest. Protect every prior review, including superseded ones.
+        added_reviews = set(source.entry_reviews).difference(before._source.entry_reviews)
+        _require(all(row.reviewed > before.cutoff for row in added_reviews),
+                 "Entry review would change an earlier decision. Check review times or fork the study.")
         _require(Evidence(source, before.as_of, None).input_id == previous,
                  "Batch would change an earlier decision. Check receipt times or fork the study.")
         latest = _latest(source)

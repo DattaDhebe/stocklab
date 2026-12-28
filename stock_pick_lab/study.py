@@ -17,6 +17,8 @@ from .evidence import EvidenceMarket, _record_clock, _require
 from .provenance import implementation_pin, require_implementation
 from .snapshot import _encode, _unique
 
+_STUDY_LIMIT = 2_000_000
+
 
 def _calendar_rows(market, count):
     """Freeze only the available prefix of the prospective exchange schedule."""
@@ -65,21 +67,58 @@ def _plan(market, windows, capital, *, cadence=HORIZON):
 
 def prepare_study(market: EvidenceMarket, output: Path, windows: int, capital=100000.0) -> dict:
     """Write a new plan and pin the historical prefix and expected sessions."""
-    plan = _plan(market, windows, capital)
-    raw = _encode(plan) + b"\n"
+    _require(isinstance(market, EvidenceMarket), "Supply a dated evidence file")
+    plan = _plan(market.reproject(), windows, capital)
+    raw = _plan_bytes(plan, output)
     with open(output, "xb", opener=lambda p, f: os.open(p, f, 0o600)) as file:
         file.write(raw)
     return {"study_id": hashlib.sha256(raw).hexdigest(), "plan": plan, "registered": False}
 
 
-def _load(path):
-    with Path(path).open("rb") as file:
-        raw = file.read(2_000_001)
-    _require(len(raw) <= 2_000_000, "Study file exceeds 2 MB")
+def _parse_file(raw):
+    _require(len(raw) <= _STUDY_LIMIT, "Study file exceeds 2 MB")
     data = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique, parse_float=checked_float)
     _require(isinstance(data, dict) and type(data.get("format")) is int and data["format"] == 1,
              "Expected a version 1 study file")
-    return data, hashlib.sha256(raw).hexdigest()
+    return data
+
+
+def _load(path):
+    with Path(path).open("rb") as file:
+        raw = file.read(_STUDY_LIMIT + 1)
+    return _parse_file(raw), hashlib.sha256(raw).hexdigest()
+
+
+def _outside_forecast_book(output: Path):
+    """Any extra file or directory prevents the next forecast book review."""
+    from .forecasts import _PLAN, _VERSION
+
+    try:
+        parent = Path(output).parent.resolve()
+    except RuntimeError:
+        raise ValueError("Cannot resolve the output directory") from None
+    for folder in (parent, *parent.parents):
+        path = folder / _PLAN
+        if path.is_symlink() or not path.is_file():
+            continue
+        # A standalone study can use this filename too. Read the bounded
+        # header without requiring a match to the currently installed build.
+        try:
+            plan, _ = _load(path)
+        except (ValueError, RecursionError):
+            continue
+        if plan.get("experiment") == _VERSION:
+            raise ValueError("Choose an output outside the forecast book")
+
+
+def _plan_bytes(plan, destination):
+    """Validate the exact bytes against the study reader before claiming a file or directory."""
+    _outside_forecast_book(destination)
+    raw = _encode(plan) + b"\n"
+    restored = _parse_file(raw)
+    require_implementation(restored)
+    _require(_encode(restored) + b"\n" == raw, "Study would change on reload")
+    return raw
 
 
 def _load_plan(path):

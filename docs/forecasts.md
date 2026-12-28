@@ -6,6 +6,12 @@ abstention for every eligible listing, and a deadline before the next
 opening. Keep the ordinary [top-three study](study.md) separate. The
 forecast comparison cannot change the screener or approve a model.
 
+Keep exports outside the forecast book. A dashboard, snapshot or
+extra directory inside it would stop the next review. The CLI checks
+for an existing forecast plan before creating those outputs. For a book
+named `pilot.forecast-book`, save the dashboard beside it as
+`pilot.stocklab.html`. Keep one writer per book.
+
 Keep the [original build](snapshots.md#keep-a-replayable-build) for the full
 experiment. The plan and economic captures must match the installed
 calculation code. A mismatch blocks reservation and review. Keep the

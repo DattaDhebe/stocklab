@@ -53,6 +53,12 @@ each exchange-qualified ticker at most once per decision date.
   The label must end after the decision and be known at or after its end.
   An end or receipt reaching the next stage removes **the entire decision date**.
 
+Registration must fall on or before the review cutoff and strictly
+before the outer test. Every review in a reused checkpoint must meet
+that timing rule. StockLab leaves a conflicting checkpoint unchanged.
+Preserve it and review the original registration and cutoff dates before
+starting a separate trial.
+
 ## Interpret the review
 
 The review withholds outer scores if any eligible outcome is unresolved or

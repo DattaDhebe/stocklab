@@ -11,6 +11,12 @@ series. A signed study requires a separate witness service or reviewer
 that you already trust. The CLI has no signing key, sends nothing and
 never publishes a result.
 
+Study, forecast and stop plans use the same 2,000,000-byte limit.
+StockLab checks the serialized plan, including the final newline, and
+reads it back in memory before creating its file or forecast directory.
+The Python study builder takes its costs and benchmark from the loaded
+evidence. To change those terms, prepare a new evidence file and plan.
+
 ## Freeze the plan
 
 Use a version 1 [evidence manifest](evidence.md) containing the warmup,

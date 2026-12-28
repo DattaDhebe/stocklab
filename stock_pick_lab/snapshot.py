@@ -79,8 +79,29 @@ def _record(market: Market, cutoff: date, stamp: str, limit: int, horizon: int,
     return record
 
 
+def _capture_timing(market, record):
+    """Compare the declared clock only to sessions bound by the original record."""
+    captured = _record_clock(record["captured_utc"])
+    opening = terminal = None
+    count = record.get("execution_calendar", {}).get("sessions", 0)
+    if count:
+        start = market.sessions.index(date.fromisoformat(record["cutoff"])) + 1
+        # A pending screen can have future calendar entries beyond market.sessions.
+        future = list(islice(market.evidence._source.calendar.values(), start, start + count))
+        opening = future[0].opening
+        if count == record["settings"]["horizon"]:
+            terminal = future[-1].decision
+    return {
+        "status": "unknown" if opening is None else "before_open" if captured < opening else "at_or_after_open",
+        "captured_utc": captured.isoformat(),
+        "next_open_utc": opening.isoformat() if opening else None,
+        "horizon_decision_utc": terminal.isoformat() if terminal else None,
+        "at_or_after_horizon": captured >= terminal if terminal else None,
+    }
+
+
 def _summary(market: Market, record: dict) -> dict:
-    return {"context": market.context(),
+    return {"context": market.context(), "capture_timing": _capture_timing(market, record),
             **{k: v for k, v in record.items() if k != "candidates"}}
 
 
@@ -111,6 +132,9 @@ def _snapshot_view(market: Market) -> Market:
 def capture(market: Market, output: Path, limit: int = 3, horizon: int = 5,
             cost_bps: float | None = None, *, economic=False, capital=100000.0) -> dict:
     """Write a new private file. Never overwrite a previous screen."""
+    from .study import _outside_forecast_book
+
+    _outside_forecast_book(output)
     market = _snapshot_view(market)
     captured = datetime.now(UTC)
     _check_capture_clock(market, market.as_of, captured)

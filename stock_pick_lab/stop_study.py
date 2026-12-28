@@ -32,7 +32,7 @@ from .stop_attribution import attribute_accounts
 from .stop_metrics import stop_scores
 from .stop_model import fit_pair, predict_pair, support
 from .stop_reference import matched_scores, reference_control
-from .study import _hex, _load_plan, _plan
+from .study import _hex, _load_plan, _plan, _plan_bytes
 from .validation import _digest, paired_uncertainty
 
 _POLICY = "annual-stop-distance-v1"
@@ -84,7 +84,7 @@ def prepare_stops(market: EvidenceMarket, output: Path, windows: int, holdout_st
     market = market.reproject()
     plan = _annual_plan(market, windows, holdout_start, capital, reference_id, reference_set_id)
     reference_control(market, plan, reference_book)
-    raw = _encode(plan) + b"\n"
+    raw = _plan_bytes(plan, output)
     with open(output, "xb", opener=lambda p, f: os.open(p, f, 0o600)) as stream:
         stream.write(raw)
     return {"plan": plan, "study_id": hashlib.sha256(raw).hexdigest(), "registered": False}

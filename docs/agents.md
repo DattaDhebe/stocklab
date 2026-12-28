@@ -93,7 +93,7 @@ Start a fresh session and use `/mcp` in Codex or Claude Code to check the server
 | `explain_rejection(ticker="XNAS:SPL_FALL")` | Rejected criteria, latest break in the history and available measurements |
 | `paper_plan(ticker="XNAS:ALPHA", gross_move_pct=0.4)` | Conditional entry limits, stop, size and optional cost comparison for a hypothetical 0.4% move |
 | `compare_strategies()` | Five-session controls, shared cash and doubled-cost scenarios |
-| `evaluate_forward()` | [One saved screen](snapshots.md#compare-one-economic-screen), its diagnostic status and any blockers. Economic screens include the original decision gaps and both cost scenarios after maturity. |
+| `evaluate_forward()` | [One saved screen](snapshots.md#compare-one-economic-screen), its capture timing, diagnostic status and any blockers. Economic screens include the original decision gaps and both cost scenarios after maturity. |
 
 For a dated study, replace `--data /path/demo.csv` with `--evidence /path/demo.evidence.json`, supply the correct local date and use `--selector full`. Add `--snapshot /path/signal.snapshot.json` to evaluate a prior capture. Restart for each change. The CSV target experiment uses `backtest_picks`. Use `compare_strategies` with manifests. Try asking the agent the following.
 

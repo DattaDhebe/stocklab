@@ -96,8 +96,11 @@ def _bounds(trial):
     if not isinstance(trial["starts"], dict) or set(trial["starts"]) != set(_STAGES):
         raise ValueError("Expected fit, calibration, policy, outer_test and holdout starts")
     starts = [_date(trial["starts"][stage]) for stage in _STAGES]
-    if (starts != sorted(set(starts)) or _date(trial["registered_on"]) >= starts[3]
-            or not starts[0] <= _date(trial["as_of"]) < starts[4]):
+    cutoff = _date(trial["as_of"])
+    registered = _date(trial["registered_on"])
+    if registered > cutoff:
+        raise ValueError("Trial registration is later than the review cutoff")
+    if starts != sorted(set(starts)) or registered >= starts[3] or not starts[0] <= cutoff < starts[4]:
         raise ValueError("Invalid trial chronology or protected holdout")
     return starts
 
@@ -344,7 +347,14 @@ def _pins(trial):
 
 
 def _resume(trial, pins, saved):
-    prior = saved["as_of"]
+    prior = _date(saved["as_of"])
+    # An empty update can advance the checkpoint without adding a review.
+    # Check the original review dates before reusing any saved scores.
+    if not saved["history"] or any(
+        not isinstance(review, dict) or not trial["registered_on"] <= _date(review.get("as_of")) <= prior
+        for review in saved["history"]
+    ):
+        raise ValueError("Checkpoint review outside trial registration and cutoff")
     if trial["as_of"] < prior or not saved["pins"].keys() <= pins.keys():
         raise ValueError("Cutoff, decision or prediction history changed")
     matured = 0

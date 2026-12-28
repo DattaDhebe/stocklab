@@ -21,7 +21,7 @@ from .forecast_calendar import (
 from .horizons import HorizonAudit, configure, freeze_horizons
 from .profit_reference import check_profit_reference, load_profit_reference
 from .snapshot import _check_economic_record, _encode, _record
-from .study import _calendar_rows, _hex, _load, _load_plan, _plan, _verify
+from .study import _calendar_rows, _hex, _load, _load_plan, _plan, _plan_bytes, _verify
 from .validation import _LIMIT, _decode, _digest, _read
 
 _PLAN = "plan.study.json"
@@ -110,9 +110,10 @@ def prepare_forecasts(market: EvidenceMarket, book: Path, windows: int, model_id
     plan = _spec(market, windows, model_id, trained_through, prior, capital, cadence, reference, joint, horizons,
                  compress=compress)
     book = Path(book)
+    raw = _plan_bytes(plan, book)
     book.mkdir(mode=0o700)
     visible = {k: v for k, v in plan.items() if k != "horizon_models"}
-    return {"plan": visible, "study_id": _save(book / _PLAN, plan), "registered": False}
+    return {"plan": visible, "study_id": _save_bytes(book / _PLAN, raw), "registered": False}
 
 
 def _paths(book, day, plan=None):

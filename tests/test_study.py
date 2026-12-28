@@ -80,6 +80,9 @@ class StudyTests(unittest.TestCase):
         self.assertFalse(report["verified_forward"])
         self.assertFalse(report["verified_accuracy"])
         self.assertEqual(report["witnessed_decisions"], 2)
+        self.assertEqual(report["capture_timing"]["before_open"]["dates"], 2)
+        self.assertEqual(report["capture_timing"]["at_or_after_open"]["dates"], 0)
+        self.assertEqual(report["capture_timing"]["unknown"]["dates"], 0)
         self.assertIn("synthetic_inputs", report["limitations"])
         self.assertIn("shared_cash", report["schedule_comparison"]["normal"])
         self.assertEqual(report["normal"]["picks"]["completed"],

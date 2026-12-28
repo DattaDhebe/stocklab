@@ -26,7 +26,7 @@ from .evidence import EvidenceMarket, _record_clock
 from .provenance import implementation_pin
 from .replay import _matched, _pct, _wilson
 from .research import Market
-from .snapshot import _snapshot_view, _verified_snapshot
+from .snapshot import _capture_timing, _snapshot_view, _verified_snapshot
 from .validation import paired_uncertainty
 
 
@@ -70,6 +70,7 @@ class _Comparison:
         self.pool.add(fills, max(1, len(fills)))
         if market.benchmark:
             self.benchmark.append(self.terms.benchmark_return(market, period))
+        return chosen
 
     def report(self, pending_picks, pending_pool, benchmark):
         return {
@@ -79,6 +80,30 @@ class _Comparison:
             "vs_eligible_pool": _paired(self.picks.windows, self.pool.windows),
             "vs_benchmark": _paired(self.picks.windows, self.benchmark) if benchmark else None,
         }
+
+
+class _CaptureGroup:
+    """Keep the original fills, including unresolved results, grouped by capture time."""
+
+    def __init__(self):
+        self.dates = self.abstentions = self.selected = 0
+        self.pending_dates = self.pending_picks = 0
+        self.picks = {"normal": _Stats(), "doubled": _Stats()}
+
+    def include(self, count, pending):
+        self.dates += 1
+        self.selected += count
+        self.abstentions += count == 0
+        if pending:
+            self.pending_dates += 1
+            self.pending_picks += count
+
+    def report(self):
+        result = {name: _summarize(stats, self.pending_picks) for name, stats in self.picks.items()}
+        if any(case["signals"] != self.selected for case in result.values()):
+            raise ValueError("Capture timing counts differ from the recorded selections")
+        return {"dates": self.dates, "pending_dates": self.pending_dates,
+                "selected": self.selected, "abstentions": self.abstentions, **result}
 
 
 def _schedule_step(market, index, period, watch, record, books):
@@ -132,6 +157,7 @@ def review_archive(market: Market, snapshots: list[Path], *, scheduled: bool = F
             "selected", "watch_count", "excluded_count", "captured_utc", "record_sha256",
             "choices",
         )}
+        records[day]["timing"] = _capture_timing(market, record)
 
     normal, doubled = (_Comparison(market, settings, m) for m in (1, 2))
     if scheduled:
@@ -144,6 +170,8 @@ def review_archive(market: Market, snapshots: list[Path], *, scheduled: bool = F
     eligible = selected = excluded = abstentions = overlaps = 0
     pending_dates = pending_picks = pending_pool = 0
     gaps = []
+    groups = {name: _CaptureGroup() for name in ("before_open", "at_or_after_open", "unknown")}
+    timing = {}
     for day, record in sorted(records.items()):
         index = market.sessions.index(day)
         clock = _record_clock(record["captured_utc"])
@@ -166,6 +194,9 @@ def review_archive(market: Market, snapshots: list[Path], *, scheduled: bool = F
         if gap := decision_gap(market, index, candidates, count):
             gaps.append(gap)
         graded = evaluate_choices(market, record["choices"])
+        timing[day.isoformat()] = record["timing"]
+        group = groups[record["timing"]["status"]]
+        group.include(count, graded["status"] == "pending")
         if graded["status"] == "pending":
             if scheduled:
                 raise ValueError("Scheduled review requires every horizon to be mature")
@@ -175,8 +206,9 @@ def review_archive(market: Market, snapshots: list[Path], *, scheduled: bool = F
             continue
         period = market.sessions[index + 1:index + HORIZON + 1]
         watch = [r for r in candidates if r["status"] == "WATCH"]
-        for scenario in (normal, doubled):
-            scenario.score(market, day, period, watch, graded["outcomes"])
+        for name, scenario in (("normal", normal), ("doubled", doubled)):
+            chosen = scenario.score(market, day, period, watch, graded["outcomes"])
+            group.picks[name].add(chosen, settings["limit"])
         if scheduled:
             _schedule_step(market, index, period, watch, record, books)
 
@@ -190,10 +222,17 @@ def review_archive(market: Market, snapshots: list[Path], *, scheduled: bool = F
         "selected": selected, "unselected": eligible - selected,
         "eligible": eligible, "excluded": excluded, "abstentions": abstentions,
         "decision_coverage": decision_coverage(len(records), gaps),
+        "capture_timing": {
+            "by_date": timing,
+            "at_or_after_horizon_dates": sum(t["at_or_after_horizon"] is True for t in timing.values()),
+            "unknown_horizon_dates": sum(t["at_or_after_horizon"] is None for t in timing.values()),
+            **{name: group.report() for name, group in groups.items()},
+        },
         "normal": normal.report(pending_picks, pending_pool, market.benchmark),
         "doubled": doubled.report(pending_picks, pending_pool, market.benchmark),
         "warnings": [
             "Local records cannot prove capture time, archive completeness or forward performance.",
+            "The full replay includes late and undated screens. Check capture_timing before interpreting wins.",
             "Mature dates only for comparisons. Missing outcomes may bias matched averages.",
             "Windows can overlap. No capital path is inferred. Wilson intervals may be too narrow.",
         ],
