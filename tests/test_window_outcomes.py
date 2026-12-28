@@ -112,4 +112,6 @@ class WindowOutcomes(unittest.TestCase):
 
     def test_base_session_has_no_elapsed_signal_and_an_empty_digest(self):
         audit = self.case.review(252)["window_audit"]
-        self.assertEqual(audit, {"windows": [], "total": 0, "omitted": 0, "sha256": _digest([])})
+        self.assertEqual(audit, {"windows": [], "total": 0, "omitted": 0, "sha256": _digest([]),
+                                 "coverage": {"selection_sessions": 0, "gap_sessions": 0,
+                                              "due_date_gap_sessions": 0}})

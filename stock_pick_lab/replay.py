@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 
 from .arithmetic import research_arithmetic
 from .coverage import decision_coverage, decision_gap
-from .data import _valid_volume
+from .data import _valid_ohlc, _valid_price, _valid_volume
 from .research import LOOKBACK
 
 if TYPE_CHECKING:
@@ -67,13 +67,20 @@ def _trade(bars: dict[date, Bar], dates: tuple[date, ...], pick: dict, fee: Deci
     entry = None
     for day in dates:
         bar = bars.get(day)
-        if bar is not None and not _valid_volume(bar.volume):
-            return _Outcome("invalid_volume", day, entry=entry)
-        if bar is None or bar.volume == 0:
+        if bar is None or bar.date != day or bar.key != pick["ticker"]:
             return _Outcome("missing_or_inactive_bar", day, entry=entry)
         if entry is None:
+            if not _valid_price(bar.open):
+                return _Outcome("invalid_ohlc", day)
             if not stop < bar.open < target:
                 return _Outcome("open_outside_plan", day)
+        if not _valid_ohlc(bar):
+            return _Outcome("invalid_ohlc", day, entry=entry)
+        if not _valid_volume(bar.volume):
+            return _Outcome("invalid_volume", day, entry=entry)
+        if bar.volume == 0:
+            return _Outcome("missing_or_inactive_bar", day, entry=entry)
+        if entry is None:
             entry = bar.open
 
         if bar.open <= stop:
@@ -213,9 +220,12 @@ def backtest(market: Market, limit: int = 3, horizon: int = 5, cost_bps: float =
                 "exit": result.exit_price, "net_return": result.net, "net_pct": _pct(result.net),
             })
         if market.benchmark:
-            first, last = bench.get(period[0]), bench.get(period[-1])
-            available = first and last and _valid_volume(first.volume) and _valid_volume(last.volume)
-            benchmark_returns.append(_net_return(first.open, last.close, fee) if available else None)
+            # The index remains invested even if all picks exited early.
+            available = all((bar := bench.get(day)) is not None and bar.date == day
+                            and bar.key == market.benchmark and _valid_ohlc(bar)
+                            and _valid_volume(bar.volume) for day in period)
+            benchmark_returns.append(_net_return(bench[period[0]].open, bench[period[-1]].close, fee)
+                                     if available else None)
 
     warnings = [
         "Hypothetical daily fills. Price limits, liquidity, taxes and slippage can change outcomes.",

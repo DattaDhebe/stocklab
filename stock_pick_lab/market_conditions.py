@@ -7,6 +7,7 @@ from math import log
 from statistics import fmean, pstdev
 
 from .arithmetic import research_arithmetic
+from .data import _valid_ohlc, _valid_volume
 from .evidence import Evidence, EvidenceMarket, _require
 from .peer_context import _panel
 from .research import _mean_order
@@ -78,7 +79,7 @@ def market_conditions(market: EvidenceMarket, index: int) -> dict:
     for bar in reversed(prefix.raw_bars):
         if bar.date < days[0]:
             break
-        if bar.key in closes:
+        if bar.key in closes and _valid_ohlc(bar) and _valid_volume(bar.volume):
             closes[bar.key][bar.date] = bar.close
     indices = {role: _index(key, days, closes[key]) for role, key in roles.items()}
     breadth = _breadth(prefix)

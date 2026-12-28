@@ -19,7 +19,7 @@ _MODULES = (
     "action_audit", "action_scenario",
     "article_feed", "collection", "news_import", "stable_input",
     "choice_bounds", "choice_metrics", "choice_screen", "choice_replay", "choice_spacing",
-    "economics", "evidence", "forecast_calendar", "forecast_codec", "forecast_sales", "forecast_windows",
+    "economics", "evidence", "forward_audit", "forecast_calendar", "forecast_codec", "forecast_sales", "forecast_windows",
     "deviation_fit", "deviation_metrics", "forecast_deviation", "forecasts", "funding", "history", "quotes",
     "feedback_picks", "feedback_review", "funded_matches", "gross_correction", "gross_metrics",
     "horizon_account", "horizon_account_metrics", "proposal_cash",

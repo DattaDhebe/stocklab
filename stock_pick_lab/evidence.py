@@ -77,6 +77,17 @@ def _record_clock(value: str) -> datetime:
     return _clock(value, record=True)
 
 
+def _receipt_problem(evidence, day, received):
+    """A raw bar needs a dated receipt between session close and the review cutoff."""
+    if received is None:
+        return "missing_price_receipt"
+    session = evidence._source.calendar.get(day)
+    if (type(received) is not datetime or received.utcoffset() is None
+            or session is None or received < session.close):
+        return "invalid_price_receipt"
+    return "late_price_receipt" if received > evidence.cutoff else None
+
+
 def _number(value, low=-1e18, high=1e18):
     _require(type(value) in (float, int) and low <= value <= high and
              (value == 0 or abs(value) >= 1e-18), "Invalid numeric field")

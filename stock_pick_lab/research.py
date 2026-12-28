@@ -14,7 +14,7 @@ from itertools import pairwise
 from math import isfinite, lcm, log, sqrt, ulp
 from statistics import fmean, pstdev
 
-from .data import Bar, _valid_volume
+from .data import Bar, _valid_ohlc, _valid_price, _valid_volume
 from .demo import is_demo
 
 LOOKBACK = 200
@@ -22,12 +22,10 @@ POLICY = "trend-momentum-relative-volume-v1"
 FULL_POLICY = "full-pool-risk-trend-v1"
 
 
-def _volume_token(value):
-    """Keep valid IDs unchanged and never pass a malformed count to the JSON encoder."""
-    if _valid_volume(value):
-        return value
+def _invalid_token(reason, value):
+    """Keep valid IDs unchanged and never pass malformed numbers to the JSON encoder."""
     # Preserve scalar distinctions, even outside JSON's numeric range. Unknown
-    # objects represent an unusable count and must never invoke a custom repr.
+    # objects represent unusable observations and must never invoke a custom repr.
     kind = type(value)
     if kind is int:
         token = hex(value)
@@ -37,7 +35,7 @@ def _volume_token(value):
         token = str(value)
     else:
         token = None
-    return ["invalid_volume", kind.__name__, token]
+    return [reason, kind.__name__, token]
 
 
 def _scaled_ticks(prices):
@@ -269,10 +267,13 @@ class Market:
                 dates.add(b.date)
         self.sessions = tuple(sorted(dates))
         self.first = {k: min(v) for k, v in self.series.items() if k != self.benchmark}
-        # Demo detection hashes bars. Keep malformed (possibly unhashable) counts
+        # Demo detection hashes bars. Keep malformed (possibly unhashable) values
         # out of those hashes without dropping a listing or hiding its symbol.
-        self.synthetic = any(is_demo([b if _valid_volume(b.volume) else replace(b, volume=-1)
-                                      for b in history.values()]) for history in self.series.values())
+        self.synthetic = any(is_demo([
+            b if _valid_volume(b.volume) and _valid_ohlc(b)
+            else replace(b, open=0, high=0, low=0, close=0, volume=-1)
+            for b in history.values()
+        ]) for history in self.series.values())
         self.warnings = [
             "Observed dates only. Verify calendar, completed bars, currency, corporate actions and membership.",
             "Historical research only. Scores are ranks. No validated probability or execution authority.",
@@ -290,7 +291,7 @@ class Market:
 
     def _benchmark_available(self, day: date) -> bool:
         quote = getattr(self, "_raw", self.series).get(self.benchmark, {}).get(day)
-        return quote is not None and _valid_volume(quote.volume)
+        return quote is not None and _valid_volume(quote.volume) and _valid_ohlc(quote)
 
     @property
     def lookback(self) -> int:
@@ -307,8 +308,10 @@ class Market:
                 b = history[day]
                 if not isinstance(b, Bar) or b.key != key or b.date != day:
                     raise ValueError("Bar does not match its listing and session")
-                row = [key, day.isoformat(), float(b.open), float(b.high), float(b.low),
-                       float(b.close), _volume_token(b.volume)]
+                prices = [float(p) if _valid_price(p) else _invalid_token("invalid_ohlc", p)
+                          for p in (b.open, b.high, b.low, b.close)]
+                shares = b.volume if _valid_volume(b.volume) else _invalid_token("invalid_volume", b.volume)
+                row = [key, day.isoformat(), *prices, shares]
                 digest.update(json.dumps(row, allow_nan=False, separators=(",", ":")).encode() + b"\n")
         return digest.hexdigest()
 
@@ -346,14 +349,15 @@ class Market:
             if first > day:
                 continue
             history = self.series[ticker]
-            # Evidence views can have fractional split-adjusted counts. Validate
-            # the corresponding raw observations at this decision cutoff only.
+            # Split-adjusted prices and volumes can exceed the raw input bounds.
+            # Check the corresponding raw bars at this decision cutoff only.
             raw = getattr(self, "_raw", self.series).get(ticker, {})
             bar = history.get(day)
             reasons = []
             row = {
                 "ticker": ticker, "status": "NO_TRADE", "score": None,
-                "close": bar.close if bar else None, "stop": None, "target": None,
+                "close": bar.close if bar and day in raw and _valid_ohlc(raw[day]) else None,
+                "stop": None, "target": None,
                 "features": {}, "components": {}, "reasons": reasons,
             }
             rows.append(row)
@@ -363,6 +367,8 @@ class Market:
                 reasons.append("short_history")
             elif any(d not in history or d not in raw for d in days):
                 reasons.append("history_gap")
+            if any(d in raw and not _valid_ohlc(raw[d]) for d in days):
+                reasons.append("invalid_ohlc")
             if any(d in raw and not _valid_volume(raw[d].volume) for d in days):
                 reasons.append("invalid_volume")
             if reasons:
@@ -466,6 +472,8 @@ class Market:
                 reason = "before_listing"
             elif day not in series:
                 reason = "missing_price"
+            elif not _valid_ohlc(series[day]):
+                reason = "invalid_ohlc"
             elif not _valid_volume(series[day].volume):
                 reason = "invalid_volume"
             elif self.selector == "full" and not series[day].volume:

@@ -176,6 +176,14 @@ for name in ("swing", "positional"):
                       "sales", result["states"], "Matched", result["benchmark"]["matched"])
 ```
 
+In each `original` and `latest` view, `gap_reasons` counts the first
+failure for each excluded path. The detailed `session_gaps` list includes
+every affected date, even after an early exit. Compare `gap_sessions`
+with `session_gap_reasons`. Two problems on one date count as one
+affected session and two reasons. These counts cover all offers in the
+group, including details omitted from display. Overlapping forecasts can
+count the same exchange date more than once.
+
 Try `2025-10-01` for both commands' `--as-of` value to see the shorter
 window finish first. For agent access add `--horizon-replay` to
 [`serve`](agents.md#compare-forecasts-and-recent-reports) with the same

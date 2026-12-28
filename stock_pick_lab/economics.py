@@ -18,8 +18,8 @@ from .charges import ChargeBill, ChargeSchedule
 from .correlation import aligned_closes
 from .correlation import simple_returns as _moves
 from .coverage import decision_coverage, decision_gap
-from .data import _valid_volume
-from .evidence import EvidenceMarket
+from .data import _valid_ohlc, _valid_price, _valid_volume
+from .evidence import EvidenceMarket, _receipt_problem
 from .provenance import implementation_pin, require_implementation
 from .replay import _matched, _path, _pct, _wilson
 from .research import LOOKBACK, Market
@@ -99,12 +99,17 @@ class _Terms:
         market = _outcome_view(market, period[-1])
         bars = market.series.get(market.benchmark, {})
         if self.bps is None or any(
-                (bar := _bar_at(bars, market.benchmark, d)) is None or not _valid_volume(bar.volume)
+                (bar := _bar_at(bars, market.benchmark, d)) is None
+                or not _valid_ohlc(bar) or not _valid_volume(bar.volume)
                 for d in period):
             return None
         if hasattr(market, "evidence") and not all(
                 market.evidence.calendar_allows_fill(day) for day in period):
             return None
+        if isinstance(market, EvidenceMarket):
+            receipts = market.evidence.received.get(market.benchmark, {})
+            if any(_receipt_problem(market.evidence, day, receipts.get(day)) for day in period):
+                return None
         return self.benchmark_prices(bars[period[0]].open, bars[period[-1]].close)
 
     def benchmark_prices(self, opening, closing):
@@ -524,7 +529,8 @@ _REFUSALS = ("open_gap", "slipped_gap", "entry_risk", "size_below_lot", "entry_c
 _SKIPS = ("size_below_lot", "invalid_stop", "issuer_notice", "budget_limit", "sector_limit",
           "sector_unavailable", "duplicate_issuer", "correlation_unknown", "correlation_limit",
           "drawdown_limit", "unknown_exposure")
-_UNKNOWN = ("costs_unknown", "issuer_changed", "missing_session", "invalid_volume", "actions_unknown", "action_timing",
+_UNKNOWN = ("costs_unknown", "issuer_changed", "missing_session", "invalid_ohlc", "invalid_volume",
+            "actions_unknown", "action_timing",
             "unsupported_split", "invalid_dividend", "dividend_unresolved", "unsupported_action",
             "entry_locked_or_limited", "exit_capacity_or_limit", "charges_exceed_proceeds")
 
@@ -781,9 +787,16 @@ def _simulate_fill(market, plan, signal, period, terms, *, vintage=None, notice_
         if bar is None:
             result.reason = "missing_session"
             return result
+        if not _valid_price(bar.open):
+            result.reason = "invalid_ohlc"
+            return result
         opening = _decimal(bar.open)
         if identity is not None:
-            receipts.append(identity.received[key][day])
+            received = identity.received.get(key, {}).get(day)
+            if _receipt_problem(identity, day, received):
+                result.reason = "missing_session"
+                return result
+            receipts.append(received)
         if hasattr(market, "actions_between"):
             try:
                 options = {"as_of": period[-1]} if vintage is not None else {}
@@ -859,6 +872,9 @@ def _simulate_fill(market, plan, signal, period, terms, *, vintage=None, notice_
                 result.quantity = qty
         # An opening refusal uses no later session data. A malformed report
         # cannot establish that a purchase could have taken place.
+        if not _valid_ohlc(bar):
+            result.reason = "invalid_ohlc"
+            return result
         if not _valid_volume(bar.volume):
             result.reason = "invalid_volume"
             return result

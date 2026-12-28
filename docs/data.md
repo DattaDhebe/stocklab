@@ -51,6 +51,13 @@ date,exchange,symbol,open,high,low,close,volume
 - Volume is a non-negative whole number of shares up to 18 digits. Use zero for an index with no volume. Missing volume is an error.
 - Python callers supplying raw bars must use integers. A Boolean, a float such as `20000.0` or an out-of-range count invalidates the observation. Screens keep affected listings visible under `invalid_volume`. A bad index observation can leave a benchmark comparison unavailable. Split adjustments can still produce fractional values internally.
 
+Raw bars supplied in Python also use the daily price bounds. A Boolean
+price or a close above the high makes the observation unusable. Look for
+`invalid_ohlc` in the screen. An invalid benchmark session anywhere in a
+comparison window prevents a matched return. For dated snapshots, the
+[receipt audit](snapshots.md#find-gaps-before-scoring) can identify damaged
+reports without changing the original data.
+
 ## Import a single stock or index
 
 For a CSV containing one instrument, use `--ticker` to assign its identity. The importer accepts the following format, with `Adj Close` optional.

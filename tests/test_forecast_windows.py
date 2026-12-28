@@ -111,6 +111,29 @@ class ForecastWindowTests(unittest.TestCase):
         self.assertIn("revised_selection_outcomes", revised["limitations"])
         self.assertNotIn("revised_selection_outcomes", original["limitations"])
 
+    def test_late_receipts_keep_every_due_date_gap_even_with_no_display_rows(self):
+        c = self.c
+        c.reserve(253)
+        for i in (255, 257):
+            c.data["bars"][2*i]["received_at"] = c.data["sessions"][259]["open"]
+        c.evidence.write_text(json.dumps(c.data), encoding="utf8")
+        c.market = load_evidence(c.evidence, c.days[-1]).market(selector="full")
+        result = c.review()["window_audit"]
+        selection, = result["windows"][0]["selections"]
+        self.assertEqual(selection["session_gaps"], [])
+        self.assertEqual(selection["due_date_session_gaps"], [
+            {"date": str(c.days[i]), "reasons": ["missing_session"]} for i in (255, 257)])
+        summary = result["coverage"]
+        self.assertEqual(summary["selection_sessions"], 5)
+        self.assertEqual(summary["due_date_gap_sessions"], 2)
+        self.assertEqual(summary["gap_sessions"], 0)
+        self.assertEqual(c.review(window_limit=0)["window_audit"]["coverage"], summary)
+        pending = c.review(257)["window_audit"]
+        self.assertEqual(pending["coverage"]["selection_sessions"], 0)
+        selection, = pending["windows"][0]["selections"]
+        for field in ("session_gaps", "due_date_session_gaps"):
+            self.assertIsNone(selection[field])
+
     def test_single_use_open_dates_do_not_silently_become_misses(self):
         view, day = self.c.view(253), self.c.days[253]
         coverage = audit_shortlists(view, {day: None}, open_dates=iter([day]))["reservation_coverage"]

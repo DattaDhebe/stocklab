@@ -6,7 +6,7 @@ from itertools import pairwise
 from math import fsum, hypot, log
 from statistics import fmean, median
 
-from .data import _valid_volume
+from .data import _valid_ohlc, _valid_volume
 from .evidence import EvidenceMarket, _require
 
 _HISTORY = 252
@@ -60,7 +60,7 @@ def _panel(prefix, *, lookback=_HISTORY):
             break
         key = bar.key
         if key in prices:
-            valid = _valid_volume(bar.volume)
+            valid = _valid_ohlc(bar) and _valid_volume(bar.volume)
             if not valid or not bar.volume:
                 excluded[key] = "inactive_session" if valid else "history_gap"
                 del prices[key]

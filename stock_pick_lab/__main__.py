@@ -115,6 +115,13 @@ def parser():
     release = commands.add_parser("verify-release", help="Compare an economic record with a retained wheel offline")
     release.add_argument("--record", required=True, type=Path, help="Economic snapshot, study or forecast plan")
     release.add_argument("--wheel", required=True, type=Path, help="Local Stock Pick Lab wheel")
+    audit = commands.add_parser("audit-forward", help="Inspect every selected session without scoring the snapshot")
+    audit.add_argument("--evidence", type=Path, required=True)
+    audit.add_argument("--snapshot", type=Path, required=True)
+    audit.add_argument("--as-of", required=True, type=_day)
+    audit.add_argument("--selector", choices=("legacy", "full"), default="legacy")
+    audit.add_argument("--min-turnover", type=float, default=0.0)
+    audit.add_argument("--serve", action="store_true", help="Expose only the fixed audit via read-only MCP")
     exposure = commands.add_parser("exposure", help="Value issuer exposure across venues at one cutoff")
     exposure.add_argument("--manifest", required=True, type=Path)
     exposure.add_argument("--evidence", required=True, type=Path, nargs="+")
@@ -434,6 +441,14 @@ def run(args):
             _outside_forecast_book(output)
     if args.command == "prepare-forecasts":
         _outside_forecast_book(args.book)
+    if args.command == "audit-forward":
+        from .forward_audit import audit_forward
+        report = audit_forward(args.evidence, args.snapshot, args.as_of,
+                               selector=args.selector, min_turnover=args.min_turnover)
+        if args.serve:
+            from .server import serve_forward_audit
+            return serve_forward_audit(report)
+        return report
     if args.command == "demo":
         forecast_demo = args.format in ("forecasts", "funded", "joint", "stop-controls", "horizons",
                                         "horizon-replay", "interrupted", "market-replay", "slot-replay", "bonus-replay",

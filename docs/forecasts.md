@@ -158,6 +158,15 @@ when you rerun the review. The original probability and rank stay fixed.
 | How did non-overlapping picks do? | `due_date_comparison.disjoint` | `disjoint` |
 | What happens if dates overlap? | `due_date_comparison.all` | `all` |
 | What happened to this selection? | `due_date_outcomes` | `outcomes` |
+| Which dates lacked usable evidence? | `due_date_session_gaps` | `session_gaps` |
+
+Pending selections have null gap lists. A mature selection with an empty
+list has no observed gaps in that view. Look at `window_audit.coverage`
+for totals across all mature selections, even with `--window-limit 0`.
+`selection_sessions` counts five dates per selected listing per signal.
+A listing in multiple rankings contributes once per signal. Compare
+`due_date_gap_sessions` with `gap_sessions` to see what changed since the
+original decision. Each affected date counts once even with several reasons.
 
 Use the same `review` object to inspect the complete non-overlapping sample.
 

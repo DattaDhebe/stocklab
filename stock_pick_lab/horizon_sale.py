@@ -6,7 +6,7 @@ from fractions import Fraction
 from math import isfinite
 
 from .arithmetic import research_arithmetic
-from .data import _valid_volume
+from .data import _valid_ohlc, _valid_price, _valid_volume
 from .economics import (
     _GAP,
     _bar_at,
@@ -19,7 +19,7 @@ from .economics import (
     _sensitivity_bill,
     _Terms,
 )
-from .evidence import EvidenceMarket, _require
+from .evidence import EvidenceMarket, _receipt_problem, _require
 from .sale_labels import sale_labels
 
 
@@ -51,7 +51,7 @@ def _validate_offer(row, terms, levels):
     _require(isinstance(row, dict) and row.get("status") == "WATCH"
              and all(type(row.get(k)) is str and row[k] for k in ("ticker", "issuer"))
              and _valid_volume(row.get("volume")) and row["volume"] > 0
-             and type(row.get("close")) in (int, float) and 1e-8 <= row["close"] <= 1e12,
+             and _valid_price(row.get("close")),
              "Expected the original WATCH price, volume and identity")
     _require(type(levels) is tuple and len(levels) == 2 and all(type(v) is Fraction for v in levels)
              and 0 < levels[0] < Fraction(str(row["close"])) < levels[1]
@@ -175,8 +175,9 @@ class _Position:
         self.result.update(prior_volume_cap=self.capacity // self.lot * self.lot, planned_quantity=qty)
         if not qty:
             return self.end("size_below_lot", "unfilled")
-        # The opening and prior capacity can refuse a purchase before the
-        # day's volume is known. An execution still requires a valid report.
+        # An opening refusal can precede the session's range and volume.
+        if not _valid_ohlc(bar):
+            return self.end("invalid_ohlc")
         if not _valid_volume(bar.volume):
             return self.end("invalid_volume")
         if (bar.high == bar.low or not bar.volume
@@ -291,14 +292,18 @@ class _Position:
         self.result["day"] = day.isoformat()
         bar = _bar_at(self.view.series.get(self.ticker, {}), self.ticker, day)
         received = self.view.evidence.received.get(self.ticker, {}).get(day)
-        if bar is None or received is None or received > self.view.evidence.cutoff:
+        if bar is None or _receipt_problem(self.view.evidence, day, received):
             return self.end("missing_session")
+        if not _valid_price(bar.open):
+            return self.end("invalid_ohlc")
         self.known = max(self.known, received)
         if problem := self.adjust(previous, day):
             return problem
         if first:
             if problem := self.enter(bar):
                 return problem
+        elif not _valid_ohlc(bar):
+            return self.end("invalid_ohlc")
         elif not _valid_volume(bar.volume):
             return self.end("invalid_volume")
         return self.try_exit(bar, first, final, adverse=adverse, notice_exit=notice_exit)

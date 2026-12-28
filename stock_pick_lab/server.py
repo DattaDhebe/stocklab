@@ -7,6 +7,28 @@ from .replay import backtest
 from .research import Market
 
 
+def serve_forward_audit(report):
+    """Expose a fixed receipt audit without supplying any partial data to the research server."""
+    try:
+        from mcp.server.fastmcp import FastMCP
+        from mcp.types import ToolAnnotations
+
+        from .tool_results import ForwardReceiptAudit
+    except ImportError as error:
+        raise ValueError('Install the server extra with python -m pip install ".[mcp]"') from error
+
+    saved = ForwardReceiptAudit.model_validate(report)
+    server = FastMCP("StockLab receipt audit", log_level="WARNING")
+
+    @server.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False,
+                                            idempotentHint=True, openWorldHint=False))
+    def audit_forward() -> ForwardReceiptAudit:
+        """Inspect five daily receipts per original pick and the separate benchmark. No scoring or file access."""
+        return saved
+
+    server.run(transport="stdio")
+
+
 def serve(market: Market, forward: dict | None = None, *, history: ForecastHistory | None = None,
           quotes: dict | None = None, horizon_replay: dict | None = None, reactions: dict | None = None,
           sales: dict | None = None, minute_replay: dict | None = None, feedback_index=None,
@@ -163,7 +185,7 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
     def evaluate_forward() -> schema.Forward:
         """Inspect one saved screen configured at startup. No client file access.
 
-        Check capture_timing before quoting wins. At or after the opening is late. Unknown timing
+        Check session_audit for daily receipt gaps and capture_timing before quoting wins. Unknown timing
         cannot establish a forward call. Check diagnostic_status and diagnostic_blockers. Economic snapshots
         include original decision coverage. After maturity compare normal and doubled costs,
         completed net wins, uncertainty, eligible pool and benchmark coverage. Never infer verified
@@ -226,7 +248,7 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
             from net wins. Use listing_continuity to compare the first pick and top three.
             Check assignment_continuity separately when dated instrument mappings are available.
             Compare due_date_comparison at each fifth decision with the latest outcomes.
-            Inspect outcome_revisions for missing sales and net win reversals.
+            Compare due_date_session_gaps with session_gaps and inspect outcome_revisions for net win reversals.
             Check issuer_outcomes for concentration and the range after excluding one issuer.
             Compare normal and doubled costs, coverage and limitations. Display filters
             leave study totals unchanged. This review cannot verify accuracy or place trades.
@@ -354,6 +376,7 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
 
             Compare original terminal evidence with later corrections. Report pending observations,
             full-path exclusions, profitable fills and benchmark matches under both cost assumptions.
+            Use session_gaps for every affected date. gap_reasons counts only the first problem per path.
             Compare first_per_issuer with all offers and paired_advantage_pp with zero on each target.
             Show unresolved bounds, scored counts and overlap before interpreting a difference.
             In funded.proposal_cash compare per_rank at both costs. Show skipped, unfilled and completed

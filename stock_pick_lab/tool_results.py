@@ -680,6 +680,41 @@ class CaptureTiming(_Fields):
     at_or_after_horizon: bool | None
 
 
+class SessionReceipt(_Fields):
+    session: int
+    date: str | None
+    status: Literal["observed", "invalid", "conflict", "withdrawn", "missing", "future", "unscheduled"]
+    received_at: str | None
+    reasons: list[str]
+
+
+class ReceiptWindow(_Fields):
+    ticker: str
+    issuer: str | None
+    sessions: list[SessionReceipt]
+    counts: dict[str, int]
+    complete: bool
+
+
+class ForwardReceiptAudit(_Fields):
+    kind: Literal["forward_receipt_audit"]
+    data_kind: str
+    exchange: str
+    as_of: str
+    signal_date: str
+    cutoff_utc: str
+    capture_timing: CaptureTiming
+    selected: list[str]
+    picks: list[ReceiptWindow]
+    benchmark: ReceiptWindow | None
+    counts: dict[str, int]
+    complete: bool
+    verified_accuracy: Literal[False]
+    verified_forward: Literal[False]
+    trading_authority: Literal[False]
+    warnings: list[str]
+
+
 class Forward(_Report):
     status: Literal["unavailable", "pending", "evaluated"]
     capture_timing: CaptureTiming | None
@@ -780,6 +815,8 @@ class ForecastSelection(_Fields):
     ranks: dict[str, int]
     outcomes: dict | None
     due_date_outcomes: dict | None
+    session_gaps: list[dict] | None
+    due_date_session_gaps: list[dict] | None
 
 
 class ForecastWindow(_Fields):
@@ -797,6 +834,7 @@ class ForecastWindow(_Fields):
 
 
 class WindowAudit(_Fields):
+    coverage: dict[str, int]
     windows: list[ForecastWindow]
     total: int
     omitted: int

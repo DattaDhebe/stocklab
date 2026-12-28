@@ -189,7 +189,8 @@ stock-pick-lab serve --data demo.csv --exchange XNAS --as-of 2025-12-31 --benchm
 | `explain_rejection` | Listing-level requirements, measured features and reasons |
 | `paper_plan` | Conditional size, stop, loss budget and exit assumptions |
 | `compare_strategies` | Top one and three, controls, separate shared-capital simulation and doubled costs |
-| `evaluate_forward` | Status and results of a saved screen configured with `serve --snapshot` |
+| `evaluate_forward` | Timing, daily receipts and results of a saved screen configured with `serve --snapshot` |
+| `audit_forward` | [Check missing or damaged daily reports](docs/snapshots.md#find-gaps-before-scoring) in a separate read-only session with `audit-forward --serve` |
 
 The agent can query only the snapshot chosen at startup. Its tools cannot submit orders or change the source files. Tool output may be sent to the client's model provider. Check your data permissions first.
 

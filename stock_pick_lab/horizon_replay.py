@@ -13,7 +13,7 @@ from .economics import _bar_at, _decimal, _mature_sessions, _terms
 from .evidence import EvidenceMarket, _label, _require
 from .forecasts import _reservation_set_id
 from .history import ForecastHistory
-from .horizon_coverage import coverage, window_views
+from .horizon_coverage import session_coverage, window_views
 from .horizon_funding import FundingOptions, compare_accounts
 from .horizon_metrics import summarize
 from .horizon_model import _measurements
@@ -58,6 +58,8 @@ class _Vintage:
 
     def __init__(self):
         self.gaps = Counter()
+        self.gap_sessions = 0
+        self.session_reasons = Counter()
         self.excluded = {name: Counter() for name in _COSTS}
         self.observations = {name: [] for name in _COSTS}
 
@@ -65,6 +67,9 @@ class _Vintage:
         complete = result["coverage"]["complete"]
         if not complete:
             self.gaps[result["coverage"]["reason"]] += 1
+            self.gap_sessions += len(result["session_gaps"])
+            for gap in result["session_gaps"]:
+                self.session_reasons.update(gap["reasons"])
         for name in _COSTS:
             sale = result[name]
             if complete:
@@ -74,7 +79,8 @@ class _Vintage:
 
     def report(self):
         result = {"complete_paths": len(self.observations["normal"]), "excluded_paths": sum(self.gaps.values()),
-                  "gap_reasons": dict(self.gaps)}
+                  "gap_reasons": dict(self.gaps), "gap_sessions": self.gap_sessions,
+                  "session_gap_reasons": dict(self.session_reasons)}
         for name, observations in self.observations.items():
             result[name] = {
                 "all": summarize(observations),
@@ -403,7 +409,8 @@ def _observe(market, i, name, audit, ranked, terms, history, batches, context, i
                  "walk_forward": projected[rank].report(),
                  "forecast": dict(prediction.horizons[name])}
         for key, view in views.items():
-            entry[key] = {"coverage": coverage(view, row, day, period), "benchmark": benchmarks[key],
+            audit_summary, gaps = session_coverage(view, row, day, period)
+            entry[key] = {"coverage": audit_summary, "session_gaps": gaps, "benchmark": benchmarks[key],
                           **{cost: replay_sale(view, row, day, period, model, capital, levels,
                                                retry_after_receipt=audit.retry_after_receipt)
                              for cost, model in terms.items()}}

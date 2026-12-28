@@ -7,6 +7,7 @@ from hashlib import sha256
 from .economics import HORIZON, _check_fill
 from .evidence import _record_clock, _require
 from .forecast_calendar import BUFFER
+from .horizon_coverage import session_coverage
 from .shortlist import _ARMS, _CASES, _check_direction, _direction
 from .validation import _digest, _encode
 
@@ -66,6 +67,7 @@ def _selections(watch, reservation, grades, mature, maturity, cutoff, *, market,
         rows.append({
             "ticker": key, "issuer": row["issuer"], "close": row["close"], "stop": row["stop"],
             "probability": p, "ranks": places,
+            "session_gaps": session_coverage(view, row, day, tuple(period))[1] if mature else None,
             "outcomes": {case: _outcome(p, row, grades[key][case], maturity, cutoff,
                                         view=view, day=day, period=period, terms=cases[case])
                          for case in _CASES} if mature else None,
@@ -100,8 +102,12 @@ class WindowAudit:
         for selection, original in zip(current, scheduled, strict=True):
             _require(selection["ticker"] == original["ticker"], "Mismatched scheduled selection")
             selection["due_date_outcomes"] = original["outcomes"]
+            selection["due_date_session_gaps"] = original["session_gaps"]
             if original["outcomes"] is None:
                 continue
+            self.counts["selection_sessions"] += HORIZON
+            self.counts["gap_sessions"] += len(selection["session_gaps"])
+            self.counts["due_date_gap_sessions"] += len(original["session_gaps"])
             for case in _CASES:
                 before, after = original["outcomes"][case], selection["outcomes"][case]
                 old, new = before["net_win"], after["net_win"]
@@ -188,4 +194,6 @@ class WindowAudit:
         digest.update(b"]")
         total = self.counts["sessions"]
         return {"windows": list(self.display), "total": total, "omitted": total - len(self.display),
+                "coverage": {key: self.counts[key] for key in
+                             ("selection_sessions", "gap_sessions", "due_date_gap_sessions")},
                 "sha256": digest.hexdigest()}

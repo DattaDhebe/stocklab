@@ -103,6 +103,23 @@ For a dated study, replace `--data /path/demo.csv` with `--evidence /path/demo.e
 
 The demo should report a 2025-12-31 cutoff. If the agent cannot call the tools, check its MCP status, executable path, CSV path and installed MCP extra. If the shortlist is empty, ask why the candidates failed the checks. A ranking score does not measure future success.
 
+## Investigate missing receipts
+
+With a dated economic screen, read `evaluate_forward().session_audit`.
+If a malformed daily price prevents normal loading, use the
+[receipt example](snapshots.md#find-gaps-before-scoring) and configure this
+separate server in a new client session.
+
+```sh
+stocklab audit-forward --evidence prices.json --as-of 2025-12-31 --selector full --snapshot original.snapshot.json --serve
+```
+
+The only tool is `audit_forward()`. It accepts no arguments. Ask the agent
+to list every affected date for each original pick, distinguish missing
+reports from upcoming sessions, and check the benchmark separately.
+Restart with corrected inputs to refresh the report. This mode cannot
+rank stocks or grade an outcome.
+
 ## Ask in your language
 
 Use the [fictional Japan screen](snapshots.md#compare-one-economic-screen)

@@ -6,14 +6,23 @@ from dataclasses import replace
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from stock_pick_lab.economics import _Fill, _fill, _terms
 from stock_pick_lab.evidence import Evidence, _Manifest
 from stock_pick_lab.history import load_forecast_history
-from stock_pick_lab.shortlist import _direction, audit_shortlists, freeze_shortlists
+from stock_pick_lab.replay import backtest
+from stock_pick_lab.shortlist import (
+    _check_direction,
+    _direction,
+    audit_shortlists,
+    freeze_shortlists,
+)
 from tests import test_history
+from tests.test_economics import Tape
 from tests.test_evidence import fixture
+from tests.test_replay import Tape as CsvTape
 
 
 def audit(data, scores, **kwargs):
@@ -236,3 +245,92 @@ class PriceOutcomesTest(unittest.TestCase):
         changed = record()["price_outcomes"]["normal"]["scored"]
         self.check_blocked(changed)
         self.assertEqual(changed["offered"], 0)
+
+
+def direction(tape):
+    signal, *period = tape.sessions[-6:]
+    terms = _terms(tape, None, 100000)
+    view = SimpleNamespace(series=tape.series, evidence=SimpleNamespace(issuers={"XNAS:A": "A"}),
+                           actions_between=tape.actions_between)
+    return _direction(view, tape.rows[0], signal, period, terms)
+
+
+class DamagedPriceTests(unittest.TestCase):
+    def test_damaged_bars_never_generate_a_purchase_stop_or_terminal_grade(self):
+        for offset, change in (
+            (1, {"open": 0}), (1, {"open": False}), (1, {"open": None}),
+            (1, {"high": 99}), (2, {"high": float("inf")}), (3, {"low": -1}),
+            (4, {"low": "90"}), (5, {"close": 105}), (5, {"close": True}),
+            (5, {"close": float("nan")}), (5, {"close": 1e-9}), (5, {"high": 1e13}),
+        ):
+            with self.subTest(offset=offset, change=change):
+                tape = Tape()
+                tape.edit(offset, **change)
+                sale = tape.outcome()
+                self.assertEqual((sale["status"], sale["reason"]), ("unresolved", "invalid_ohlc"))
+                self.assertEqual(sale["date"], str(tape.sessions[offset - 6]))
+                self.assertEqual(sale["entry"] is not None, offset > 1)
+                for key in ("net_pct", "exit", "sale_above_entry", "label_available_at"):
+                    self.assertIsNone(sale[key])
+                self.assertEqual(direction(tape), "unknown")
+
+    def test_known_direction_cannot_be_joined_to_a_damaged_receipt(self):
+        fill = SimpleNamespace(reason="invalid_ohlc", entry=100)
+        _check_direction("unknown", fill)
+        for state in ("rise", "flat", "fall"):
+            with self.subTest(state=state), self.assertRaises(ValueError):
+                _check_direction(state, fill)
+
+    def test_early_exit_preserves_sale_but_direction_still_needs_five_sessions(self):
+        tape = Tape()
+        tape.edit(2, low=95)
+        original = tape.outcome()
+        self.assertEqual(original["reason"], "stop")
+        tape.edit(4, high=98)
+        self.assertEqual(tape.outcome(), original)
+        self.assertEqual(direction(tape), "unknown")
+
+    def test_valid_opening_can_rule_out_entry_before_the_daily_range_is_known(self):
+        tape = Tape()
+        tape.edit(1, open=101, high=None, low=False, close=float("nan"))
+        self.assertEqual(tape.outcome()["reason"], "open_gap")
+        self.assertEqual(direction(tape), "unknown")
+        replay = CsvTape(2)
+        replay.bar(0, opening=89, high=None, low=False, close=float("nan"))
+        self.assertEqual(backtest(replay, 1, 2)["picks"]["outcomes"], {"open_outside_plan": 1})
+
+    def test_unusable_index_never_supplies_a_paired_return(self):
+        for offset in (1, 3, 5):
+            with self.subTest(offset=offset):
+                tape = Tape()
+                tape.edit(offset, tape.benchmark, close=105)
+                terms = _terms(tape, None, 100000)
+                self.assertIsNone(terms.benchmark_return(tape, tape.sessions[-5:]))
+                self.assertEqual(tape.outcome()["status"], "completed")
+        for change in ({"close": 105}, {"low": -10}, {"volume": True}, None):
+            with self.subTest(change=change):
+                replay = CsvTape(3, benchmark="INDEX:X")
+                if change is None:
+                    del replay.series[replay.benchmark][replay.sessions[-2]]
+                else:
+                    replay.bar(1, replay.benchmark, **change)
+                result = backtest(replay, 1, 3)
+                self.assertEqual(result["picks"]["resolved_trades"], 1)
+                self.assertIsNone(result["benchmark"]["total_return_pct"])
+                self.assertEqual(result["vs_benchmark"]["matched_windows"], 0)
+
+    def test_replay_checks_each_held_quote_only_through_exit(self):
+        for at, field in ((0, {"opening": 0}), (1, {"low": -1}), (2, {"close": 111})):
+            with self.subTest(at=at, field=field):
+                replay = CsvTape(3)
+                replay.bar(at, **field)
+                result = backtest(replay, 1, 3)
+                for group in ("picks", "watch_pool"):
+                    self.assertEqual(result[group]["outcomes"], {"invalid_ohlc": 1})
+                    self.assertEqual(result[group]["unresolved"], 1)
+                    self.assertIsNone(result[group]["total_return_pct"])
+                self.assertEqual(result["recent_picks"][0]["entry"], 100 if at else None)
+        replay = CsvTape(3)
+        replay.bar(0, high=121)
+        replay.bar(1, low=-1)
+        self.assertEqual(backtest(replay, 1, 3)["picks"]["outcomes"], {"target": 1})

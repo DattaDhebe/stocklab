@@ -39,6 +39,18 @@ def _valid_volume(value: object) -> bool:
     return type(value) is int and 0 <= value < 10**18
 
 
+def _valid_price(value: object) -> bool:
+    """Apply the raw daily quote bounds before performing price arithmetic."""
+    return type(value) in (int, float) and 1e-8 <= value <= 1e12
+
+
+def _valid_ohlc(bar: Bar) -> bool:
+    """A locked daily range is observable even when a fill is impossible."""
+    return (_valid_price(bar.open) and _valid_price(bar.high)
+            and _valid_price(bar.low) and _valid_price(bar.close)
+            and bar.low <= bar.open <= bar.high and bar.low <= bar.close <= bar.high)
+
+
 def _identity(venue: str, symbol: str) -> tuple[str, str]:
     if not _VENUE.fullmatch(venue):
         raise ValueError("invalid exchange code")
@@ -62,7 +74,7 @@ def _bar(day: str, venue: str, symbol: str, numbers: list[str]) -> Bar:
         prices = tuple(map(checked_float, raw_prices))
     except ValueError:
         raise ValueError("invalid OHLC number or loss of precision") from None
-    if not all(1e-8 <= price <= 1e12 for price in prices):
+    if not all(map(_valid_price, prices)):
         raise ValueError("OHLC prices must be finite and between 1e-8 and 1e12")
     opening, high, low, close = prices
     if not (low <= opening <= high and low <= close <= high):

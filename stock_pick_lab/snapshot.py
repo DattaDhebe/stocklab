@@ -288,6 +288,9 @@ def evaluate(market: Market, snapshot: Path) -> dict:
               "evidence_kind": "local_snapshot_replay"}
     if expected["format"] == 2:
         grade = evaluate_choices(market, expected["choices"])
+        if isinstance(market, EvidenceMarket):
+            from .forward_audit import session_audit
+            result["session_audit"] = session_audit(market, expected)
         return {**result, **grade, **_economic_diagnostics(market, expected, period, grade)}
     if len(period) < horizon:
         return {**result, "status": "pending", "sessions_needed": horizon - len(period),

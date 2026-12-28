@@ -19,6 +19,46 @@ For the [economic policy](economics.md), use `capture --policy economic` on CSV 
 
 **Keep the JSON private.** It includes prices, features and rejection reasons for every listing. Capture creates a new file only, requesting owner-only permissions on POSIX. On Windows, use a folder with restricted access. Keep an independent dated copy if provenance matters. A local timestamp and checksums can be regenerated. They cannot prove when a screen was made, establish a genuine forward study or verify future accuracy.
 
+## Find gaps before scoring
+
+When a price is wrong, a provider can repair the record more easily if you
+give them the exact session and instrument. Use this example with fictional
+prices in a new directory. It checks five scheduled sessions per original
+pick and keeps the index separate.
+
+```sh
+stocklab demo --format evidence --market us --output prices.json
+stocklab capture --evidence prices.json --as-of 2025-12-24 --selector full --policy economic --output original.snapshot.json
+stocklab audit-forward --evidence prices.json --as-of 2025-12-30 --selector full --snapshot original.snapshot.json
+stocklab audit-forward --evidence prices.json --as-of 2025-12-31 --selector full --snapshot original.snapshot.json
+```
+
+Read `picks[].sessions` in date order. The top-level `counts` cover all five
+slots for each selection. The benchmark has its own counts.
+
+| Status | What to check |
+| --- | --- |
+| `observed` | A matching receipt was visible by the review cutoff. A zero share count can still prevent a fill. |
+| `missing` | The scheduled decision passed without a visible observation. |
+| `future` | The scheduled decision has yet to occur. Later reports stay hidden. |
+| `unscheduled` | The supplied calendar ends before this slot. No date is guessed. |
+| `invalid` | A visible original or correction has invalid prices, volume or both. Check `reasons`. |
+| `withdrawn` | The latest valid revision withdrew the observation. |
+| `conflict` | The revisions, issuer or listing could not be reconciled. |
+
+Only `observed` has a receipt timestamp. One corrupt correction prevents
+falling back to an earlier price on the same date. Every other session
+remains visible. An audit never emits a partial price history, outcome or
+accuracy estimate. The `complete` flag covers selected receipts and any
+configured benchmark. An empty selection cannot establish coverage.
+
+Use the original selector and turnover floor. The audit checks the saved
+decision and its calendar first. Changed original history, malformed clocks,
+unassignable dates and invalid settings can stop the whole audit. Inspect
+the provider's records before running `evaluate` against a valid manifest.
+Its `session_audit` uses the same receipt checks alongside the simulation.
+An early sale can remain observable despite a later gap in the five dates.
+
 ## Compare one economic screen
 
 Use a new private folder. This example reviews a fictional Japanese screen
