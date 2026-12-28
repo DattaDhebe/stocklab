@@ -346,6 +346,9 @@ use the same tool and compare only dates eligible for an adjustment.
 
 Add `--peer-momentum` to compare [market and peer adjustments](horizons.md#test-market-and-peer-momentum).
 Add `--recover-sales` for [exits before a price interruption](recovery.md).
+Add `--profit-review` with `--horizon-replay` for [swing exits](profit_review.md).
+Ask the agent to show returns alongside win rates, count unresolved
+sales and explain when the learned rule had enough data to act.
 Add `--positive-feedback` to enable [earlier positive call comparisons](feedback_review.md)
 in both the replay and stock picker. This includes sale recovery.
 Ask which winners disappeared after confirmation. Compare

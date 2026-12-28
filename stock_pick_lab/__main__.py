@@ -237,6 +237,8 @@ def parser():
                              help="Compare completed sales before a later price gap on a separate historical sample")
             sub.add_argument("--positive-feedback", action="store_true",
                              help="Test earlier positive calls against the unmodified score refit")
+            sub.add_argument("--profit-review", action="store_true",
+                             help="Compare holding with a next-opening exit after the first profitable swing close")
             sub.add_argument("--forecast-deviation", action="store_true",
                              help="Compare delayed forecast corrections against each estimate's training prior")
             sub.add_argument("--training-spacing", action="store_true",
@@ -687,6 +689,7 @@ def run(args):
                                          funding=funding, peer_momentum=args.peer_momentum,
                                          recover_sales=args.recover_sales, rsi_momentum=args.rsi_momentum,
                                          positive_feedback=args.positive_feedback, _feedback_index=feedback_index,
+                                         profit_review=args.profit_review,
                                          forecast_deviation=args.forecast_deviation,
                                          training_spacing=args.training_spacing,
                                          gross_correction=args.gross_correction,
@@ -713,7 +716,7 @@ def run(args):
                                        or args.peer_momentum or args.recover_sales or args.rsi_momentum
                                        or args.positive_feedback or args.forecast_deviation or args.training_spacing
                                        or args.quantity_model or args.gross_correction or args.stop_correction
-                                       or args.recency or args.breadth_gap):
+                                       or args.recency or args.breadth_gap or args.profit_review):
                 raise ValueError("Specify --horizon-replay with historical replay settings")
             outcomes = None
             if args.outcomes:

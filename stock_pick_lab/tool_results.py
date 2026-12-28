@@ -684,6 +684,35 @@ class HorizonReplay(_Report):
     grading_enabled: Literal[False]
 
 
+class ProfitPeriods(_Fields):
+    all: dict
+    main: dict
+    follow_up: dict
+    by_signal_year: dict[str, dict]
+
+
+class ProfitCase(_Fields):
+    comparison: ProfitPeriods
+    training: dict
+
+
+class ProfitCosts(_Fields):
+    normal: ProfitCase
+    doubled: ProfitCase
+
+
+class ProfitReview(_Fields):
+    method: str
+    horizon_sessions: Literal[15]
+    costs: ProfitCosts
+    verdict: dict
+    details: list[dict]
+    detail_digest: str
+    verified_accuracy: Literal[False]
+    automatic_promotion: Literal[False]
+    trading_authority: Literal[False]
+
+
 class FundedPair(_Fields):
     horizon: Literal["swing", "positional"]
     costs: Literal["normal", "doubled"]

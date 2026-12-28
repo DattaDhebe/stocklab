@@ -548,6 +548,7 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(response.structuredContent, expected)
             self.assertGreater(expected["matched"], 0)
             report = (await client.call_tool("replay_horizons", {})).structuredContent
+            self.assertNotIn("profit_review", report)
             self.assertEqual(report["evidence_id"], expected["feedback_replay_id"])
             self.assertEqual(report["evidence_id"], expected["quantity_replay_id"])
             self.assertEqual(report["quantity_review"]["unknown"], 11)
@@ -648,10 +649,14 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
         args = ["--evidence", demo["evidence"], "--as-of", demo["as_of"], "--selector", "full",
                 "--book", demo["book"], "--study-id", demo["study_id"], "--detail-limit", "1"]
         reports = await cli("review-reactions", *args[:6], "--reaction-limit", "1")
+        disabled = await asyncio.to_thread(subprocess.run, [*CLI, "serve", *args[:6], "--profit-review"],
+                                           stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+        self.assertEqual(disabled.returncode, 2)
+        self.assertIn("--horizon-replay", json.loads(disabled.stderr)["error"])
         args.extend(["--funded-horizons", "--peer-momentum", "--recover-sales", "--rsi-momentum",
                      "--retry-after-receipt", "--positive-feedback", "--quantity-model", "--opening-cap",
                      "--forecast-deviation", "--training-spacing", "--gross-correction", "--order-review",
-                     "--account-dependence", "--stop-correction", "--recency"])
+                     "--account-dependence", "--stop-correction", "--recency", "--profit-review"])
         expected = await cli("replay-horizons", *args)
         params = StdioServerParameters(command=CLI[0], args=[*CLI[1:], "serve", *args, "--horizon-replay",
                                                            "--reactions", "--reaction-limit", "1"])
@@ -711,6 +716,16 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
                                      scenario[name]["complete"] and pair["filtered"]["complete"])
             self.assertIn("stop_review", tool.outputSchema["required"])
             self.assertIn("recency_review", tool.outputSchema["required"])
+            self.assertIn("profit_review", tool.outputSchema["required"])
+            self.assertEqual(set(tool.outputSchema["$defs"]["ProfitCosts"]["required"]), {"normal", "doubled"})
+            self.assertIn("profit_review", tool.description)
+            review = expected["profit_review"]
+            self.assertEqual(review["horizon_sessions"], 15)
+            self.assertFalse(review["automatic_promotion"] or review["verified_accuracy"] or review["trading_authority"])
+            self.assertEqual(set(review["costs"]), {"normal", "doubled"})
+            for case in review["costs"].values():
+                self.assertTrue({"all", "main", "follow_up", "by_signal_year"} <= case["comparison"].keys())
+                self.assertIn("training", case)
             self.assertEqual(expected["funded"]["account_dependence"]["controls_verified"], 8)
             self.assertEqual(len(expected["funded"]["scenarios"]), 4)
             self.assertTrue(tool.annotations.readOnlyHint)

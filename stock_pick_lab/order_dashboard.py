@@ -1494,6 +1494,93 @@ accepted whose simulated sale earned a positive return after costs.</p>
 of the percentages. Each offer uses its own budget, separate from the selected funded account.</p></section>"""
 
 
+_PROFIT_STYLE = """
+.profit-chart{margin:18px 0}
+.profit-chart .grid{grid-template-columns:repeat(2,minmax(0,1fr));margin-bottom:0}
+.profit-chart .grid>div{background:#f1f5fc;border-radius:13px;padding:16px}
+.profit-chart .profit-arm{margin-top:16px}
+.profit-chart .profit-arm p{margin:0;font-size:13px}
+.profit-chart .profit-arm p.line{margin-bottom:3px}
+.profit-chart .profit-arm .loss{color:#a13724}
+.profit-chart .profit-arm .gain{color:#006257}
+.profit-chart .profit-bar{height:10px;margin:5px 0;border-radius:5px;background:#d7e1ef;overflow:hidden}
+.profit-chart .profit-bar i{display:block;height:100%;background:#506784}
+.profit-chart .book i{background:#375ee6}
+.profit-chart .learned i{background:#007c70}
+@media(max-width:720px){.profit-chart .grid{grid-template-columns:minmax(0,1fr)}}
+@media print{.profit-chart .grid>div{break-inside:avoid;print-color-adjust:exact;-webkit-print-color-adjust:exact}}
+"""
+
+
+def _profit_arm(sample, name):
+    policies, n = sample["policies"], sample["paired"]
+    row = policies[name]
+    wins = _count(row["wins"], n)
+    losses = _count(row["losses"], n - wins)
+    early = _count(row["early_sales"], sample["reviewed_pairs"])
+    rate = 100 * wins / n if n else None
+    change = row["equal_date_return"]
+    if (n and type(change) not in (int, float)) or (not n and change is not None):
+        raise ValueError("Inconsistent swing exit return")
+    if (_count(row["completed"]) != n or _count(row["breakeven"]) != n - wins - losses
+            or row["win_rate_pct"] != rate or isinstance(row["win_rate_pct"], bool)
+            or name == "hold" and early or name == "learned" and early > min(
+                policies["book"]["early_sales"], sample["scored"])):
+        raise ValueError("Inconsistent exit totals")
+    detail = ""
+    if name != "hold":
+        effects = sample["effects"][name]
+        avoided = _count(effects["avoided_losses"], min(policies["hold"]["losses"], n - losses))
+        missed = _count(effects["missed_gains"], min(policies["hold"]["wins"], n - wins))
+        if (avoided + missed > sample["reviewed_pairs"] or name == "learned" and
+                any(effects[k] > sample["effects"]["book"][k] for k in ("avoided_losses", "missed_gains"))):
+            raise ValueError("Inconsistent exit effects")
+        detail = (f"<p>{early:,} early exit{'s' if early != 1 else ''} · "
+                  f"{avoided:,} {'loss' if avoided == 1 else 'losses'} avoided · "
+                  f"{missed:,} gain{'s' if missed != 1 else ''} missed</p>")
+    if not n:
+        return ""
+    tone = "gain" if change > 0 else "loss" if change < 0 else "flat"
+    mean = _number(change * 100, suffix="%", signed=True)
+    return f"""<div class="profit-arm {name}"><div class="line"><strong>{_name(name)}</strong>
+<span>{wins:,} win{'s' if wins != 1 else ''} · <b>{_number(rate, suffix="%")}</b></span></div>
+<div class="profit-bar" aria-hidden="true"><i style="width:{rate:.5f}%"></i></div>
+<p class="line">Mean return per signal date <b class="{tone}">{mean}</b></p>{detail}</div>"""
+
+
+def _profit_card(cost, sample):
+    n = _count(sample["paired"])
+    reviewed = _count(sample["reviewed_pairs"], n)
+    scored = _count(sample["scored"], reviewed)
+    pending = _count(sample["unresolved_reviewed"])
+    statuses = sample["statuses"]
+    if (_count(statuses["reviewed"]) != reviewed + pending or _count(statuses["no_review"]) != n - reviewed):
+        raise ValueError("Inconsistent swing exit pairs")
+    arms = "".join(_profit_arm(sample, k) for k in ("hold", "book", "learned"))
+    count = "No completed pairs" if not n else "1 completed pair" if n == 1 else f"{n:,} completed pairs"
+    support = ""
+    if n:
+        support = (f"<p>Model scored {scored:,} of {reviewed:,} reviewed pair{'s' if reviewed != 1 else ''}.</p>"
+                   if scored else "<p>No scored forecasts. Learned kept Hold for every completed pair.</p>")
+    return f"""<div><h3>{_name(cost)}</h3><p>{count} · {pending:,} unresolved after review</p>
+{arms}{support}</div>"""
+
+
+def _profit_chart(review):
+    costs = review["costs"]
+    cards = "".join(_profit_card(k, costs[k]["comparison"]["all"]["annual_positive"])
+                    for k in ("normal", "doubled"))
+    return f"""<section class="profit-chart"><div class="line"><h2>Swing exits</h2>
+<span class="pill">All signal dates</span></div>
+<p>Bars show how often offers accepted by the original annual model earned a profit after costs.
+Only completed pairs count. This isolated simulation can include training years and uses a separate
+budget for each offer, independent of the funded account.</p>
+<div class="grid">{cards}</div>
+<p class="hint">Hold keeps the original exit rules. Book tries the next executable opening after the first
+profitable close. A gap can erase the gain. Learned uses Hold unless the model predicts that Book will do better.
+Early exits, losses avoided and gains missed compare each rule with Hold.</p></section>"""
+
+
 def _page(report):
     funded, context = report["funded"], report["context"]
     cases = funded["scenarios"]
@@ -1536,6 +1623,9 @@ def _page(report):
     if report.get("feedback_review") is not None:
         panels += _capture_chart(report)
         style += _CAPTURE_STYLE
+    if report.get("profit_review") is not None:
+        panels += _profit_chart(report["profit_review"])
+        style += _PROFIT_STYLE
     if report.get("stop_review") is not None:
         panels += _stop_comparison(report)
     if report.get("recency_review") is not None:

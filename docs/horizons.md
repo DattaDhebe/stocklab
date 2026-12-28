@@ -181,6 +181,11 @@ window finish first. For agent access add `--horizon-replay` to
 [`serve`](agents.md#compare-forecasts-and-recent-reports) with the same
 inputs. The CLI and MCP tool use the same calculations.
 
+Use [`--profit-review`](profit_review.md) to compare the original swing
+exit with an attempt to sell after the first profitable close and a
+model that chooses between them. The comparison leaves the original
+grades and funded accounts unchanged.
+
 Add [training spacing](training_spacing.md) to test one training
 window per issuer while scoring every original offer. Before a
 simulated sale can teach a later correction, StockLab checks the

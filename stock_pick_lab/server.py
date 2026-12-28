@@ -280,6 +280,9 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
         if "recency_review" in horizon_replay:
             replay_schema = create_model("Recency" + replay_schema.__name__, __base__=replay_schema,
                                          recency_review=(schema.HistoricalReview, ...))
+        if "profit_review" in horizon_replay:
+            replay_schema = create_model("Profit" + replay_schema.__name__, __base__=replay_schema,
+                                         profit_review=(schema.ProfitReview, ...))
         if "market_review" in horizon_replay:
             replay_schema = create_model("Market" + replay_schema.__name__, __base__=replay_schema,
                                          market_review=(schema.MarketReview, ...))
@@ -317,6 +320,10 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
             Use positive_feedback.comparison at both costs. In winner_capture report eligible_wins,
             captured, missed and unresolved. Check by_decision for added and removed winners.
             Capture uses separate simulated budgets. It cannot show funded returns or forecast accuracy.
+            In profit_review, compare holding with an exit at the next executable opening after the first
+            profitable swing close. An opening gap can erase the gain. Show unresolved pairs separately.
+            Compare original annual positives with the full pool under both costs. Check training before
+            interpreting the learned rule. It keeps the original plan when the fit is unavailable.
             With forecast deviation enabled, compare deviation_review and both funded accounts.
             For training_spacing, inspect the first activation dates and spacing_review. Use spacing_matches
             on identical purchases and spacing_attribution for the separate effects on account cash.
