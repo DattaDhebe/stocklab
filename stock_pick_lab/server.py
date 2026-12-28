@@ -76,6 +76,8 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
 
             Check top_1 and top_3 coverage at both costs. Differences are model minus control.
             Distinguish paired_sales from all dates. Pairwise ordering is not a win rate.
+            Use observed.win_bounds_pct for missing sales and sensitivity.win_gap_bounds for counts.
+            Gross cash includes any distributions. Price rises are unavailable for this archive.
             The archive cannot verify timing or score this server's active shortlist.
             """
             return saved_ranking
@@ -360,6 +362,8 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
             In rank_review compare purchase mean_cash per slot with direction, uniform selection and cash.
             In paired_orders compare price and order rankings of net gains. Show missing and unscored dates,
             both costs, and the full difference separately from the complete pairs in paired_sales.
+            Compare observed.rise_bounds_pct and win_bounds_pct for scored orders. The interval in
+            difference.sensitivity.win_gap_bounds counts winners. Cash must strictly exceed its floor.
             A shared unresolved order can cancel in a difference while both cash amounts remain unknown.
             Show complete and incomplete choice dates. A date with a winner can still lose money.
             Report actual wins and completed sales separately. Reconstructed picks are historical only.

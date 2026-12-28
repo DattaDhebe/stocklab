@@ -51,6 +51,10 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(tool.inputSchema["properties"], {})
             self.assertIn("selection_id", tool.outputSchema["required"])
             self.assertIn("model_only_complete", json.dumps(tool.outputSchema))
+            for key in ("observed", "unknown_cash_floor_exact", "win_bounds_pct", "win_gap_bounds", "profit_factor",
+                        "win_bound_vs_80", "rise_bound_vs_80"):
+                self.assertIn(key, json.dumps(tool.outputSchema))
+            self.assertIn("win_bounds_pct", tool.description)
             self.assertEqual(path.read_bytes(), raw)
             path.unlink()
             for _ in range(2):
@@ -769,6 +773,8 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("rank_review", tool.outputSchema["required"])
             self.assertIn("paired_orders", tool.outputSchema["required"])
             self.assertIn("paired_orders", tool.description)
+            self.assertIn("rise_bounds_pct", tool.description)
+            self.assertIn("unknown_cash_floor_exact", json.dumps(tool.outputSchema))
             self.assertIn("paired_sales", json.dumps(tool.outputSchema))
             self.assertEqual(expected["paired_orders"]["before"], "2025-09-14")
             self.assertFalse(expected["paired_orders"]["verified_accuracy"])

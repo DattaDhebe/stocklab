@@ -943,6 +943,47 @@ class RankReview(_Fields):
     trading_authority: Literal[False]
 
 
+class CashThreshold(_Fields):
+    unknown_cash_floor: int | float | None
+    unknown_cash_floor_exact: str | None
+
+
+_BoundPosition = Literal["upper_below_80", "depends_on_missing", "lower_at_least_80"]
+
+
+class ObservedSales(CashThreshold):
+    sales: int
+    unknown: int
+    possible_sales: int
+    wins: int
+    losses: int
+    break_even: int
+    win_pct: float | None
+    win_bounds_pct: list[float] | None
+    win_bound_vs_80: _BoundPosition | None
+    rises: int | None
+    rise_pct: float | None
+    rise_bounds_pct: list[float] | None
+    rise_bound_vs_80: _BoundPosition | None
+    net_cash: int | float
+    mean_net_cash: float | None
+    charges: int | float | None
+    pre_fee_cash: int | float | None
+    settled_income: int | float | None
+    gains: int | float
+    loss_amount: int | float
+    profit_factor: float | None
+
+
+class PairedSensitivity(CashThreshold):
+    shared_unknown: int
+    first_only_unknown: int
+    second_only_unknown: int
+    known_win_gap: int
+    win_gap_bounds: list[int]
+    known_cash_gap: int | float
+
+
 class PairedList(_Fields):
     selected_places: int
     completed: int
@@ -953,6 +994,7 @@ class PairedList(_Fields):
     mean_net_cash: float | None
     mean_return_pct: float | None
     mean_win_pct: float | None
+    observed: ObservedSales
 
 
 class PairedDifference(_Fields):
@@ -960,6 +1002,7 @@ class PairedDifference(_Fields):
     mean_net_cash: float | None
     mean_return_pp: float | None
     mean_win_pp: float | None
+    sensitivity: PairedSensitivity
 
 
 class ArchivedList(PairedList):

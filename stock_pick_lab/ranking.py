@@ -156,7 +156,8 @@ def _choices(rows):
 
 def _sale(row, multiple):
     if row["state"] == "completed":
-        return {"status": "completed", "net": Fraction(_net(row, multiple)), "principal": Fraction(row["outlay"])}
+        return {"status": "completed", "net": Fraction(_net(row, multiple)), "principal": Fraction(row["outlay"]),
+                "charges": Fraction(multiple * row["cost"])}
     # Both pending and overdue proceeds are unknown to the cash arithmetic.
     # Keep the number pending separately for each list depth.
     return {"status": "unfilled" if row["state"] == "unfilled" else "unresolved", "net": None, "principal": None}
@@ -178,7 +179,7 @@ def _scores(days, choices, multiple, stocks):
     paired, reference = [], []
     required = [0.0, 0.0]
     optional = [Counter(), Counter()]
-    selections = {depth: PairedOrders() for depth in (1, 3)} if stocks else {}
+    selections = {depth: PairedOrders(basis="archive") for depth in (1, 3)} if stocks else {}
     pending = Counter()
     pool_returns, pool_wins = [], []
     for rows, (control, model) in zip(days, choices, strict=True):
@@ -271,6 +272,9 @@ def review_ranking(path: Path) -> dict:
             "Pairs share observations. Missing-pair bounds allow independent adverse assignments.",
             "Up to three stocks per list. Model minus control uses the same dates and submitted minor units.",
             "Pool averages require all eligible sales. Paired sales alone can be a biased subset.",
+            "Observed sales include confirmed lots on incomplete dates. Pending and overdue lots widen win bounds.",
+            "Gross cash may include distributions. Archived amounts cannot establish a sale-price rise.",
+            "Missing cash must exceed its signed floor to turn positive. Win gap bounds count sales, not rates.",
             "Return intervals use fractional units on observed dates only. Schedules and pool coverage are unverified.",
             *([] if stocks else ["Stock selection comparisons are unavailable for index rankings."]),
             "External dates and ranks are unverified. No training, portfolio or execution claim.",

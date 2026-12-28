@@ -8,6 +8,8 @@ license: MIT
 
 Use the connected StockLab tools for research only. Never place trades, request brokerage credentials, or imply a promised return. If the tools are missing, say which connection is needed. Never fabricate results.
 
+When comparing two lists, check `observed.sales`, `unknown`, `win_bounds_pct` and `profit_factor` on each side. Include observed fees, net cash and any missing dates. Give the range of possible extra winners under `difference.sensitivity.win_gap_bounds` as a count. Shared unknowns cancel only for the same stock on the same date. Quote the 80% comparison as a hypothesis about submitted sales. It cannot verify a future hit rate. In a paired replay, distinguish sale-price rises from net wins. In an archive, price-only direction is unavailable.
+
 For a separate archived comparison configured with `--ranking-manifest`, call `review_ranking()`. Use its own venue, study kind and cutoff. Under `overall.base` and `overall.double`, compare `top_1` and `top_3` with the control and `pool`. Report how many dates had every sale on both lists. Give model minus control differences in percentage points. Keep `paired_sales` separate when any dates are incomplete. Never use this archive to claim verified accuracy for a current pick.
 
 With `--rank-review --release-before YYYY-MM-DD` in a historical replay, inspect `replay_horizons().rank_review`. Compare `purchase.mean_cash` with direction order, uniform selection and cash. Give complete and incomplete date counts and both costs. Distinguish dates containing a winner from winning fills and quote the completed denominator. Explain replacements using `details[].listings`. Flag reconstructions below third and keep isolated orders separate from portfolio performance.

@@ -124,6 +124,15 @@ even when their proceeds are unknown. That cancellation cannot establish
 either list's profit or win rate. These isolated lots cannot measure
 drawdown on a shared account.
 
+Expand **Individual sales and missing outcomes** to see the
+[sensitivity calculation](paired_orders.md#could-missing-sales-change-the-answer).
+The control is the first list and the model is the second. Pending dates
+and overdue receipts both add unknowns. Earlier confirmed sales on
+incomplete dates still count toward `observed`. Costs are in the same
+minor units as proceeds. An archive can include cash distributions
+without recording them separately, so the price-rise and settled-income
+fields stay unavailable. The original gross direction score is unchanged.
+
 Keep `selection_id` alongside the original decisions. It covers the
 study identifiers, horizon, dates, tickers, issuers, ranks and calls.
 New receipts and a later cutoff change `input_id` without changing

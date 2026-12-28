@@ -4,10 +4,11 @@ from html import escape
 from pathlib import Path
 
 from .order_dashboard import _STYLE, _number
+from .paired_dashboard import SALES_STYLE, sales_details
 from .study import _outside_forecast_book
 
 _COSTS = (("base", "Normal fees"), ("double", "Doubled fees"))
-_RANK_STYLE = """
+_RANK_STYLE = SALES_STYLE + """
 .twins{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin:14px 0}
 h2{margin:24px 0 6px}
 .summary{margin:18px 0;display:flex;flex-wrap:wrap;gap:14px;justify-content:space-between;
@@ -135,7 +136,8 @@ def _scenario(label, picks, pool, n, scale):
 <th scope="col">Win rate</th><th scope="col">Net cash</th></tr></thead>
 <tbody>{body}<tr class="diff"><th scope="row">Model minus control</th><td>{both:,} of {n:,}</td>
 <td>{_pp(delta["mean_win_pp"])}</td><td>{cash}<span>{cash_dates:,} of {n:,} dates</span></td>
-</tr></tbody></table>{subset}{_interval(picks.get("return_uncertainty"))}</section>"""
+</tr></tbody></table>{subset}{_interval(picks.get("return_uncertainty"))}
+{sales_details(picks, archive=True)}</section>"""
 
 
 def _depth(overall, key, title):

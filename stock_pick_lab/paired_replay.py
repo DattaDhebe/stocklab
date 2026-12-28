@@ -3,6 +3,7 @@
 from collections import Counter, deque
 from datetime import date
 from fractions import Fraction
+from math import isfinite
 
 from .choice_screen import _projection
 from .economics import _decimal, _mature_sessions, _outcome_view, _size
@@ -15,7 +16,7 @@ from .horizon_metrics import _check_exit, _estimate, _net_pnl
 from .horizon_sale import _simulate
 from .paired_orders import PairedOrders
 from .sale_integrity import check_incomplete
-from .screen_forecasts import screen_forecasts
+from .screen_forecasts import _screen_at
 from .validation import _digest
 
 _METHOD = "paired-order-profit-v1"
@@ -81,23 +82,25 @@ def _select(day, rows, name, plans, terms, pools):
 
 def _freeze(market, history, i, terms, pools, lengths):
     # Recheck the study, calendar, original screen and recorded horizon model outputs.
-    evidence = Evidence(market.evidence._source, market.sessions[i], None)
-    view = evidence.market(market.min_turnover, selector=market.selector)
-    offers = screen_forecasts(view, history, i)
+    view, offers = _screen_at(market, history, i)
     rows = {r["ticker"]: r for r in offers}
     _require(len(rows) == len({r["issuer"] for r in offers}) == len(offers), "Repeated WATCH identity")
     plans = _plans(view, offers, terms, history.study_capital)
     choices = {name: _select(view.as_of, rows, name, plans, terms, pools) for name in lengths}
     sizes = {cost: [[k, p["quantity"], p["reason"], str(p.get("reserved"))] for k, p in case.items()]
              for cost, case in plans.items()}
-    pin = _digest([str(view.as_of), evidence.input_id, history._records[i][0], sizes, choices])
+    pin = _digest([str(view.as_of), view.evidence.input_id, history._records[i][0], sizes, choices])
     return rows, plans, choices, pin
 
 
 def _sale(view, row, day, period, model, plan, retry):
     """Keep completed exits before a gap, never invent an exit at the gap itself."""
+    _require(type(plan["quantity"]) is int and plan["quantity"] >= 0, "Invalid reservation size")
     if not plan["quantity"]:
-        return {"status": "unfilled", "net": None, "principal": None}, plan["reason"]
+        reason = plan["reason"]
+        _require(reason in ("size_below_lot", "invalid_stop", "costs_unknown"), "Invalid zero-size reservation")
+        status = "unresolved" if reason == "costs_unknown" else "unfilled"
+        return {"status": status, "net": None, "principal": None}, reason
     audit = coverage(view, row, day, period)
     boundary = None
     if not audit["complete"]:
@@ -106,26 +109,29 @@ def _sale(view, row, day, period, model, plan, retry):
     result = _simulate(view, row, day, period, model, plan["reserved"], row["levels"],
                        reservation=plan, interrupt_at=boundary, retry_after_receipt=retry)
     net = principal = None
+    extra = {}
     status = result["status"]
     if status == "completed":
         _check_exit(result)
         _require(result["entry_day"] == str(period[0]) and date.fromisoformat(result["day"]) in period
                  and (not boundary or result["day"] < str(boundary[0])), "Sale outside observable window")
         net = Fraction(_net_pnl(result))
+        labels = result["sale_labels"]
+        extra = {"charges": Fraction(labels["charges"]), "settled_income": Fraction(labels["settled_income"])}
         opening = view.series[row["ticker"]][period[0]].open
         principal = Fraction(str(opening)) * (1 + Fraction(model.slip)) * result["quantity"] * Fraction(model.scale)
     else:
         check_incomplete(result)
         if status == "skipped":
             status = "unfilled"
-    return {"status": status, "net": net, "principal": principal}, result["reason"]
+    return {"status": status, "net": net, "principal": principal, **extra}, result["reason"]
 
 
 class _Window:
     def __init__(self, terms):
         self.counts = Counter()
         self.unsupported = Counter()
-        self.books = {key: {depth: PairedOrders() for depth in _DEPTHS} for key in terms}
+        self.books = {key: {depth: PairedOrders(basis="execution") for depth in _DEPTHS} for key in terms}
         self.benchmarks = {key: [] for key in terms}
 
     def grade(self, market, day, period, choice, rows, plans, terms, retry):
@@ -147,6 +153,10 @@ class _Window:
                 detail[cost] = {"status": sale["status"], "reason": reason,
                                 "net_cash": float(sale["net"]) if sale["net"] is not None else None,
                                 "purchase_principal": float(sale["principal"]) if sale["principal"] else None}
+                if sale["status"] == "completed":
+                    detail[cost].update(charges=float(sale["charges"]), settled_income=float(sale["settled_income"]),
+                                        price_rise=sale["net"] + sale["charges"] > sale["settled_income"],
+                                        win=sale["net"] > 0)
             for depth, count in _DEPTHS.items():
                 left, right = choice["price"][:count], choice["order"][:count]
                 self.books[cost][depth].add(day, left, right, {k: sales[k] for k in set(left + right)})
@@ -173,9 +183,10 @@ def _assessment(windows):
         if not section["complete_schedule"]:
             return "insufficient_evidence"
     checks = [window[key]["top_3"] for window in windows.values() for key in ("normal", "doubled")]
-    if any(book["overall"][side]["mean_net_cash"] is None for book in checks for side in ("order", "price")):
+    amounts = (book["overall"][side]["mean_net_cash"] for book in checks for side in ("order", "price", "difference"))
+    if any(type(value) not in (int, float) or type(value) is float and not isfinite(value) for value in amounts):
         return "insufficient_evidence"
-    return "met_in_sample" if all(book["all_years_positive"] for book in checks) else "failed"
+    return "met_in_sample" if all(book["all_years_positive"] is True for book in checks) else "failed"
 
 
 def compare_orders(market, history, terms, pools, before, calendar, lengths, limit, retry):
@@ -223,6 +234,9 @@ def compare_orders(market, history, terms, pools, before, calendar, lengths, lim
             "Both lists rank projected net profit. Order scores use the original rise forecast and earlier costs.",
             "Full screens use reconstructed horizon forecasts outside the original offers. Unsupported dates are counted.",
             "Means cover scored mature dates. Missing, unscored and pending dates block the full schedule check.",
+            "Observed sale totals and unknown ranges cover only the scored orders. They cannot fill excluded dates.",
+            "A sale-price rise excludes income and fees. A win includes settled income and subtracts fees.",
+            "Win gaps count orders. Missing net cash must strictly exceed the indicated floor to change the sign.",
             "Quantities are sized independently at each cost. Neither ranking changes after the ordinary reservation.",
             "Only scheduled terminal evidence counts. Isolated net cash cannot establish funded performance or drawdown.",
             "Return percentages use purchase principal before fees. The benchmark holds through the entire window.",

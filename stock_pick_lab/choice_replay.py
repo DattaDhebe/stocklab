@@ -13,7 +13,7 @@ from .horizon_coverage import coverage
 from .horizon_metrics import _net_pnl
 from .horizon_sale import _simulate
 from .replay import _wilson
-from .screen_forecasts import screen_forecasts
+from .screen_forecasts import _screen_at
 from .validation import _digest
 
 _METHOD = "full-screen-profit-rank-v1"
@@ -171,18 +171,14 @@ def _lists(choice):
 
 
 def _freeze(market, history, i, terms, names):
-    # Always restore the standard decision, even if the supplied last session
-    # has a custom cutoff. The screen verifier checks every original receipt.
-    source = Evidence(market.evidence._source, market.sessions[i], None)
-    view = source.market(market.min_turnover, selector=market.selector)
-    rows = screen_forecasts(view, history, i)
+    view, rows = _screen_at(market, history, i)
     lists = {name: freeze_choices(view, rows, name, terms, history.study_capital) for name in names}
     identities = []
     for name, choice in lists.items():
         sizing = {cost: [[ticker, plan["quantity"], str(plan.get("reserved")), plan["reason"]]
                          for ticker, plan in plans.items()] for cost, plans in choice["plans"].items()}
         identities.append([name, choice["ranking"], choice["purchase"], choice["after_cut"], sizing])
-    fingerprint = _digest([str(view.as_of), source.input_id, history._records[i][0], identities,
+    fingerprint = _digest([str(view.as_of), view.evidence.input_id, history._records[i][0], identities,
                            [[r["ticker"], r["issuer"], r["horizons"]] for r in rows]])
     return {r["ticker"]: r for r in rows}, lists, fingerprint
 

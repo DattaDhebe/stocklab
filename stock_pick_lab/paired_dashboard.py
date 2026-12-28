@@ -2,6 +2,7 @@
 
 import re
 from datetime import date
+from fractions import Fraction
 from html import escape
 
 from .order_dashboard import _number
@@ -9,7 +10,19 @@ from .order_dashboard import _number
 _STATUS = {"insufficient_evidence": "Insufficient evidence", "failed": "Checks failed",
            "met_in_sample": "Checks met in sample"}
 
-PAIRED_STYLE = """
+SALES_STYLE = """
+.sales{margin-top:8px;border-top:1px solid #cddaea;padding-top:5px;overflow-wrap:anywhere}
+.sales summary{color:#244cb7;cursor:pointer;font-size:14px;font-weight:650;padding:5px 0}
+.sales summary:focus-visible{outline:3px solid #375ee6;outline-offset:2px}
+.sales table{table-layout:fixed;width:100%;font-size:13px;margin:9px 0}
+.sales caption{text-align:left;color:#465b75;font-size:13px}
+.sales th:first-child{width:36%}
+.sales th,.sales td{padding:4px 3px}
+.sales p{font-size:13px;margin:6px 0}
+.sales .gap{background:#eaf0ff;color:#173d98;padding:9px 11px;border-radius:8px}
+"""
+
+PAIRED_STYLE = SALES_STYLE + """
 .paired-orders{margin:18px 0;break-inside:auto}
 .paired-orders h3{margin:0}
 .paired-orders h4,.paired-orders h5{margin:0;font-size:16px}
@@ -47,6 +60,135 @@ def _count(n, maximum=None):
 
 def _plural(n, label):
     return f"{n:,} {label}{'' if n == 1 else 's'}"
+
+
+def _signed_count(n):
+    if type(n) is not int:
+        raise ValueError("Expected a whole count")
+    return f"{n:+,}" if n else "0"
+
+
+def _floor(item, unknown):
+    """Preserve strict thresholds even when a rounded amount would hide a small deficit."""
+    amount = item["unknown_cash_floor"]
+    exact = item.get("unknown_cash_floor_exact")
+    if (amount is None) != (unknown == 0):
+        raise ValueError("Inconsistent missing cash threshold")
+    shown = _number(amount, signed=True)
+    if exact is not None:
+        if type(exact) is not str or not re.fullmatch(r"-?[0-9]+(?:/[1-9][0-9]*)?", exact):
+            raise ValueError("Expected an exact cash threshold")
+        ratio = Fraction(exact)
+        if (ratio if type(amount) is int else float(ratio)) != amount:
+            raise ValueError("Inconsistent exact cash threshold")
+        if ratio.denominator != 1:
+            return ("+" if ratio > 0 else "") + str(ratio)
+        amount = ratio.numerator
+    if type(amount) is int:
+        return _signed_count(amount) + ".00"
+    if amount is None:
+        return "—"
+    return shown if amount == round(amount, 2) else f"{amount:+}"
+
+
+def _sale_rate(count, rate, bounds, sales):
+    count = _count(count, sales)
+    shown = _number(rate, suffix="%")
+    if (rate is None) != (sales == 0) or rate is not None and not 0 <= rate <= 100:
+        raise ValueError("Invalid observed rate")
+    if bounds is None:
+        limits = "Unavailable"
+    else:
+        lo, hi = bounds
+        limits = f'{_number(lo, suffix="%")} to {_number(hi, suffix="%")}'
+        if lo is None or hi is None or not 0 <= lo <= hi <= 100:
+            raise ValueError("Invalid rate limits")
+    return f"{count:,} of {sales:,} · {shown}", limits
+
+
+def _hypothesis(result):
+    if result is None:
+        return "Unavailable"
+    text = {"upper_below_80": "Even the upper bound falls short",
+            "depends_on_missing": "Depends on missing outcomes",
+            "lower_at_least_80": "Lower bound at least 80%"}
+    if type(result) is not str or result not in text:
+        raise ValueError("Unknown win bound category")
+    return text[result]
+
+
+def _sales_column(arm, archive):
+    item = arm["observed"]
+    sales, unknown = _count(item["sales"]), _count(item["unknown"])
+    if sales != arm["completed"] or unknown != arm["unresolved"] + arm.get("pending", 0):
+        raise ValueError("Individual sales disagree with list coverage")
+    wins, limits = _sale_rate(item["wins"], item["win_pct"], item["win_bounds_pct"], sales)
+    result = {"Net wins": wins, "Unknown outcomes": f"{unknown:,}", "Possible win rate": limits}
+    if "win_bound_vs_80" in item:
+        result["80% net win hypothesis"] = _hypothesis(item["win_bound_vs_80"])
+    if not archive:
+        if item["rises"] is None:
+            rises, span = "Unavailable", "Unavailable"
+        else:
+            rises, span = _sale_rate(item["rises"], item["rise_pct"], item["rise_bounds_pct"], sales)
+        result.update({"Price rises": rises, "Possible rise rate": span,
+                       "Settled income": _number(item["settled_income"], signed=True)})
+    result.update({"Profit factor": _number(item["profit_factor"]),
+                   "Before fees": _number(item["pre_fee_cash"], signed=True),
+                   "Fees": _number(item["charges"]),
+                   "Recorded net": _number(item["net_cash"], signed=True),
+                   "Net per sale": _number(item["mean_net_cash"], signed=True),
+                   "Missing net must exceed": _floor(item, unknown)})
+    return result
+
+
+def _sensitivity(data, first, second, left, right):
+    diff = data["difference"]["sensitivity"]
+    shared = _count(diff["shared_unknown"], data["common_places"])
+    a, b = (_count(diff[k]) for k in ("first_only_unknown", "second_only_unknown"))
+    gap = second["wins"] - first["wins"]
+    lo, hi = diff["win_gap_bounds"]
+    if (first["unknown"] != shared + a or second["unknown"] != shared + b
+            or diff["known_win_gap"] != gap or (lo, hi) != (gap - a, gap + b)):
+        raise ValueError("Inconsistent win gap or shared outcomes")
+    floor = _floor(diff, a + b)
+    threshold = (f"<br>Unmatched net gap must exceed <b>{floor}</b> for {right} to beat {left} on total cash."
+                 if a + b else "")
+    return f"""<p class="gap"><b>{right} minus {left}</b><br>
+Known win count gap {_signed_count(diff["known_win_gap"])} · Possible gap {_signed_count(lo)} to {_signed_count(hi)}
+<br>Known cash gap {_number(diff["known_cash_gap"], signed=True)}{threshold}</p>
+<p>Shared unknowns {shared:,} · {left} only {a:,} · {right} only {b:,}.
+Shared picks cancel in both gaps.</p>"""
+
+
+def sales_details(data, *, archive=False):
+    """Optional disclosure for individual results, independent of the full date means."""
+    a, b, left, right = (("control", "model", "Control", "Model") if archive else
+                         ("price", "order", "Price rank", "Order-aware"))
+    first, second = data[a], data[b]
+    present = ("observed" in first, "observed" in second, "sensitivity" in data["difference"])
+    if not any(present):
+        return ""
+    if not all(present):
+        raise ValueError("Incomplete individual sale evidence")
+    one, two = _sales_column(first, archive), _sales_column(second, archive)
+    gaps = _sensitivity(data, first["observed"], second["observed"], left, right)
+    floors = first["observed"]["unknown"] or second["observed"]["unknown"]
+    if not floors:
+        del one["Missing net must exceed"]
+    rows = "".join(f'<tr><th scope="row">{key}</th><td>{value}</td><td>{two[key]}</td></tr>'
+                   for key, value in one.items())
+    note = (" For a positive total, each list’s missing sales must together exceed its threshold. Equality breaks even."
+            if floors else "")
+    unit = "Cash in minor units." if archive else "Price rises exclude fees and income."
+    return f"""<details class="sales"><summary>Individual sales and missing outcomes</summary>
+<table><caption>Each completed sale counts once. The main table averages dates.</caption>
+<thead><tr><th scope="col">Measure</th><th scope="col">{left}</th><th scope="col">{right}</th></tr></thead>
+<tbody>{rows}</tbody></table>{gaps}
+<p>Wins require positive net cash. Profit factor divides gains by absolute losses. {unit}{note}</p>
+<p>Ranges cover possible outcomes for missing sales and exclude confirmed nonfills.
+They do not predict future results. Only submitted selections count toward the 80% comparison.
+These bounds cannot verify accuracy.</p></details>"""
 
 
 def _result(value, covered, dates, *, rate=False, delta=False):
@@ -127,7 +269,8 @@ def _comparison(data, n, depth, caption):
 <table><caption class="sr">{caption}</caption>
 <thead><tr><th scope="col">Ranking</th><th scope="col">Net cash / date</th><th scope="col">Mean win %</th></tr></thead>
 <tbody>{''.join(rows)}<tr><th scope="row">Difference</th>{cash}{wins}</tr></tbody></table>
-{note}{subset}<details><summary>Sale coverage · {_plural(shared, "shared place")}</summary>{''.join(counts)}</details>"""
+{note}{subset}<details><summary>Sale coverage · {_plural(shared, "shared place")}</summary>{''.join(counts)}</details>
+{sales_details(data)}"""
 
 
 def _period(period, horizon, label, currency):

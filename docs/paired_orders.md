@@ -118,3 +118,65 @@ both costs. Missing dates or cash prevent a pass. Review positional and
 first-place results separately. The comparison cannot promote a model or
 establish forward accuracy. Use the [funded replay](horizons.md) for
 account cash, drawdown and exposure.
+
+## Could missing sales change the answer?
+
+Expand **Individual sales and missing outcomes** on a dashboard card.
+For JSON, start with `swing.released.normal.top_3.overall` inside
+`paired_orders`. Read each side's `observed` and the comparison's
+`difference.sensitivity`. Review later dates, doubled fees and individual
+signal years separately.
+
+### Count sales and dates separately
+
+Suppose a list has three completed sales on Monday, two of them profitable.
+On Tuesday it has one profitable sale, one confirmed refusal and one
+unknown outcome. Three of the four completed sales earned money. The
+observed win rate is 75%. Tuesday still lacks a full list, so the
+equal-date win comparison remains unavailable.
+
+If the unknown order adds one loss the result becomes 3/5. If it adds
+one win the result becomes 4/5. If it never filled the result stays 3/4.
+The possible range is **60% to 80%**. The known refusal cannot contribute
+a sale. The upper bound reaching 80% says nothing about how likely that
+outcome is.
+
+| Field under `observed` | What it counts |
+| --- | --- |
+| `sales`, `wins`, `losses`, `break_even` | Confirmed sales and their net results. A win requires strictly positive cash after fees and settled income. |
+| `rises` | Sales with higher share-adjusted proceeds before fees and income. Dividends can turn a price loss into a net win. Charges can erase a price gain. |
+| `win_bounds_pct`, `rise_bounds_pct` | The lowest and highest possible rates if all unknowns add sales. With no possible sales both limits are unavailable. |
+| `pre_fee_cash`, `charges`, `net_cash` | Observed cash including any settled income, total charges and the remainder. A zero subtotal with no sales is an empty sum. |
+| `mean_net_cash`, `profit_factor` | Net cash per confirmed sale and total gains divided by absolute losses. Without losses, the factor is unavailable. |
+
+For `win_bound_vs_80` and `rise_bound_vs_80`, `upper_below_80` rules out
+80% even if every missing sale succeeded. `lower_at_least_80` means the
+lower bound reaches 80%. `depends_on_missing` marks a range crossing or
+touching the threshold from below. A null result means the comparison is
+unavailable. The check uses exact counts. These ranges capture missing
+outcomes only. They exclude unscored and withheld decisions and cannot
+address sampling uncertainty, repeated testing or future performance.
+
+### Compare the difference in winner counts
+
+The first list is price-ranked and the second is order-aware. Suppose
+the second list has two more confirmed winners. One unknown belongs only
+to the first list, and two belong only to the second. The same missing
+stock on the same date has one outcome in both lists, so it cancels.
+`win_gap_bounds` is **[1, 4] winners**. Another occurrence of that ticker
+on a different date is a separate observation.
+
+The signed `unknown_cash_floor` under `observed` gives the threshold for
+the total missing net cash. With 25 already lost, the missing sales
+must earn **more than 25** to turn the total positive. With 25 already
+earned, they must contribute more than −25. Equality breaks even.
+Under `difference.sensitivity`, compare the missing net cash on the
+second list minus that on the first. The floor is absent if no relevant
+unknowns remain. Use `unknown_cash_floor_exact` for the exact signed
+integer or fraction before rounding. No price is imputed.
+
+The same calculations support [archived rankings](ranking.md). Those
+use submitted minor units. The historical horizon replay uses the study
+currency, rechecks the original decisions before settlement and keeps
+the two cost schedules separate. Neither workflow can certify accuracy
+or authorize a trade.

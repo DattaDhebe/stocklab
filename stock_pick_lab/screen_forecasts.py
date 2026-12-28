@@ -6,7 +6,7 @@ from hashlib import sha256
 
 from .arithmetic import research_arithmetic
 from .economics import HORIZON, _bar_at
-from .evidence import EvidenceMarket, _require
+from .evidence import Evidence, EvidenceMarket, _require
 from .forecast_calendar import window_digest
 from .history import ForecastHistory, _stamp
 from .horizon_model import check_models
@@ -18,10 +18,23 @@ from .study import _calendar_rows
 from .validation import _digest
 
 
-def _inputs(view, history, i):
+def _check_session(view, i):
     _require(isinstance(view, EvidenceMarket) and type(i) is int and i == len(view.sessions) - 1 and i > 0
              and view.as_of == view.sessions[i] and view.evidence.cutoff == view.evidence.standard_decision,
              "Reconstruct the original signal at its scheduled decision")
+
+
+def _inputs(view, history, i):
+    _check_session(view, i)
+    market = view.reproject()
+    stamp = _stamp(market)
+    _require(_stamp(view) == stamp, "Changed screen venue, selector or turnover")
+    return _verified_inputs(market, history, i, stamp)
+
+
+def _verified_inputs(market, history, i, stamp):
+    """Check a freshly projected market against the original decision and receipts."""
+    _check_session(market, i)
     _require(isinstance(history, ForecastHistory) and i in history._schedule and i in history.planned_indexes
              and i in history._records and history._screen_receipts and i in history._screen_receipts
              and type(history._horizon_models) is str, "Expected a recorded horizon screen for this session")
@@ -30,10 +43,8 @@ def _inputs(view, history, i):
     _require(history.study_id == receipt.study_id and history.model_id == receipt.model_id
              and history.horizon_models_id == receipt.models_id and history.horizon_calendar_id == receipt.calendar_id
              and reservation_id == receipt.reservation_id, "Changed model, study, calendar or reservation")
-    market = view.reproject()
-    _require(_stamp(view) == _stamp(market) and _stamp(market)[2:] == history._market[2:],
-             "Changed screen venue, selector or turnover")
-    base = market.at(history.planned_indexes[0] - 1).market(view.min_turnover, selector=view.selector)
+    _require(stamp[2:] == history._market[2:], "Changed screen venue, selector or turnover")
+    base = market.at(history.planned_indexes[0] - 1).market(market.min_turnover, selector=market.selector)
     calendar = _calendar_rows(base, history.horizon_calendar_sessions)
     _require(calendar and len(calendar) == history.horizon_calendar_sessions and _digest(calendar) == receipt.calendar_id
              and window_digest(market, i, through=date.fromisoformat(calendar[-1][0])) == receipt.window_id,
@@ -91,7 +102,22 @@ def _rank(snapshot, saved, receipt, sale_scores):
 @research_arithmetic()
 def screen_forecasts(view: EvidenceMarket, history: ForecastHistory, i: int) -> list[dict]:
     """Include every WATCH row. Explicit abstentions sort last and are never original offers."""
-    market, models, snapshot, saved, receipt = _inputs(view, history, i)
+    return _rows(history, i, _inputs(view, history, i))
+
+
+@research_arithmetic()
+def _screen_at(market: EvidenceMarket, history: ForecastHistory, i: int) -> tuple[EvidenceMarket, list[dict]]:
+    """Restore a clean scheduled view on every pass, including the settlement recheck."""
+    _require(isinstance(market, EvidenceMarket) and type(i) is int and 0 < i < len(market.sessions),
+             "Invalid signal session")
+    source = Evidence(market.evidence._source, market.sessions[i], None)
+    view = source.market(market.min_turnover, selector=market.selector)
+    inputs = _verified_inputs(view, history, i, _stamp(view))
+    return view, _rows(history, i, inputs)
+
+
+def _rows(history, i, inputs):
+    market, models, snapshot, saved, receipt = inputs
     watch = _rank(snapshot, saved, receipt, history.profit_reference is not None)
     signals = market.signal_series(i) if watch else {}
     result = []

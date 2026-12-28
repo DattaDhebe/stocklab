@@ -10,11 +10,13 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+from stock_pick_lab.choice_replay import _freeze
+from stock_pick_lab.economics import _terms
 from stock_pick_lab.evidence import Evidence, _Manifest
 from stock_pick_lab.forecasts import prepare_forecasts, reserve_forecast
-from stock_pick_lab.history import load_forecast_history
+from stock_pick_lab.history import _stamp, load_forecast_history
 from stock_pick_lab.horizons import fictional_models, freeze_horizons
-from stock_pick_lab.screen_forecasts import screen_forecasts
+from stock_pick_lab.screen_forecasts import _screen_at, screen_forecasts
 from stock_pick_lab.snapshot import _record
 from stock_pick_lab.validation import _digest
 from tests.test_evidence import fixture
@@ -61,6 +63,57 @@ class ScreenForecastTests(unittest.TestCase):
 
     def view(self, data=None, index=253):
         return Evidence(_Manifest(data or self.data), self.days[index], None).market(selector="full")
+
+    def test_choice_freeze_rebuilds_signal_once_per_independent_pass(self):
+        terms = {name: _terms(self.tape, None, self.history.study_capital, n)
+                 for n, name in enumerate(("normal", "doubled"), 1)}
+        args = (self.tape, self.history, self.i, terms, ("swing", "positional"))
+        resolved = []
+        resolve = Evidence._resolve
+
+        def count(evidence, indices):
+            if evidence.as_of == self.days[self.i]:
+                resolved.append(evidence)
+            return resolve(evidence, indices)
+
+        with patch.object(Evidence, "_resolve", count):
+            rows, _, pin = _freeze(*args)
+            rows["XNAS:Z"]["horizons"]["swing"].clear()
+            rebuilt, _, checked = _freeze(*args)
+        self.assertEqual(checked, pin)
+        self.assertTrue(rebuilt["XNAS:Z"]["horizons"]["swing"])
+        self.assertEqual(len(resolved), 2)
+        self.assertIsNot(resolved[0], resolved[1])
+
+    def test_public_screen_reprojects_the_caller_and_checks_both_stamps_once(self):
+        view = self.view()
+        expected = screen_forecasts(view, self.history, self.i)
+        view.series.clear()
+        with (patch.object(view, "reproject", wraps=view.reproject) as refresh,
+              patch("stock_pick_lab.screen_forecasts._stamp", wraps=_stamp) as stamps):
+            self.assertEqual(screen_forecasts(view, self.history, self.i), expected)
+        refresh.assert_called_once_with()
+        self.assertEqual(stamps.call_count, 2)
+        checked = [call.args[0] for call in stamps.call_args_list]
+        self.assertIn(view, checked)
+        self.assertIsNot(checked[0], checked[1])
+
+    def test_internal_screen_restores_standard_clock_and_observes_source_changes(self):
+        original = self.view()
+        expected = screen_forecasts(original, self.history, self.i)
+        source = original.evidence._source
+        late = Evidence(source, original.as_of, original.evidence.cutoff + timedelta(seconds=1)).market(selector="full")
+        late.series.clear()
+        view, rows = _screen_at(late, self.history, self.i)
+        self.assertIsNot(view, late)
+        self.assertEqual(view.evidence.cutoff, original.evidence.standard_decision)
+        self.assertEqual(rows, expected)
+        received, revision, (bar, *details) = source.observations[0]
+        source.observations[0] = received, revision, (replace(bar, volume=bar.volume + 1), *details)
+        with self.assertRaisesRegex(ValueError, "Changed signal inputs"):
+            _screen_at(late, self.history, self.i)
+        with self.assertRaisesRegex(ValueError, "Changed screen"):
+            screen_forecasts(original, self.history, self.i)
 
     def test_full_order_and_all_fields_survive_without_files_or_model_disclosure(self):
         view = self.view()

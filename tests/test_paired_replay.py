@@ -9,7 +9,7 @@ from io import StringIO
 from unittest.mock import patch
 
 from tests import test_horizon_replay
-from tests.test_horizon_sale import bar, history, inputs
+from tests.test_horizon_sale import action, bar, history, inputs
 
 
 class PairedReplayTests(unittest.TestCase):
@@ -80,6 +80,43 @@ def settled(data, multiple=1):
 
 
 class SettlementTests(unittest.TestCase):
+    def test_invalid_or_missing_cash_mean_cannot_pass_the_in_sample_check(self):
+        from stock_pick_lab.paired_replay import _assessment
+        for value in (None, float("nan"), float("inf"), -float("inf"), "1", True):
+            with self.subTest(value=value):
+                top = {"all_years_positive": True, "overall": {
+                    k: {"mean_net_cash": value} for k in ("order", "price", "difference")}}
+                period = {"complete_schedule": True, "normal": {"top_3": top}, "doubled": {"top_3": top}}
+                self.assertEqual(_assessment({"released": period, "later": period}), "insufficient_evidence")
+
+    def test_paired_receipt_keeps_cash_income_separate_from_price_across_a_split(self):
+        ticket = {"name": "ticket", "increment": .01, "fixed": .15}
+        fees = {"version": 2, "buy": [ticket], "sell": [ticket],
+                "session": [dict(ticket, name="daily", fixed=.1)]}
+        data = history(cost_bps=0, charges=fees, unit_scale=.01, lot_size=10)
+        bar(data, 0, volume=10500)
+        action(data, 2, kind="split", numerator=2, denominator=1)
+        bar(data, 2, open=50, high=51, low=49, close=50)
+        paid = data["sessions"][202]
+        action(data, 3, kind="dividend", amount=5, pay_date=paid["date"], settled_at=paid["close"])
+        bar(data, 3, open=45, low=44, high=49, close=47)
+        sale, _ = settled(data)
+        self.assertEqual(sale["net"], Fraction("7.401"))
+        self.assertEqual(sale["charges"], Fraction(".5"))
+        self.assertEqual(sale["settled_income"], 10)
+        self.assertEqual(sale["net"] + sale["charges"] - sale["settled_income"], Fraction("-2.099"))
+
+    def test_zero_size_never_converts_an_unknown_cost_or_exit_failure_to_a_refusal(self):
+        from stock_pick_lab.paired_replay import _sale
+        for code in ("exit_volume", "locked", "interrupted_holding", "target_retry_not_yet_known"):
+            with self.subTest(reason=code), self.assertRaises(ValueError):
+                _sale(None, None, None, None, None, {"quantity": 0, "reason": code}, False)
+        for quantity in (False, -1, 0.0):
+            with self.subTest(quantity=quantity), self.assertRaises(ValueError):
+                _sale(None, None, None, None, None, {"quantity": quantity, "reason": "size_below_lot"}, False)
+        sale, reason = _sale(None, None, None, None, None, {"quantity": 0, "reason": "costs_unknown"}, False)
+        self.assertEqual((sale["status"], reason), ("unresolved", "costs_unknown"))
+
     def test_missing_opening_is_unknown_but_observed_refusal_is_a_no_fill(self):
         data = history()
         bar(data, 1, open=115, high=116)
@@ -144,6 +181,13 @@ class PairedDashboardTests(unittest.TestCase):
                         sales = [d["listings"][k][cost] for d in swing["details"] if d["period"] == key
                                  for k in d[arm][:depth]]
                         self.assertEqual(len(sales), stats[arm]["selected_places"])
+                        sold = [s for s in sales if s["status"] == "completed"]
+                        observed = stats[arm]["observed"]
+                        self.assertEqual(len(sold), observed["sales"])
+                        self.assertEqual(sum(s["price_rise"] for s in sold), observed["rises"])
+                        self.assertEqual(sum(s["win"] for s in sold), observed["wins"])
+                        for amount in ("charges", "settled_income", "net_cash"):
+                            self.assertAlmostEqual(sum(s[amount] for s in sold), observed[amount])
                         if all(sale["status"] != "unresolved" for sale in sales):
                             self.assertAlmostEqual(sum(sale["net_cash"] or 0 for sale in sales) / n,
                                                    stats[arm]["mean_net_cash"])

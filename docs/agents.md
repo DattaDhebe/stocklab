@@ -173,6 +173,15 @@ a different exchange or cutoff from the current screen. Try asking
 > doubled costs? Include the number of dates with all sales confirmed.
 > Keep any comparison limited to those dates separate.
 
+For either `review_ranking()` or `replay_horizons().paired_orders`,
+ask the agent to [check the effect of missing outcomes](paired_orders.md#could-missing-sales-change-the-answer).
+
+> Count every confirmed sale, including those on incomplete dates. How
+> many net winners are there, and could the unknown orders bring that
+> fraction to 80%? How many unknown orders do both lists share? Show
+> the range of possible differences in winner counts and the missing
+> cash needed to break even. Give the sample size and limitations.
+
 For a [ranking preview](slot_study.md#preview-a-different-ranking), ask
 how often sorting by projected cash gain changed only the order or
 replaced a name. In `funded.slot_screen[horizon].choices`, compare

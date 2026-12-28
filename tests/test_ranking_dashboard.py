@@ -12,6 +12,22 @@ from tests.test_dashboard import _Page
 from tests.test_ranking import example, unknown
 
 
+def archived_receipts(first):
+    for key, net in (("control", 0), ("model", 20)):
+        first[key]["observed"] = {
+            "sales": 1, "unknown": 1, "wins": int(net > 0), "win_pct": 100 if net else 0,
+            "win_bounds_pct": [50, 100] if net else [0, 50],
+            "rises": None, "rise_pct": None, "rise_bounds_pct": None, "settled_income": None,
+            "net_cash": net, "pre_fee_cash": net + 10, "charges": 10, "mean_net_cash": net,
+            "profit_factor": None, "unknown_cash_floor": -net, "unknown_cash_floor_exact": str(-net),
+        }
+    first["difference"]["sensitivity"] = {
+        "shared_unknown": 0, "first_only_unknown": 1, "second_only_unknown": 1,
+        "known_win_gap": 1, "win_gap_bounds": [0, 2], "known_cash_gap": 20,
+        "unknown_cash_floor": -20, "unknown_cash_floor_exact": "-20",
+    }
+
+
 class RankingDashboardTests(unittest.TestCase):
     def setUp(self):
         folder = TemporaryDirectory()
@@ -30,7 +46,7 @@ class RankingDashboardTests(unittest.TestCase):
 
     def test_same_dates_compare_first_against_control_and_pool(self):
         text = self.render(example())
-        for label in ("XNAS", "synthetic", "First pick", "Up to three", "Normal fees",
+        for label in ("XNAS", "synthetic", "First pick", "Up to three", "Normal fees", "80% net win hypothesis",
                       "Doubled fees", "Eligible pool", "Net cash", "minor units", "Win rate",
                       "2023", "2025", "Model minus control", "Shared picks", "5 of 5"):
             self.assertIn(label, text)
@@ -50,6 +66,37 @@ class RankingDashboardTests(unittest.TestCase):
         self.assertIn("1 of 2 dates", text)
         self.assertIn("+2.00 pp", text)
         self.assertNotIn("-4.75 pp", text)
+
+    def test_archived_cash_thresholds_and_wins_without_invented_price_rises(self):
+        trial = example()
+        for row in trial["rows"][-2:]:
+            unknown(row, "pending")
+            row["maturity"] = "2025-02-13"
+        report = self.review(trial)
+        archived_receipts(report["overall"]["base"]["top_1"])
+        write_ranking_dashboard(report, self.path)
+        html = self.path.read_text(encoding="utf-8")
+        self.assertIn('<details class="sales"><summary>Individual sales and missing outcomes', html)
+        text = " ".join(" ".join(_Page(html).text).split())
+        for label in ("Control Model", "Net wins 0 of 1", "Possible win rate 0.00% to 50.00% 50.00% to 100.00%",
+                      "Recorded net 0.00 +20.00", "Profit factor Unavailable Unavailable",
+                      "Missing net must exceed 0.00 -20.00", "Known win count gap +1", "Possible gap 0 to +2",
+                      "Known cash gap +20.00", "Unmatched net gap must exceed -20.00"):
+            self.assertIn(label, text)
+        self.assertNotIn("Price rises", text)
+        self.assertNotIn("Settled income", text)
+
+    def test_legacy_report_omits_optional_sales(self):
+        report = self.review(example())
+        for key in ("base", "double"):
+            for depth in ("top_1", "top_3"):
+                picks = report["overall"][key][depth]
+                for arm in ("control", "model"):
+                    picks[arm].pop("observed", None)
+                picks["difference"].pop("sensitivity", None)
+        write_ranking_dashboard(report, self.path)
+        html = self.path.read_text(encoding="utf-8")
+        self.assertNotIn("Individual sales and missing outcomes", html)
 
     def test_shared_unresolved_sale_keeps_cash_gap_but_suppresses_return(self):
         trial = example()
