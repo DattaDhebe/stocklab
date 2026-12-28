@@ -63,6 +63,20 @@ class PurchaseChecksTests(unittest.TestCase):
             holding.assert_not_called()
             sale.assert_not_called()
 
+    def test_risk_recovery_cannot_turn_damaged_refusals_into_verified_sales(self):
+        history = self.check["entry_history"]
+        decision = history["steps"][0]
+        refusal = {key: value for key, value in decision.items() if key != "accepted"}
+        refusal.update(id="waiting", kind="quote_refusal", event_at=None, received_at=None, replaced_at=None)
+        for source in ("steps", "decisions"):
+            history[source].append(deepcopy(refusal))
+        self.assertEqual(self.case.audit()["price"]["wins"], 1)
+        for field in ("observed_at", "received_at"):
+            for source in ("steps", "decisions"):
+                history[source][-1] = dict(refusal, **{field: "damaged"})
+            with self.subTest(field=field):
+                self.case.unavailable("purchase_unverified")
+
     def test_volume_details_do_not_conflate_the_approval_with_required_shares(self):
         automatic(self.check, 100)
         for reading in (None, 99, 100):

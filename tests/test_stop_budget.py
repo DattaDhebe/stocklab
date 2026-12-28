@@ -12,7 +12,7 @@ from stock_pick_lab.evidence import Evidence, _Manifest
 from stock_pick_lab.portfolio_risk import review_risk
 from tests.test_evidence import fixture
 from tests.test_portfolio_risk import account, snapshot
-from tests.test_quotes import SESSION
+from tests.test_quotes import SESSION, stamp
 
 _OTHER = {"ticker": "XNAS:NEW", "issuer": "GROVE"}
 
@@ -51,6 +51,66 @@ class StopBudgetTests(unittest.TestCase):
         market = Evidence(_Manifest(self.source), SESSION, cutoff).market()
         self.path.write_text(json.dumps(data) if isinstance(data, dict) else data, encoding="utf-8")
         return review_risk(market, self.path, prior_risk_id=prior)
+
+    def test_incomplete_pair_keeps_the_other_trade_clock_across_restart(self):
+        for retained, damaged in (("primary", "secondary"), ("secondary", "primary")):
+            for issue in ("missing", "duplicate", "wrong_issuer", "late_receipt"):
+                with self.subTest(retained=retained, issue=issue):
+                    first, last = _pair(-3), _pair(0)
+                    quotes = first[damaged]["quotes"]
+                    if issue == "missing":
+                        quotes.pop()
+                    elif issue == "duplicate":
+                        quotes.append(quotes[-1].copy())
+                    elif issue == "wrong_issuer":
+                        quotes[-1]["issuer"] = "ANOTHER"
+                    else:
+                        quotes[-1]["received_at"] = stamp(0)
+                    saved = self.review(_book(first))
+                    earlier = saved["reviews"][0]
+                    self.assertEqual(earlier["entry_check"], "proposal_unavailable")
+                    self.assertNotIn("proposal", earlier[retained])
+                    for event in (stamp(-4), stamp(-3), "2025-01-05T11:59:57-05:00"):
+                        last[retained]["quotes"][-1]["event_at"] = event
+                        with self.assertRaisesRegex(ValueError, "advance its event"):
+                            self.review(_book(first, last), saved["risk_id"])
+                    # A new trade can be compared. A later receipt alone cannot help.
+                    last[retained]["quotes"][-1]["event_at"] = stamp(-3, 1)
+                    result = self.review(_book(first, last), saved["risk_id"])
+                    self.assertEqual(result["reviews"][0], earlier)
+                    self.assertGreater(result["reviews"][1]["joint_quantity"], 0)
+
+    def test_held_trade_clock_survives_multiple_missing_reports(self):
+        for retained, missing in (("primary", "secondary"), ("secondary", "primary")):
+            first, mid, final = _pair(-10), _pair(-5), _pair(0)
+            first[missing]["quotes"].pop(0)
+            mid[missing]["quotes"].pop(0)
+            final[retained]["quotes"][0]["event_at"] = stamp(-5)
+            with self.subTest(side=retained), self.assertRaisesRegex(ValueError, "advance its event"):
+                self.review(_book(first, mid, final))
+            final[retained]["quotes"][0]["event_at"] = stamp(-4)
+            result = self.review(_book(first, mid, final))
+            self.assertIsNone(result["reviews"][0][retained])
+            self.assertEqual(result["status"], "withheld")
+
+    def test_unrelated_or_invalid_marks_do_not_advance_the_requested_trade(self):
+        for issue in ("wrong_issuer", "ambiguous", "future", "outside_report", "missing_event"):
+            first, last = _pair(-3), _pair(0)
+            quotes = first["secondary"]["quotes"]
+            if issue == "wrong_issuer":
+                quotes[-1]["issuer"] = "ELSE"
+            elif issue == "ambiguous":
+                quotes.append(dict(quotes[-1], price=41))
+            elif issue == "future":
+                quotes[-1]["event_at"] = stamp(2)
+            elif issue == "outside_report":
+                quotes[-1]["received_at"] = stamp(0)
+            else:
+                del quotes[-1]["event_at"]
+            last["secondary"]["quotes"][-1]["event_at"] = stamp(-3)
+            with self.subTest(issue=issue):
+                result = self.review(_book(first, last))
+                self.assertGreater(result["reviews"][-1]["joint_quantity"], 0)
 
     def test_later_cutoff_cannot_repair_a_missed_action_review(self):
         session = self.source["sessions"][0]

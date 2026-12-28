@@ -177,6 +177,88 @@ class EntryHistoryTests(unittest.TestCase):
         self.assertEqual(row["entry_history"]["matched"], 1)
         self.assertEqual(row["entry_history"]["last_consumed_at"], stamp(1))
 
+    def test_replacement_trade_and_delivery_each_consume_their_own_instant(self):
+        for version in (1, 2):
+            for field in ("replacement_event_at", "replacement_received_at"):
+                with self.subTest(version=version, field=field):
+                    data = restored(version, (-1, 0))
+                    history = data["proposal"]["entry_history"]
+                    refusal = record(data, "quote_refusal", replacement_event_at=None, replacement_received_at=None)
+                    refusal[field] = stamp(-1)
+                    history["decisions"].append(refusal)
+                    first, later = self.review(data)["reviews"]
+                    self.withheld(first, "entry_quote_consumed")
+                    self.assertEqual(first["entry_history"]["last_consumed_at"], stamp(-1))
+                    self.assertNotIn("malformed_clocks", first["entry_history"])
+                    self.assertIn("proposal", later["primary"])
+
+    def test_damaged_refusal_requires_both_trades_after_the_first_comparison(self):
+        for field, damaged in (("observed_at", None), ("received_at", "broken"), ("event_at", []),
+                               ("replaced_at", 1), ("replacement_event_at", {}),
+                               ("replacement_received_at", "2025-01-05T16:59:30-00:00")):
+            with self.subTest(field=field):
+                data = restored(times=(-20, -15, 0))
+                history = data["proposal"]["entry_history"]
+                history["recovered_at"] = stamp(-40)
+                refusal = record(data, "quote_refusal", observed_at=stamp(-18), replacement_event_at=stamp(-24),
+                                 replacement_received_at=stamp(-22))
+                refusal[field] = damaged
+                history["steps"].append(refusal)
+                first, tie, later = self.review(data)["reviews"]
+                for row in (first, tie):
+                    self.withheld(row, "entry_quote_consumed")
+                    self.assertEqual(row["entry_history"]["last_consumed_at"], first["compared_at"])
+                    self.assertEqual(row["entry_history"]["malformed_clocks"], 1)
+                self.assertGreater(later["joint_quantity"], 0)
+                self.assertFalse(later["entry_history"]["replayed_quote"])
+
+    def test_damaged_copies_keep_the_other_clocks_and_preserve_conflicts(self):
+        data = restored(times=(-20, 0))
+        history = data["proposal"]["entry_history"]
+        history["recovered_at"] = stamp(-40)
+        refusal = record(data, "quote_refusal", replacement_event_at=stamp(-21), replacement_received_at="bad")
+        history["steps"].append(refusal)
+        history["decisions"].append(dict(refusal, received_at="damaged", replacement_received_at=stamp(-18)))
+        reviewed = self.review(data)
+        first, later = reviewed["reviews"]
+        self.assertEqual(first["entry_history"]["malformed_clocks"], 2)
+        self.assertEqual(first["entry_history"]["matched"], 1)
+        self.assertGreater(later["joint_quantity"], 0)
+        refusal["replacement_event_at"] = stamp(-21).replace("+00:00", ".000000001Z")
+        with self.assertRaises(ValueError):
+            self.review(data, reviewed["risk_id"])
+        for row in self.review(data)["reviews"]:
+            self.withheld(row, "entry_history_conflict")
+
+    def test_damaged_refusal_cannot_erase_a_stop_or_delay_another_proposal(self):
+        data = restored()
+        history = data["proposal"]["entry_history"]
+        refused = record(data, "quote_refusal", observed_at="damaged", replaced_at=stamp(1))
+        history["decisions"].append(dict(refused, proposal_id="unrelated"))
+        row = self.review(data)["reviews"][0]
+        self.assertGreater(row["joint_quantity"], 0)
+        self.assertIsNone(row["entry_history"]["last_consumed_at"])
+        self.assertNotIn("malformed_clocks", row["entry_history"])
+        history["steps"].append(refused)
+        data["snapshots"] = [_pair(held=90)]
+        row = self.review(data)["reviews"][0]
+        self.assertEqual(row["entry_check"], "suspended")
+        self.assertTrue(row["primary"]["positions"][0]["stop_reached"])
+        self.assertEqual(row["entry_history"]["malformed_clocks"], 1)
+
+    def test_refusal_recovery_does_not_waive_cutoff_schema_identity_or_decision_checks(self):
+        data = restored()
+        history = data["proposal"]["entry_history"]
+        refused = record(data, "quote_refusal", event_at="damaged")
+        future = stamp(5).replace("+00:00", ".000000001Z")
+        for invalid in (dict(refused, received_at=future), dict(refused, observed_at=future),
+                        dict(refused, replacement_event_at=future, replacement_received_at=None),
+                        dict(refused, replacement_event_at=stamp(-12)), dict(refused, issuer="OTHER"),
+                        record(data, "approval", observed_at="bad"), record(data, "release", observed_at=None)):
+            history["steps"] = [invalid]
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                self.review(data)
+
     def test_future_records_wrong_identity_and_untyped_flags_are_invalid(self):
         for changes in ({"issuer": "OTHER"}, {"ticker": "XNAS:ELSE"}, {"accepted": 1}, {"kind": "unknown"},
                         {"observed_at": stamp(6)}, {"observed_at": "2025-01-05T16:59:59-00:00"}, {"extra": 1}):

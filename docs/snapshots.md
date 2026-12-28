@@ -78,10 +78,10 @@ fictional screen and compares its calculation code with the saved wheel.
 
 ```sh
 python -m pip wheel --no-deps --wheel-dir dist .
-python -m pip install --force-reinstall --no-deps dist/stock_pick_lab-0.2.0-py3-none-any.whl
+python -m pip install --force-reinstall --no-deps dist/stock_pick_lab-0.3.0.dev0-py3-none-any.whl
 stock-pick-lab demo --format evidence --market us --output practice.evidence.json
 stock-pick-lab capture --evidence practice.evidence.json --as-of 2025-12-24 --selector full --output practice.snapshot.json
-stock-pick-lab verify-release --record practice.snapshot.json --wheel dist/stock_pick_lab-0.2.0-py3-none-any.whl
+stock-pick-lab verify-release --record practice.snapshot.json --wheel dist/stock_pick_lab-0.3.0.dev0-py3-none-any.whl
 ```
 
 Use the wheel filename for your version. The install command assumes

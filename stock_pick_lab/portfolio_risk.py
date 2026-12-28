@@ -208,7 +208,7 @@ def _balance(data, prices, peak, scale, proposal_available):
     return result, peak
 
 
-def _observations(pair, requested, clocks, holdings, problems, proposal_problems):
+def _observations(pair, requested, holdings, problems, proposal_problems):
     _require({r["ticker"]: r["issuer"] for r in pair["rows"]} == requested,
              "Cover exactly the frozen positions and any proposal")
     protection = {}
@@ -233,9 +233,6 @@ def _observations(pair, requested, clocks, holdings, problems, proposal_problems
             if not mark["event_at"]:
                 reasons.append(f"{ticker}/{side}_event_unknown")
                 continue
-            key, instant = (ticker, side), _clock(mark["event_at"])
-            _require(key not in clocks or instant > clocks[key], "Each quote must advance its event time")
-            clocks[key] = instant
             prices[side][ticker] = Decimal(mark["price"])
     return prices, protection
 
@@ -292,7 +289,8 @@ def _review(market, data, prior_risk_id):
     require_review = proposal.get("require_entry_review", False)
     history = None
     if "entry_history" in proposal:
-        history = EntryHistory(proposal, _clock(data["snapshots"][0]["compared_at"]), sizing=bool(fees))
+        history = EntryHistory(proposal, _clock(data["snapshots"][0]["compared_at"]),
+                               sizing=bool(fees), recover_refusals=True)
         # Pin the complete input but do not publish raw retained decisions or IDs.
         terms["proposal"] = {k: v for k, v in proposal.items() if k != "entry_history"}
     volume = ProposalVolume(proposal, history, session) if fees and proposal else None
@@ -311,7 +309,8 @@ def _review(market, data, prior_risk_id):
         plain, sizes, bars = trades.split(snapshot) if trades else (snapshot, {}, [])
         if volume:
             plain, readings = volume.split(plain)
-        pair = _compare(plain, market, threshold)
+        events = {}
+        pair = _compare(plain, market, threshold, event_times=events)
         _require(snapshot["synthetic"] == data["synthetic"], "Use consistent simulation labels")
         compared = _clock(pair["compared_at"])
         _require(previous is None or compared > previous, "Comparison times must strictly increase")
@@ -319,6 +318,9 @@ def _review(market, data, prior_risk_id):
         labels = tuple(pair["reports"][side]["source_id"] for side in _SIDES)
         _require(sources is None or labels == sources, "Keep both quote sources in their original roles")
         sources = labels
+        for key, instant in events.items():
+            _require(key not in clocks or instant > clocks[key], "Each quote must advance its event time")
+        clocks.update(events)
         levels = {item["ticker"]: item["protection"] for item in snapshot["listings"] if "protection" in item}
         _require(original_levels is None or levels == original_levels, "Keep carried protection terms unchanged")
         original_levels = levels
@@ -355,7 +357,7 @@ def _review(market, data, prior_risk_id):
                     if ticker in levels and any((ticker, side) in invalid for side in _SIDES):
                         unavailable = {**row, "status": "withheld"}
                         row["protection"] = _Protection(market, compared).audit(unavailable, levels[ticker])
-        prices, protection = _observations(pair, requested, clocks, holdings, reasons, proposal_reasons)
+        prices, protection = _observations(pair, requested, holdings, reasons, proposal_reasons)
         if quote_open is not None:
             # A later receipt cannot move a quote event into the proposal window.
             for side in _SIDES:

@@ -10,6 +10,7 @@ _HEADER = {"proposal_id", "recovered_at", "last_consumed_at", "steps", "decision
 _COMMON = {"proposal_id", "id", "ticker", "issuer", "kind", "observed_at"}
 _TERMINAL = ("rejection", "release", "cancellation", "expiry", "supersession", "fill")
 _QUOTE_CLOCKS = ("event_at", "received_at", "replaced_at")
+_REPLACEMENT_CLOCKS = ("replacement_event_at", "replacement_received_at")
 
 
 @dataclass(frozen=True)
@@ -19,6 +20,7 @@ class _Decision:
     clocks: dict
     automatic: bool
     volume: int | None
+    malformed: int = 0
 
     def conflicts(self, other):
         return (self.kind != other.kind or self.accepted != other.accepted
@@ -32,16 +34,38 @@ def session_volume(value):
     return value
 
 
+def _available(instant, cutoff):
+    _require(cutoff is None or instant <= (cutoff, ""), "Entry history must be available by the first comparison")
+    return instant
+
+
 def _instant(text, cutoff=None):
     _require(type(text) is str and len(text) <= 64 and not text.endswith("-00:00"),
              "Expected a proposal time with known UTC offset")
     value = parse_receipt(text)
     instant = (value.floor, value.remainder) if isinstance(value, PreciseReceipt) else (value, "")
-    _require(cutoff is None or instant <= (cutoff, ""), "Entry history must be available by the first comparison")
-    return instant
+    return _available(instant, cutoff)
 
 
-def _records(rows, proposal, key, cutoff, sizing):
+def _refusal_clocks(row, cutoff, recover):
+    """Read each retained time independently. A valid future time always invalidates the input."""
+    clocks, malformed = {}, 0
+    for field in ("observed_at", *_QUOTE_CLOCKS, *_REPLACEMENT_CLOCKS):
+        text = row.get(field)
+        if field != "observed_at" and text is None:
+            continue
+        try:
+            instant = _instant(text)
+        except ValueError:
+            if not recover:
+                raise
+            malformed += 1
+        else:
+            clocks[field] = _available(instant, cutoff)
+    return clocks, malformed
+
+
+def _records(rows, proposal, key, cutoff, sizing, *, recover_refusals=False):
     """Each source may omit an event. Keep only records for the requested proposal."""
     records, seen = {}, set()
     for row in rows:
@@ -50,6 +74,8 @@ def _records(rows, proposal, key, cutoff, sizing):
         quote = kind == "quote_refusal"
         automatic = "approval_quote" in row
         fields = _COMMON | (set(_QUOTE_CLOCKS) if quote else {"accepted"})
+        if quote and recover_refusals and "replacement_event_at" in row:
+            fields.update(_REPLACEMENT_CLOCKS)
         if automatic:
             _require(sizing and kind == "approval" and row.get("accepted") is True,
                      "Only an accepted sizing approval can supply a quote")
@@ -64,7 +90,10 @@ def _records(rows, proposal, key, cutoff, sizing):
         _require(type(ticker) is str and ticker.count(":") == 1 and ":".join(_identity(*ticker.split(":"))) == ticker,
                  "Use an exchange-qualified proposal ticker")
         issuer = _label(row["issuer"])
-        clocks = {"observed_at": _instant(row["observed_at"], cutoff)}
+        if quote:
+            clocks, malformed = _refusal_clocks(row, cutoff, recover_refusals)
+        else:
+            clocks, malformed = {"observed_at": _instant(row["observed_at"], cutoff)}, 0
         volume = None
         if automatic:
             saved = row["approval_quote"]
@@ -74,21 +103,17 @@ def _records(rows, proposal, key, cutoff, sizing):
             clocks.update((k, _instant(saved[k], cutoff)) for k in ("event_at", "received_at"))
             _require(clocks["event_at"] <= clocks["received_at"] <= clocks["observed_at"],
                      "Approval quote unavailable at the decision")
-        if quote:
-            # A rejected quote may itself have inconsistent clocks. Every
-            # surviving stamp matters even if its evaluation was lost.
-            clocks.update((k, _instant(row[k], cutoff)) for k in _QUOTE_CLOCKS if row[k] is not None)
         if owner == key:
             _require((ticker, issuer) == (proposal["ticker"], proposal["issuer"]),
                      "Entry history conflicts with the proposed listing")
-            records[event] = _Decision(kind, row.get("accepted"), clocks, automatic, volume)
+            records[event] = _Decision(kind, row.get("accepted"), clocks, automatic, volume, malformed)
     return records
 
 
 class EntryHistory:
     """A proposal cannot be revived by a later approval or a replayed mark."""
 
-    def __init__(self, proposal, cutoff, *, sizing=False):
+    def __init__(self, proposal, cutoff, *, sizing=False, recover_refusals=False):
         data = proposal["entry_history"]
         _require(type(data) is dict and data.keys() == _HEADER
                  and all(type(data[k]) is list for k in ("steps", "decisions"))
@@ -96,7 +121,8 @@ class EntryHistory:
         key = _label(data["proposal_id"])
         recovery = _instant(data["recovered_at"], cutoff)
         marker = data["last_consumed_at"]
-        steps, decisions = (_records(data[k], proposal, key, cutoff, sizing) for k in ("steps", "decisions"))
+        steps, decisions = (_records(data[k], proposal, key, cutoff, sizing, recover_refusals=recover_refusals)
+                            for k in ("steps", "decisions"))
         self._records = {"steps": steps, "decisions": decisions}
         conflicts = 0
         self.approvals = []
@@ -117,6 +143,10 @@ class EntryHistory:
         self.unconfirmed = any((steps.get(k) or decisions[k]).automatic for k in steps.keys() ^ decisions.keys())
         events = [r.clocks["event_at"] for r in claims if r.automatic]
         self.has_approval_quote = bool(events)
+        if malformed := sum(r.malformed for r in claims):
+            # Recovery can restrict a sizing check. It cannot supply evidence for a purchase.
+            self.counts["malformed_clocks"] = malformed
+            events.append((cutoff, ""))
         self.through = None
         self.last = None
         if marker is not None or any(r.kind == "quote_refusal" for r in claims):

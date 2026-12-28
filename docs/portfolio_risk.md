@@ -310,8 +310,13 @@ receive their ordinary loss and protection checks.
 Each snapshot must request exactly the held listings plus any separate
 proposal. Include the same simulation flag in the book and the snapshots.
 Both reports need a recent exchange event for each valued listing.
-Advance event times for each source and stock. Each quote passes the
-usual issuer, calendar, freshness and gap checks at its comparison time.
+Advance event times for each source and stock. If one report omits a
+stock or supplies conflicting quotes, a valid trade in the other report
+still counts for sequence checks. Both prices stay withheld for that
+pair. For example, if the first source reports a trade at 10:03 and the
+second source omits the listing, the next first-source trade must be
+later than 10:03. A new receipt for the same trade fails the review.
+Each quote passes the usual issuer, calendar, freshness and gap checks.
 The session decision must also have a reviewed action inventory.
 A later inspection cannot repair a review that missed that decision.
 An unresolved opening adjustment prevents valuation. This is a
@@ -462,10 +467,13 @@ Use offset timestamps no later than the first comparison. Fractional
 seconds beyond microseconds are preserved.
 
 - For `quote_refusal`, supply all three quote clocks with `null` for
-  missing values. A refusal in either list or a saved `last_consumed_at`
-  requires both trades to be strictly later than recovery, the saved
-  time and all retained clocks for this proposal. A later report of the
-  same trade cannot clear the restriction.
+  missing values. If the replacement quote has separate trade and
+  delivery times, include both `replacement_event_at` and
+  `replacement_received_at` alongside `replaced_at`. Either value may be
+  `null`. A refusal in either list or a saved `last_consumed_at` requires
+  both trades to be strictly later than recovery, the saved time and all
+  retained clocks for this proposal. A later report of the same trade
+  cannot clear the restriction.
 - For other kinds, replace the three quote clocks with the boolean
   `accepted`. An accepted `rejection`, `release`, `cancellation`, `expiry`,
   `supersession` or `fill` closes this proposal. A failed attempt leaves it
@@ -478,6 +486,27 @@ and closed proposals withhold sizing for the entire review. Records
 for other proposal IDs cannot close this proposal. The risk ID covers
 the supplied history, including records omitted from the report.
 An event missing from both lists and all saved clocks cannot be recovered.
+
+### Review a damaged refusal
+
+For a risk review, a damaged timestamp in a refusal leaves the other
+timestamps usable. The report adds `entry_history.malformed_clocks` only
+when such damage occurs for this proposal. It counts unreadable values
+in each copy, including a missing observation supplied as `null`. The
+first comparison then sets a minimum cutoff for both quote sources.
+Older trades and exact ties cannot support sizing. A later pair can
+still be checked against the ordinary limits. Holding values and
+confirmed loss limits remain visible.
+
+For example, change the UK refusal's `observed_at` to `null` and repeat
+the review. Check the first comparison time against `last_consumed_at`.
+The malformed count is one, even though the trade and receipt times
+survived. A valid time after the first comparison still invalidates
+the input. Conflicting timestamps still block the proposal. This
+recovery applies only to refusals in `review-risk`. Approval and closing
+decisions still require valid observations. [Purchase verification](sale_chain.md)
+keeps its strict receipt format and cannot use a damaged refusal to
+grade a sale.
 
 ### Check session volume after an approval
 

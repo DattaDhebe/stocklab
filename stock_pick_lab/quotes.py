@@ -251,7 +251,8 @@ class _Protection:
         }
 
 
-def _compare(data, market, threshold):
+def _compare(data, market, threshold, *, event_times=None):
+    """Keep individually usable trade times separate from the public paired prices."""
     _require(isinstance(data, dict) and data.keys() == _HEADER and type(data["format"]) is int
              and data["format"] == 1 and type(data["synthetic"]) is bool, "Expected a version 1 quote comparison")
     source = market.evidence._source
@@ -292,11 +293,21 @@ def _compare(data, market, threshold):
             reasons.append("listing_ineligible")
         if not session.valid_at(compared):
             reasons.append("calendar_unavailable")
-        a = _match("primary", primary, ticker, issuer, session, compared, reasons)
-        b = _match("secondary", secondary, ticker, issuer, session, compared, reasons)
+        eligible = not reasons
+        marks = {}
+        for side, report in (("primary", primary), ("secondary", secondary)):
+            issues = []
+            mark = _match(side, report, ticker, issuer, session, compared, issues)
+            # A bad counterpart cannot make a valid trade new again. Neither
+            # a disputed identity nor a receipt alone can establish a trade.
+            if event_times is not None and eligible and not issues and mark and mark["event_at"]:
+                event_times[ticker, side] = _clock(mark["event_at"])
+            marks[side] = mark
+            reasons.extend(issues)
         row = {"ticker": ticker, "issuer": issuer, "status": "withheld", "reasons": reasons,
                "primary": None, "secondary": None, "gap_pct": None}
         if not reasons:
+            a, b = marks["primary"], marks["secondary"]
             first, second = Fraction(a["price"]), Fraction(b["price"])
             gap = abs(second - first) * 100 / first
             status = "within_tolerance" if gap <= limit else "discrepancy"
