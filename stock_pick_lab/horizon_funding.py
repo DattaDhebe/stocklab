@@ -1,5 +1,6 @@
 """Shared-capital counterfactuals at the exchange's original decision times."""
 
+from bisect import bisect_left
 from dataclasses import dataclass, replace
 from datetime import date
 from fractions import Fraction
@@ -173,9 +174,31 @@ def _cohorts(days, schedule, split):
             "later": tuple(i for i in schedule if days[i] >= split)}
 
 
+def _released_schedule(days, schedule, lengths, before):
+    """Reserve only complete planned windows, irrespective of the observed exit."""
+    _require(all(type(i) is int and 0 <= i < len(days) for i in schedule)
+             and all(a < b for a, b in pairwise(schedule)),
+             "Expected the original ordered schedule inside the release calendar")
+    _require(type(before) is date and days[schedule[0]] < before <= days[-1],
+             "Choose a release boundary after the first signal and within the original calendar")
+    end = bisect_left(days, before) - 1
+    prior = tuple(i for i in schedule if i <= end)
+    eligible = {}
+    counts = {}
+    for name, length in lengths.items():
+        indexes = tuple(i for i in prior if i + length <= end)
+        counts[name] = {"eligible_dates": len(indexes), "excluded_dates": len(schedule) - len(indexes),
+                        "crossing_dates": len(prior) - len(indexes), "later_dates": len(schedule) - len(prior),
+                        "unavailable": None if indexes else "no_full_windows"}
+        if indexes:
+            eligible[name] = indexes
+    return end, eligible, counts
+
+
 class _Pair:
     def __init__(self, days, cohort, indexes, horizon, length, costs, terms, capital, scenario, notices, detail,
-                 methods, quantity_pools, first_year, order_review=False, dependence=False, *, stress_study=False):
+                 methods, quantity_pools, first_year, order_review=False, dependence=False, *, stress_study=False,
+                 through=None):
         allocation, stop, review = scenario
         self.settings = {"cohort": cohort, "horizon": horizon, "costs": costs, "allocation": allocation,
                          "stop": stop, "review": review, "first_signal": str(days[indexes[0]]),
@@ -183,6 +206,9 @@ class _Pair:
         self.indexes = frozenset(indexes)
         self.first = indexes[0]
         self.end = indexes[-1] + length
+        if through is not None:
+            _require(self.end <= through < len(days), "A release account must allow its last full window")
+            self.end = through
         self.length = length
         self.due = days[self.end] if self.end < len(days) else None
         self.benchmark = replace(terms, benchmark_gross=capital) if terms.charges else terms
@@ -452,7 +478,7 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
                      rsi_momentum=False, positive_feedback=False, quantity_pools=None, opening_cap=False,
                      forecast_deviation=False, training_spacing=False, gross_correction=False, order_review=False,
                      account_dependence=False, stop_correction=False, recency=False, market_filter=False,
-                     breadth_gap=False, slot_history=None):
+                     breadth_gap=False, slot_history=None, release_before: date | None = None):
     """Replay original and confirmed batches with optional alternative accounts."""
     _require(isinstance(options, FundingOptions) and schedule, "Expected a planned funded comparison")
     _require(type(peer_momentum) is bool, "Expected an explicit peer momentum flag")
@@ -522,19 +548,28 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
                  "Expected a strictly increasing market schedule with a previous session")
     if original_span is not None:
         days = days[:schedule[0] + original_span]
+    if release_before is not None:
+        end, eligible, counts = _released_schedule(days, schedule, lengths, release_before)
     cohorts = _cohorts(days, schedule, options.split_on)
     scheduled = frozenset(schedule)
     notices, active = _notices(market, options.notices)
     primary = (options.allocation, options.stop, options.review if options.notices else "none")
     variants = list(product(_ALLOCATIONS, _STOPS, active)) if options.grid else [primary]
     initial = _decimal(capital)
-    pairs = [
-        _Pair(days, group, dates, name, length, cost, model, initial, variant, active[variant[2]],
-              detail_limit if variant == primary else 0, methods, quantity_pools, days[schedule[0]].year,
-              order_review, account_dependence and variant[0] == "rank", stress_study=slots is not None)
-        for group, dates in cohorts.items() for name, length in lengths.items()
-        for cost, model in terms.items() for variant in variants
-    ]
+
+    def new_pairs(group, name, indexes, through=None):
+        return [
+            _Pair(days, group, indexes, name, lengths[name], cost, model, initial, variant, active[variant[2]],
+                  detail_limit if variant == primary else 0, methods, quantity_pools, days[schedule[0]].year,
+                  order_review, account_dependence and variant[0] == "rank", stress_study=slots is not None,
+                  through=through)
+            for cost, model in terms.items() for variant in variants
+        ]
+
+    pairs = [p for group, dates in cohorts.items() for name in lengths for p in new_pairs(group, name, dates)]
+    released = []
+    if release_before is not None:
+        released = [p for name, indexes in eligible.items() for p in new_pairs("released", name, indexes, end)]
     cost_history = CostHistory(pairs) if slots is not None else None
     runs = list(pairs)
     if account_dependence:
@@ -553,7 +588,8 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
                 for cost, model in terms.items()
             )
         audit = Dependence(market, days, offers, schedule, notices, detail_limit)
-    last = min(len(market.sessions), len(days), max(pair.end for pair in runs) + 1)
+    timeline = runs + released
+    last = min(len(market.sessions), len(days), max(pair.end for pair in timeline) + 1)
     mature = len(_mature_sessions(market))
     for i in range(schedule[0], last):
         # Project once for all portfolios and discard after this session.
@@ -585,7 +621,9 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
                                      quantity_model, opening_cap, forecast_deviation, training_spacing,
                                      days[i] if gross_correction else None, stop_correction, recency, breadth_digest)
         cache = {}
-        for pair in runs:
+        # Suppress a partial final close for the release study. Its books never
+        # contribute to the original signal cohorts or dependence analysis.
+        for pair in timeline if i < mature else runs:
             if pair.first <= i <= pair.end:
                 name = pair.settings["horizon"]
                 pair.step(i, view, offers[name], periods[name], opened, cache, observation, selections.get(name))
@@ -643,6 +681,18 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
     }
     if account_dependence:
         report["account_dependence"] = dependence
+    if release_before is not None:
+        cases = [pair.report() for pair in released]
+        if quantity_model:
+            attach_stress(released, cases)
+        if opening_cap:
+            attach_refusals(released, cases)
+        report["release_review"] = {
+            "before": str(release_before), "through": str(days[end]), "horizons": counts, "scenarios": cases,
+            "initial_cash": capital, "currency": market.evidence.currency,
+            "notice_input_supplied": options.notices is not None,
+            "verified_accuracy": False, "automatic_promotion": False, "trading_authority": False,
+        }
     if peer_momentum:
         report["peer_momentum"] = True
     if peer_momentum or recover_sales or market_filter or slots is not None:

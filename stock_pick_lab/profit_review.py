@@ -210,11 +210,14 @@ def _verdict(reports, first):
 class ProfitReview:
     """Separate diagnostics for a fixed offer list. Never supply labels to the original model."""
 
-    def __init__(self, first_year, limit, *, retry=False):
+    def __init__(self, first_year, limit, *, retry=False, release_before=None):
         self.first = first_year
         self.retry = retry
         self.fits = {name: ExitLearning() for name in _COSTS}
         self.metrics = {name: ExitMetrics(first_year) for name in _COSTS}
+        self._before = release_before
+        if release_before is not None:
+            self._separate = {group: {k: ExitMetrics(first_year) for k in _COSTS} for group in ("released", "later")}
         self.details = deque(maxlen=limit)
         self.digests = []
         self.reasons = {name: Counter() for name in _COSTS}
@@ -276,8 +279,17 @@ class ProfitReview:
                  "Missing original profit review terminal")
         for name in _COSTS:
             self.metrics[name].add(self._day, self.rows[name])
+            if self._before is not None and (terminal < self._before or self._day >= self._before):
+                group = "released" if terminal < self._before else "later"
+                self._separate[group][name].add(self._day, self.rows[name])
             self.fits[name].observe(terminal, self.pairs[name])
         self._day = None
+
+    def release_scores(self):
+        """Reuse frozen decisions and outcomes without restarting annual training at the split."""
+        _require(self._before is not None and self._day is None, "Complete the scheduled release study")
+        return {group: {k: sample.report()["all"] for k, sample in costs.items()}
+                for group, costs in self._separate.items()}
 
     def report(self):
         _require(self._day is None, "Complete all exit comparisons first")

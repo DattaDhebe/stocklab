@@ -110,6 +110,7 @@ def _followup(schedule, days, terminal):
     deadline = opening - BUFFER if opening else None
     return {
         "decision_utc": decision.isoformat(),
+        **schedule[days[terminal]].history_clocks(),
         "next_open_utc": opening.isoformat() if opening else None,
         "complete_before_utc": deadline.isoformat() if deadline else None,
         "time_available": decision < deadline if deadline else None,
@@ -173,6 +174,7 @@ def forecast_calendar(market, *, plan=None, worksheet=None):
                  "decision_utc": first.decision.isoformat(), "review": reviews[0]}
     report = {
         "kind": "forecast_calendar", "signal_date": str(market.as_of), "decision_utc": cutoff.isoformat(),
+        **current.history_clocks(),
         "planning_only": True,
         "exchange": ev.exchange, "timezone": ev._source.zone.key, "calendar_id": ev._source.profile["calendar_id"],
         "signal_review": signal_review,
@@ -259,6 +261,7 @@ def recording_step(market, days, dates, now, recorded):
         if unavailable(market, days, i, now=now):
             state = "calendar_unavailable"
         return {"state": state, "signal_date": str(day), "entry_date": str(days[i + 1]),
+                **schedule[day].history_clocks(),
                 "not_before_utc": decision.isoformat(), "complete_before_utc": deadline.isoformat()}
     return {"state": "schedule_exhausted", "signal_date": None, "entry_date": None,
             "not_before_utc": None, "complete_before_utc": None}

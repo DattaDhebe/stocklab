@@ -549,6 +549,7 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertGreater(expected["matched"], 0)
             report = (await client.call_tool("replay_horizons", {})).structuredContent
             self.assertNotIn("profit_review", report)
+            self.assertNotIn("release_review", report)
             self.assertEqual(report["evidence_id"], expected["feedback_replay_id"])
             self.assertEqual(report["evidence_id"], expected["quantity_replay_id"])
             self.assertEqual(report["quantity_review"]["unknown"], 11)
@@ -656,7 +657,8 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
         args.extend(["--funded-horizons", "--peer-momentum", "--recover-sales", "--rsi-momentum",
                      "--retry-after-receipt", "--positive-feedback", "--quantity-model", "--opening-cap",
                      "--forecast-deviation", "--training-spacing", "--gross-correction", "--order-review",
-                     "--account-dependence", "--stop-correction", "--recency", "--profit-review"])
+                     "--account-dependence", "--stop-correction", "--recency", "--profit-review",
+                     "--release-before", "2025-09-14"])
         expected = await cli("replay-horizons", *args)
         params = StdioServerParameters(command=CLI[0], args=[*CLI[1:], "serve", *args, "--horizon-replay",
                                                            "--reactions", "--reaction-limit", "1"])
@@ -717,6 +719,13 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("stop_review", tool.outputSchema["required"])
             self.assertIn("recency_review", tool.outputSchema["required"])
             self.assertIn("profit_review", tool.outputSchema["required"])
+            self.assertIn("release_review", tool.outputSchema["required"])
+            self.assertIn("release_review", tool.description)
+            split = expected["release_review"]
+            self.assertEqual(split["before"], "2025-09-14")
+            self.assertTrue(split["funded"]["scenarios"])
+            self.assertFalse(split["verified_accuracy"] or split["trading_authority"])
+            self.assertIn("released", split["profit_review"])
             self.assertEqual(set(tool.outputSchema["$defs"]["ProfitCosts"]["required"]), {"normal", "doubled"})
             self.assertIn("profit_review", tool.description)
             review = expected["profit_review"]

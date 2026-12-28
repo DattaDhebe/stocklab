@@ -176,16 +176,26 @@ class _Session:
     calendar_documents: tuple[tuple[str, str, int], ...] = ()
     quote_open: datetime | None = None
     quote_close: datetime | None = None
+    history_ready_at: datetime | None = None
+    configured_decision: datetime | None = None
 
     def valid_at(self, clock):
         return self.calendar_start is None or self.calendar_start <= clock < self.calendar_end
 
     def review_terms(self, cutoff):
-        """Append visible inventory terms only, keeping existing calendar encodings unchanged."""
+        """Pin both scheduled clocks even when only one determines the decision."""
+        clocks = (("history_ready_at", self.history_ready_at.isoformat(), self.configured_decision.isoformat())
+                  if self.history_ready_at else ())
         if self.review_digest is None or self.calendar_start > cutoff:
-            return ()
+            return clocks
         return (self.review_digest, self.calendar_start.isoformat(), self.calendar_end.isoformat(),
-                canonical(self.calendar_received) if self.calendar_received else None)
+                canonical(self.calendar_received) if self.calendar_received else None, *clocks)
+
+    def history_clocks(self):
+        if self.history_ready_at is None:
+            return {}
+        return {"history_ready_utc": self.history_ready_at.isoformat(),
+                "configured_decision_utc": self.configured_decision.isoformat()}
 
 
 def _calendar(sessions, zone):
@@ -237,8 +247,15 @@ def _calendar(sessions, zone):
             _require(quote_open < quote_close and
                      all(t.astimezone(zone).date() == day for t in (quote_open, quote_close)),
                      "Use increasing quote hours on the exchange-local session date")
+        # A predeclared delivery floor is independent of actual bar receipts.
+        # Keep the original decision too, so an existing plan cannot be retimed.
+        ready = configured = None
+        if "history_ready_at" in row:
+            ready = _clock(row["history_ready_at"], zone=zone)
+            _require(ready.astimezone(zone).date() == day, "Expected daily history time on the session date")
+            configured, decision = decision, max(decision, ready)
         calendar[day] = _Session(opening, close, decision, review, start, end, received, inventory, digest, documents,
-                                 quote_open, quote_close)
+                                 quote_open, quote_close, ready, configured)
         previous = decision
     return calendar
 
@@ -291,7 +308,7 @@ _AMOUNTS = ("revenue", "net_profit", "operating_cash_flow", "total_debt",
             "cash_and_equivalents", "total_equity")
 _FIELDS = {
     "sessions": ("date open close decision actions_reviewed_at actions_received_at calendar_known_at "
-                 "calendar_expires_at calendar_received_at calendar_review quote_open quote_close"),
+                 "calendar_expires_at calendar_received_at calendar_review quote_open quote_close history_ready_at"),
     "listings": "ticker issuer from through known_at eligible lot_size sector sector_index",
     "sector_reviews": "ticker issuer sector sector_index received_at reviewed_at expires_at",
     "entry_reviews": ("ticker issuer from through received_at reviewed_at expires_at "
@@ -552,6 +569,8 @@ class Evidence:
             _require(cutoff.utcoffset() is not None and cutoff >= session.close
                      and cutoff.astimezone(source.zone).date() == as_of,
                      "Use a timezone-aware decision time after the local close on as_of")
+            _require(session.history_ready_at is None or cutoff >= session.decision,
+                     "Wait for the session decision and scheduled daily history time")
         self.cutoff = cutoff.astimezone(UTC) if cutoff else session.decision
         self.standard_decision = session.decision
         self.calendar_current = session.valid_at(self.cutoff)

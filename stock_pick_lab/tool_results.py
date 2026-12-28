@@ -684,6 +684,41 @@ class HorizonReplay(_Report):
     grading_enabled: Literal[False]
 
 
+class ReleaseCount(_Fields):
+    reservations: int
+    mature: int
+    pending: int
+    outside_calendar: int
+
+
+class ReleaseGroup(_Fields):
+    planned_dates: int
+    recorded_dates: int
+    all: ReleaseCount
+    first_per_issuer: ReleaseCount
+
+
+class ReleaseHorizon(_Fields):
+    horizon_sessions: Literal[15, 90]
+    selection_digest: str
+    signal_only: dict
+    released: ReleaseGroup
+    withheld: ReleaseGroup
+    later: ReleaseGroup
+
+
+class ReleaseReview(_Fields):
+    method: Literal["scheduled-release-before-v1"]
+    before: str
+    through: str
+    swing: ReleaseHorizon
+    positional: ReleaseHorizon
+    verified_accuracy: Literal[False]
+    verified_forward: Literal[False]
+    automatic_promotion: Literal[False]
+    trading_authority: Literal[False]
+
+
 class ProfitPeriods(_Fields):
     all: dict
     main: dict

@@ -112,6 +112,9 @@ and share prices with the follow-up. Its result was unavailable in
 December. To see what was known at a year-end decision, replay with
 that session as the cutoff and keep pending offers out of the score.
 The annual training cutoff already waits for the full window.
+For a retrospective comparison add [`--release-before`](release_review.md).
+`release_review.profit_review` shows the same three policies for released
+windows and later signals, with crossing offers excluded from both.
 
 The verdict checks for positive mean net cash, no fewer wins than Hold,
 higher equal-date returns than both alternatives, a gain over Hold at

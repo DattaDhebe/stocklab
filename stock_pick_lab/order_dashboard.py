@@ -1581,6 +1581,61 @@ profitable close. A gap can erase the gain. Learned uses Hold unless the model p
 Early exits, losses avoided and gains missed compare each rule with Hold.</p></section>"""
 
 
+_RELEASE_STYLE = """
+.release-chart{margin:18px 0}
+.release-chart .grid{grid-template-columns:repeat(2,minmax(0,1fr));margin-bottom:0}
+.release-chart .grid>div{background:#f1f5fc;border-radius:13px;padding:16px}
+.release-chart .release-bar{display:flex;height:14px;border-radius:7px;overflow:hidden;margin-top:14px}
+.release-chart .released{background:#007c70}
+.release-chart .withheld{background:#cf7000}
+.release-chart .later{background:#375ee6}
+.release-chart .row{padding-top:12px}
+.release-chart .row+.row{border-top:1px solid #cdd9ea;margin-top:12px}
+.release-chart .row p{margin:3px 0 0;font-size:13px}
+@media(max-width:720px){.release-chart .grid{grid-template-columns:minmax(0,1fr)}}
+@media print{.release-chart .grid>div{break-inside:avoid;print-color-adjust:exact;-webkit-print-color-adjust:exact}}
+"""
+
+
+def _release_card(name, horizon):
+    groups = ("released", "withheld", "later")
+    sizes = {k: _count(horizon[k]["all"]["reservations"]) for k in groups}
+    total = sum(sizes.values())
+    rows = []
+    for key, n in sizes.items():
+        full, subset = horizon[key]["all"], horizon[key]["first_per_issuer"]
+        first = _count(subset["reservations"], n)
+        fields = ("mature", "pending", "outside_calendar")
+        mature, pending, outside = counts = [_count(full[k], n) for k in fields]
+        if sum(counts) != n or sum(_count(subset[k], full[k]) for k in fields) != first:
+            raise ValueError("Inconsistent forecast window counts")
+        rows.append(f"""<div class="row"><div class="line">
+<strong><i class="key {key}" aria-hidden="true"></i>{key.capitalize()}</strong><b>{n:,}</b></div>
+<p>{mature:,} mature · {pending:,} pending · {outside:,} outside calendar</p>
+<p>{first:,} first per issuer</p></div>""")
+    title = f"<h3>{_name(name)}</h3>"
+    if not total:
+        return f"<div>{title}<p>No forecast offers</p></div>"
+    bars = "".join(f'<i class="{key}" style="width:{100 * n / total:.5f}%"></i>' for key, n in sizes.items())
+    return f"""<div><div class="line">{title}<b>{total:,} offer{'s' if total != 1 else ''}</b></div>
+<div class="release-bar" aria-hidden="true">{bars}</div>{''.join(rows)}</div>"""
+
+
+def _release_chart(review):
+    before, through = review["before"], review["through"]
+    if (date.fromisoformat(before).isoformat() != before or date.fromisoformat(through).isoformat() != through
+            or through >= before):
+        raise ValueError("Expected a session strictly before the review boundary")
+    cards = "".join(_release_card(k, review[k]) for k in ("swing", "positional"))
+    return f"""<section class="release-chart"><div class="line"><h2>Forecast windows</h2>
+<span class="pill">Through {through}</span></div>
+<p>Bars count forecast offers. Only full windows ending before {before} enter earlier grades.
+Withheld offers stay out even if a sale happened early. Later signals form a separate group.</p>
+<div class="grid">{cards}</div>
+<p class="hint">First per issuer counts a subset of each group. The other panels still show
+the original funded accounts.</p></section>"""
+
+
 def _page(report):
     funded, context = report["funded"], report["context"]
     cases = funded["scenarios"]
@@ -1626,6 +1681,9 @@ def _page(report):
     if report.get("profit_review") is not None:
         panels += _profit_chart(report["profit_review"])
         style += _PROFIT_STYLE
+    if report.get("release_review") is not None:
+        panels += _release_chart(report["release_review"])
+        style += _RELEASE_STYLE
     if report.get("stop_review") is not None:
         panels += _stop_comparison(report)
     if report.get("recency_review") is not None:

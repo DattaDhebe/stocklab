@@ -164,6 +164,23 @@ after the requested date.
   calendar itself cannot be detected without a second calendar.
   Check `first_missing` in data health for the earliest expected observation
   requiring investigation per listing.
+* **Daily history availability.** If a daily feed has a separate scheduled
+  release, set `history_ready_at` on each affected session **before**
+  registering a study. Use UTC or the venue's offset for that local date.
+  For example, with a 13:00 close, a 13:05 decision and a release at
+  `2025-12-24T16:00:00-05:00`, the earliest decision is 16:00 local time.
+  A later configured decision still wins. Omit the field to keep the
+  original calendar policy. This schedule does not prove delivery.
+  Each price still needs its own timely receipt.
+
+  The later time governs the whole decision, including visible news,
+  reviews, capture, training and terminal grades. Explicit earlier
+  cutoffs on these sessions are rejected. Calendar reviews must remain
+  valid through that instant. To inspect the wait, compare
+  `configured_decision_utc` and `history_ready_utc` in the forecast
+  calendar or recording step. Both clocks are pinned. Changing either
+  requires a new study even if the effective time stays the same.
+  A copied snapshot keeps its original clock.
 * **Calendar receipts.** Use `calendar_known_at` for the first instant the
   reviewed schedule was available and `calendar_expires_at` for the end of
   that review's validity. Supply both or omit both if unknown. When these

@@ -283,6 +283,9 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
         if "profit_review" in horizon_replay:
             replay_schema = create_model("Profit" + replay_schema.__name__, __base__=replay_schema,
                                          profit_review=(schema.ProfitReview, ...))
+        if "release_review" in horizon_replay:
+            replay_schema = create_model("Release" + replay_schema.__name__, __base__=replay_schema,
+                                         release_review=(schema.ReleaseReview, ...))
         if "market_review" in horizon_replay:
             replay_schema = create_model("Market" + replay_schema.__name__, __base__=replay_schema,
                                          market_review=(schema.MarketReview, ...))
@@ -324,6 +327,9 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
             profitable swing close. An opening gap can erase the gain. Show unresolved pairs separately.
             Compare original annual positives with the full pool under both costs. Check training before
             interpreting the learned rule. It keeps the original plan when the fit is unavailable.
+            In release_review only released windows end strictly before the configured boundary.
+            Compare original and rolling errors on matched sales. Report withheld and pending offers.
+            Use release_review.funded for the earlier account. Ordinary accounts can cross the boundary.
             With forecast deviation enabled, compare deviation_review and both funded accounts.
             For training_spacing, inspect the first activation dates and spacing_review. Use spacing_matches
             on identical purchases and spacing_attribution for the separate effects on account cash.

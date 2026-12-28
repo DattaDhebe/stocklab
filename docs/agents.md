@@ -346,6 +346,15 @@ use the same tool and compare only dates eligible for an adjustment.
 
 Add `--peer-momentum` to compare [market and peer adjustments](horizons.md#test-market-and-peer-momentum).
 Add `--recover-sales` for [exits before a price interruption](recovery.md).
+For [separate evaluation periods](release_review.md), start the server
+with `--horizon-replay --release-before YYYY-MM-DD`. Add
+`--funded-horizons` to inspect the earlier account. For example, ask
+
+> At the chosen cutoff, how many forecasts were already due and how many
+> crossed the boundary? Did rolling estimates beat the estimates frozen
+> in January on the same sales? Show unresolved outcomes and check whether
+> the account gained after costs. Compare the two holding periods separately.
+
 Add `--profit-review` with `--horizon-replay` for [swing exits](profit_review.md).
 Ask the agent to show returns alongside win rates, count unresolved
 sales and explain when the learned rule had enough data to act.

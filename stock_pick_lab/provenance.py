@@ -25,6 +25,7 @@ _MODULES = (
     "horizon_interruptions", "horizon_learning", "horizon_metrics", "horizon_model",
     "horizon_recovery", "horizon_recovery_metrics", "horizon_replay", "horizon_sale",
     "horizon_updates", "horizon_walk", "horizons", "intraday", "minute_account", "minute_panel", "minute_replay",
+    "release_review", "release_scores",
     "market_attribution", "market_conditions", "market_filter", "market_review",
     "notices", "paper_sales", "peer_context", "peer_learning", "peer_metrics", "profit_metrics", "profit_reference",
     "omission_metrics", "opening_audit", "opening_review", "order_review", "portfolio_risk", "sale_integrity",

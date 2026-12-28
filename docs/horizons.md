@@ -181,6 +181,11 @@ window finish first. For agent access add `--horizon-replay` to
 [`serve`](agents.md#compare-forecasts-and-recent-reports) with the same
 inputs. The CLI and MCP tool use the same calculations.
 
+Use [`--release-before YYYY-MM-DD`](release_review.md) to test the earlier
+period with only forecasts whose full windows ended before a local date.
+Compare this with the signal-date grouping and check how many early sales
+would otherwise enter the results. Funded accounts get a separate rerun.
+
 Use [`--profit-review`](profit_review.md) to compare the original swing
 exit with an attempt to sell after the first profitable close and a
 model that chooses between them. The comparison leaves the original

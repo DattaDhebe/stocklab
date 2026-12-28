@@ -2,6 +2,7 @@
 
 from collections import Counter, deque
 from dataclasses import replace
+from datetime import date
 from heapq import merge
 from itertools import groupby
 from operator import itemgetter
@@ -322,10 +323,12 @@ def _reader(market):
 
 
 def _observe(market, i, name, audit, ranked, terms, history, batches, context, indicators=None, orders=None, pools=None,
-             *, read=None, calendar=(), exits=None):
+             *, read=None, calendar=(), exits=None, release=None):
     day = market.sessions[i]
     calendar_stop = history._schedule[0] + history.horizon_calendar_sessions
     selected = audit.first.reserve(i, day, ranked, calendar_stop)
+    if release is not None:
+        release.reserve(i, ranked, selected)
     audit.reservations += len(ranked)
     if i + audit.length >= calendar_stop:
         audit.outside_calendar += len(ranked)
@@ -409,6 +412,8 @@ def _observe(market, i, name, audit, ranked, terms, history, batches, context, i
                           entry["forecast"]["judgment"] == "kept", entry["original"])
         window = _TrainingWindow(original, row, period, terms, capital, levels, audit.retry_after_receipt)
         audit.walk.record(projected[rank], period[-1], entry["original"], window=window)
+        if release is not None:
+            release.include(entry, projected[rank])
         if audit.recovery:
             expanded = audit.recovery.observe(original, row, period, terms, capital, levels, entry,
                                                projected[rank], refits[rank],
@@ -443,7 +448,8 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
                     forecast_deviation: bool = False, training_spacing: bool = False,
                     gross_correction: bool = False, order_review: bool = False, account_dependence: bool = False,
                     stop_correction: bool = False, recency: bool = False, market_filter: bool = False,
-                    breadth_gap: bool = False, slot_study: bool = False, profit_review: bool = False) -> dict:
+                    breadth_gap: bool = False, slot_study: bool = False, profit_review: bool = False,
+                    release_before: date | None = None) -> dict:
     """Check original ranked names on two historical evidence vintages. No change to forward grades."""
     _require(isinstance(market, EvidenceMarket) and isinstance(history, ForecastHistory)
              and history.horizon_models_id, "Supply a dated book with frozen horizon forecasts")
@@ -492,13 +498,20 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
         orders = _quantity_index if _quantity_index is not None else QuantityIndex()
         pools = build_pools(market, history, retry_after_receipt=retry_after_receipt)
     plan = calendar = ()
-    if positive_feedback or forecast_deviation or training_spacing or quantity_model or opening_cap or profit_review:
+    if (positive_feedback or forecast_deviation or training_spacing or quantity_model or opening_cap or profit_review
+            or release_before is not None):
         calendar = tuple(market.evidence._source.calendar)
         plan = tuple(calendar[i] for i in history.planned_indexes)
+    release = None
+    if release_before is not None:
+        from .release_review import ReleaseReview
+        locked = calendar[:history.planned_indexes[0] + history.horizon_calendar_sessions]
+        release = ReleaseReview(release_before, locked, history.planned_indexes, _PERIODS,
+                                len(_mature_sessions(market)), detail_limit, _Vintage)
     exits = None
     if profit_review:
         from .profit_review import ProfitReview
-        exits = ProfitReview(plan[0].year, detail_limit, retry=retry_after_receipt)
+        exits = ProfitReview(plan[0].year, detail_limit, retry=retry_after_receipt, release_before=release_before)
     feedback_year = plan[0].year if positive_feedback else None
     deviation_year = plan[0].year if forecast_deviation else None
     spacing_year = plan[0].year if training_spacing else None
@@ -543,7 +556,8 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
             if ranked is None:
                 continue
             _observe(market, i, name, audit, ranked, terms, history, batches.get(name), panel, indicators,
-                     orders, pools, read=read, calendar=calendar, exits=exits if name == "swing" else None)
+                     orders, pools, read=read, calendar=calendar, exits=exits if name == "swing" else None,
+                     release=release.windows[name] if release else None)
             if positive_feedback and _feedback_index is not None:
                 _feedback_index.record(name, day, audit.recovery.feedback.projections())
     for model in terms.values():
@@ -654,7 +668,7 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
                                              stop_correction=stop_correction, recency=recency,
                                              order_review=order_review, account_dependence=account_dependence,
                                              market_filter=market_filter, breadth_gap=breadth_gap,
-                                             slot_history=history if slot_study else None)
+                                             slot_history=history if slot_study else None, release_before=release_before)
     if slot_study:
         report["slot_review"] = report["funded"].pop("slot_review")
         report["limitations"].append(
@@ -732,6 +746,8 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
         report["evidence_id"] = _digest([identifier, review["method"], review["detail_digest"]])
         report["limitations"].append(
             "Profit review is an isolated exit comparison. The original offers and funded accounts stay unchanged.")
+    if release is not None:
+        release.attach(report, exits)
     if orders is not None:
         orders.bind(pools, report)
     return report
