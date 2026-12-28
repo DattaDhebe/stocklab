@@ -15,6 +15,7 @@ from .forecast_calendar import BUFFER as _RESERVE
 from .forecast_calendar import (
     forecast_calendar,
     recording_step,
+    recording_windows,
     unavailable,
     window_digest,
 )
@@ -438,10 +439,10 @@ def forecast_status(market: EvidenceMarket, book: Path, study_id: str, *,
                 check["stored_bytes_estimate"] = estimate
             if "horizon_policy" in plan:
                 check["horizon_listings"] = len(record["horizon_forecasts"])
+        step = recording_step(market, days, dates, checked, current is not None and current["state"] == "recorded")
         return {"study_id": study_id, "as_of": market.as_of.isoformat(), "checked_utc": checked.isoformat(),
                 "calendar": calendar,
-                "recording": recording_step(market, days, dates, checked,
-                                            current is not None and current["state"] == "recorded"),
+                "recording": step, "recording_windows": recording_windows(market, days, dates, step, plan),
                 **({"horizon_policy": plan["horizon_policy"]} if "horizon_policy" in plan else {}),
                 "current": current, "next_signal": upcoming, "pending_outcomes": pending,
                 "missed_dates": missed, "capacity": capacity, "preflight": check,

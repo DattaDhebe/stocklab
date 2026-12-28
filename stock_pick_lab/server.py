@@ -158,6 +158,7 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
             """Estimate how many full forecast records and later price dates might fit.
 
             For a new study supply windows (1 to 2000) and optionally cadence (1 or 5 sessions).
+            Compare with_followup_time against with_followup. Five more dates may leave no time to record.
             For an existing book omit both. Candidate rows include exclusions. Use reservation_bytes for
             the original record. For a new or compressed book, stored_bytes estimates the gzip file on
             disk. Both exclude the receipt. Free bytes are additional space. Source bytes accrue per venue session
@@ -410,6 +411,7 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
         Use max_stop_sigma for a ceiling on the original stop distance in daily volatility units.
         Choose horizon swing or positional for recorded 15- or 90-session estimates in direction model rank order.
         Check forecast_calendar for the next open, review gaps and original schedule limits.
+        For a separate signal at maturity, check missing_with_followup and followup.time_available.
         A missed deadline requires a new signal and snapshot. Never move an older forecast to a later opening.
         Use horizon_filter disagree for different pass decisions. Neither longer forecast has an outcome grade.
         With positive feedback enabled, use feedback_filter reviewed for both dated projections.

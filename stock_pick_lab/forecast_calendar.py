@@ -101,6 +101,21 @@ def load_worksheet(path):
     return value
 
 
+def _followup(schedule, days, terminal):
+    """A new signal at maturity needs time before the next supplied opening."""
+    if terminal >= len(days):
+        return None
+    decision = schedule[days[terminal]].decision
+    opening = schedule[days[terminal + 1]].opening if terminal + 1 < len(days) else None
+    deadline = opening - BUFFER if opening else None
+    return {
+        "decision_utc": decision.isoformat(),
+        "next_open_utc": opening.isoformat() if opening else None,
+        "complete_before_utc": deadline.isoformat() if deadline else None,
+        "time_available": decision < deadline if deadline else None,
+    }
+
+
 def forecast_calendar(market, *, plan=None, worksheet=None):
     """Describe a single decision. Future prices, results and trading weekdays are never inferred."""
     _require(isinstance(market, EvidenceMarket) and market.as_of == market.sessions[-1]
@@ -144,6 +159,7 @@ def forecast_calendar(market, *, plan=None, worksheet=None):
             "reviewed_windows": reviewed[name],
             "last_supplied_deadline_utc": deadline(length, include_past=True),
             "missing_with_followup": max(0, length + HORIZON - count),
+            "followup": _followup(schedule, days, length - 1),
             "last_deadline_with_followup_utc": deadline(length + HORIZON),
             "last_supplied_with_followup_utc": deadline(length + HORIZON, include_past=True),
             "registered": (scheduled and registered >= length and (name == "direction" or "horizon_policy" in plan)
@@ -170,7 +186,8 @@ def forecast_calendar(market, *, plan=None, worksheet=None):
             "Deadlines are exclusive calendar limits. They cannot authorize recording or prove calendar coverage.",
             ("Reviewed windows count possible starts from this decision, subject to any registered schedule. "
              "They may overlap and do not account for live time or previous reservations."),
-            "The optional follow-up counts five further dates for a separate study starting at maturity.",
+            ("A separate signal at maturity needs five further dates and time before its own opening deadline. "
+             "An interval between the two clocks cannot establish a valid review or timely submission."),
         ],
     }
     if worksheet is not None:
@@ -198,6 +215,33 @@ def unavailable(market, days, index, *, now=None):
         start = index
     return any(_review(schedule[d], cutoff) in ("expired", "not_yet_known")
                for d in days[start:index + HORIZON + 1])
+
+
+def recording_windows(market, days, dates, step, plan):
+    """Describe the remaining schedule at the next decision the live clock permits."""
+    if step["signal_date"] is None:
+        return None
+    signal = _day(step["signal_date"])
+    index = dates[signal]
+    calendar = market.evidence._source.calendar
+    end = _day(plan["horizon_calendar"]["through"] if "horizon_calendar" in plan else plan["last_exit"])
+    available = len(days) - index - 1
+    # This live view cannot extend any recorded window. A later calendar
+    # can supply the dates needed for a separate signal at maturity.
+    registered = sum(day <= end for day in days[index + 1:index + 1 + max(_PERIODS.values())])
+    horizons = {}
+    for name, length in _PERIODS.items():
+        enabled = name == "direction" or "horizon_policy" in plan
+        fits = enabled and registered >= length
+        terminal = index + length
+        horizons[name] = {
+            "enabled": enabled, "sessions": length,
+            "missing_registered": max(0, length - registered) if enabled else None,
+            "terminal_date": str(days[terminal]) if fits else None,
+            "missing_with_followup": max(0, length + HORIZON - available) if fits else None,
+            "followup": _followup(calendar, days, terminal) if fits else None,
+        }
+    return {"signal_date": str(signal), "entry_date": step["entry_date"], "horizons": horizons}
 
 
 def recording_step(market, days, dates, now, recorded):

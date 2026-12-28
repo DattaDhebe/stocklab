@@ -7,7 +7,7 @@ from collections import Counter
 from . import forecasts
 from .economics import HORIZON
 from .evidence import EvidenceMarket, _require
-from .forecast_calendar import _PERIODS, forecast_calendar
+from .forecast_calendar import _PERIODS, _followup, forecast_calendar
 from .forecast_calendar import unavailable as _calendar_blocks
 from .forecast_codec import STORED_OVERHEAD
 from .history import ForecastHistory
@@ -154,7 +154,7 @@ def _project(market, days, indexes, history, inventory, assumptions, limits):
     return counts, projection, recorded | accepted, through
 
 
-def _horizon(indexes, accepted, days, through, history, length, limits):
+def _horizon(indexes, accepted, days, through, history, length, limits, calendar):
     if length not in limits:
         return None
     last = limits[length]
@@ -175,12 +175,16 @@ def _horizon(indexes, accepted, days, through, history, length, limits):
             end = days[terminal]
             counts["with_terminal"] += 1
             counts["disjoint_with_terminal"] += disjoint
-            counts["with_followup"] += terminal + HORIZON <= through
+            if terminal + HORIZON <= through:
+                counts["with_followup"] += 1
+                timely = _followup(calendar, days, terminal)["time_available"]
+                counts["with_followup_time" if timely else "followup_too_late"] += 1
     return {
         "sessions": length, "proposed": history is None,
         "missing_sessions": max(0, indexes[-1] + length - last),
         "last_terminal_date": str(end) if end else None,
         **{k: counts[k] for k in ("with_terminal", "disjoint_with_terminal", "with_followup",
+                                  "with_followup_time", "followup_too_late",
                                   "outside_calendar", "missing_source")},
     }
 
@@ -228,7 +232,8 @@ def forecast_capacity(market: EvidenceMarket, *, history: ForecastHistory | None
     days = list(market.evidence._source.calendar)
     limits = _terminal_limits(indexes, days, history)
     schedule, projection, accepted, through = _project(market, days, indexes, history, inventory, assumptions, limits)
-    horizons = {name: _horizon(indexes, accepted, days, through, history, length, limits)
+    horizons = {name: _horizon(indexes, accepted, days, through, history, length, limits,
+                               market.evidence._source.calendar)
                 for name, length in _PERIODS.items()}
     receipts = [(str(days[i]), digest) for i, (digest, _) in history._records.items()] if history else []
     report = {
@@ -243,7 +248,8 @@ def forecast_capacity(market: EvidenceMarket, *, history: ForecastHistory | None
             "Dates are upper bounds on calendar coverage. Future prices, reviews, entries and exits are unverified.",
             "The budget starts after the plan and existing files. Leave space for backups, temporary files and growth.",
             "Each future source is retained before a reservation. Omitted source sizes exclude price storage.",
-            "A separate follow-up study needs five more sessions. Overlapping dates need not be independent.",
+            ("A separate signal at maturity requires five more sessions and time before the opening deadline. "
+             "The clock check ignores later delays, reviews and registration. Windows may overlap."),
         ],
     }
     if compressed:

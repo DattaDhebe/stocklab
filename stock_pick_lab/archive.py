@@ -232,7 +232,7 @@ def review_archive(market: Market, snapshots: list[Path], *, scheduled: bool = F
         "doubled": doubled.report(pending_picks, pending_pool, market.benchmark),
         "warnings": [
             "Local records cannot prove capture time, archive completeness or forward performance.",
-            "The full replay includes late and undated screens. Check capture_timing before interpreting wins.",
+            "The full replay retains every screen regardless of timing. Check capture_timing before interpreting wins.",
             "Mature dates only for comparisons. Missing outcomes may bias matched averages.",
             "Windows can overlap. No capital path is inferred. Wilson intervals may be too narrow.",
         ],

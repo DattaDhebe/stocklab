@@ -169,6 +169,10 @@ weekdays, including December 25. Use a reviewed venue calendar for research.
   considers past dates. These are planning limits, independent of the live clock.
 - `missing_with_followup` counts any extra dates needed to start a
   separate five-session forecast at maturity. A follow-up is optional.
+- `followup` compares the terminal decision with the next opening
+  on the supplied calendar. It is null if the terminal date is missing.
+  A missing next opening leaves `time_available` unknown. Even with
+  five more sessions, the opening deadline can rule out recording.
 - `reviewed_sessions` counts consecutive dates whose review was known
   at the signal and covers both opening and decision. A missing review
   is `unknown` and remains unverified. A review known to be pending or
@@ -260,6 +264,21 @@ calendar still ends on December 31.
   calendar snapshot separately from the forecast registration.
 
 ## Check the next deadline
+
+Use `forecast-status` to check the next scheduled signal against the
+current clock. The `calendar` section describes the evidence date.
+After a missed opening, `recording_windows` shows the dates available
+for the next signal in `recording`. When the schedule is exhausted,
+`recording_windows` is null. Always check the recording state before
+acting on the dates. An expired review can still block a reservation.
+
+For each enabled horizon, check `missing_registered` first. A positive
+number means the original calendar was too short. The terminal date and
+follow-up fields stay null even if you supply more dates later. A disabled
+horizon has no shortfall estimate. For example, a plan with 15 sessions
+after its first signal and a five-session cadence has only ten left for
+the second. Missing the first deadline leaves the second swing forecast
+five sessions short. The original forecast stays missed.
 
 ```sh
 stock-pick-lab forecast-status --evidence today.evidence.json --selector full --as-of SIGNAL_DATE --book pilot.forecast-book --study-id STUDY_SHA256

@@ -155,6 +155,31 @@ a valid price, order, exit, review interval or a profitable outcome.
 Check `reviewed_sessions` and [the venue calendar](forecasts.md#check-calendar-coverage).
 Only a replay can evaluate the received evidence.
 
+## Is there time to record another signal?
+
+For each horizon, `with_followup` counts windows with five additional
+sessions covered by the calendar and storage estimate. That count equals
+`with_followup_time` plus `followup_too_late`. The first counts dates
+when the terminal decision falls strictly before the next opening minus
+30 seconds. The second counts dates where recording is already closed
+at the decision. Both counts include past windows. For a registered
+study, use `forecast-status` to check which signal you can record now.
+
+For example, suppose the next session opens at 00:00:20 local time.
+The recording deadline is 23:59:50 on the preceding day.
+
+| Terminal decision | Time available under the clock rule |
+| --- | --- |
+| 23:59:49.999999 | One microsecond, with no assurance of finishing |
+| 23:59:50 | None |
+| 23:59:51 | None |
+
+Use the [forecast calendar](forecasts.md#check-the-next-deadline)
+to see the exact UTC clocks. A separate signal at maturity needs a
+previously prepared schedule, current reviews, data and an actual
+reservation before its deadline. Starting a new plan at maturity
+makes the following session its first signal.
+
 For an agent, enable the [read-only capacity tool](agents.md#compare-forecasts-and-recent-reports).
 Record `projection_id` with your assumptions. A changed budget can change
 the projection without changing the original forecasts.
