@@ -5,6 +5,7 @@ from fractions import Fraction
 
 from .choice_metrics import ChoiceMetrics
 from .choice_screen import freeze_choices
+from .choice_spacing import DisjointWindows, Spacing
 from .economics import _mature_sessions, _outcome_view
 from .evidence import Evidence, _require
 from .horizon_account_metrics import _value
@@ -17,6 +18,10 @@ from .validation import _digest
 
 _METHOD = "full-screen-profit-rank-v1"
 _LISTS = ("original", "profit", "direction_first", "profit_first", "after_cut")
+_ORDERS = ("direction_first", "profit_first")
+_SPACING = ("first", "repeat")
+_MEMBERSHIP = ("limited", "same", "different")
+_COUNTS = ("offers", "completed", "rises", "wins", "unknown", "no_fill")
 
 
 def _outcome(view, row, signal, period, terms, plan, gap, retry):
@@ -61,19 +66,67 @@ class _Sales:
             self.gains += max(0, Fraction(str(pnl)))
             self.losses -= min(0, Fraction(str(pnl)))
 
+    def group(self):
+        n, unresolved = self.counts["completed"], self.counts["unknown"]
+        net = self.gains - self.losses
+
+        def bounds(successes):
+            possible = n + unresolved
+            if not possible:
+                return None
+            return [100 * successes / possible, 100 * (successes + unresolved) / possible]
+
+        return {
+            **{key: self.counts[key] for key in _COUNTS},
+            "net_cash_completed": _value(net), "mean_net_per_sale": _value(net / n) if n else None,
+            "win_bounds_pct": bounds(self.counts["wins"]), "rise_bounds_pct": bounds(self.counts["rises"]),
+        }
+
     def report(self):
         n, wins = self.counts["completed"], self.counts["wins"]
-        net = self.gains - self.losses
         slots = self.counts["offers"] + self.counts["empty_slots"]
         return {
-            **{k: self.counts[k] for k in ("offers", "empty_slots", "active_dates", "completed",
-                                          "rises", "wins", "unknown", "no_fill")},
-            "reasons": dict(self.reasons), "net_cash_completed": _value(net),
+            **self.group(), "empty_slots": self.counts["empty_slots"], "active_dates": self.counts["active_dates"],
+            "reasons": dict(self.reasons),
             "net_win_rate_pct": 100 * wins / n if n else None, "wilson_95_pct": _wilson(wins, n),
-            "mean_net_per_sale": _value(net / n) if n else None,
             "profit_factor": _value(self.gains / self.losses) if self.losses else None,
-            "mean_cash_per_slot": _value(net / slots) if slots and not self.counts["unknown"] else None,
+            "mean_cash_per_slot": (_value((self.gains - self.losses) / slots)
+                                   if slots and not self.counts["unknown"] else None),
         }
+
+
+class _Overlap:
+    """Group the original offers twice without modifying quantities or replacing repeats."""
+    def __init__(self):
+        self.windows = DisjointWindows()
+        self.dates = 0
+        self.groups = {name: {key: _Sales() for key in _SPACING + _MEMBERSHIP} for name in _ORDERS}
+
+    def add(self, purchase, orders, first, i, end, outcomes, reasons):
+        if purchase["pool"]:
+            self.dates += 1
+            self.windows.add(i, end)
+        membership = ("limited" if len(purchase["pool"]) <= 3 else
+                      "same" if set(purchase["chosen"]) == set(purchase["reference"]) else "different")
+        for name, groups in self.groups.items():
+            tickers = orders[name]
+            initial = first[name]
+            _require(initial == tuple(t for t in tickers if t in initial), "Unexpected first offer or order")
+            groups["first"].add(initial, outcomes, reasons)
+            groups["repeat"].add(tuple(t for t in tickers if t not in initial), outcomes, reasons)
+            groups[membership].add(tickers, outcomes, reasons)
+
+    def report(self, sales):
+        report = {"qualifying_dates": self.dates, "disjoint_windows": self.windows.count}
+        for name, groups in self.groups.items():
+            total = sales[name]
+            for partition in (_SPACING, _MEMBERSHIP):
+                parts = [groups[k] for k in partition]
+                _require(all(sum(g.counts[k] for g in parts) == total.counts[k] for k in _COUNTS)
+                         and sum(g.gains for g in parts) == total.gains
+                         and sum(g.losses for g in parts) == total.losses, "Inconsistent offer partition")
+            report[name] = {key: group.group() for key, group in groups.items()}
+        return report
 
 
 class _Case:
@@ -81,13 +134,16 @@ class _Case:
         self.comparisons = {key: ChoiceMetrics() for key in ("ranking", "purchase")}
         self.sales = {name: _Sales() for name in _LISTS}
         self.benchmark = []
+        self.overlap = _Overlap()
 
-    def add(self, choice, outcomes, reasons, benchmark):
+    def add(self, choice, outcomes, reasons, benchmark, i, end, first):
         for key, stats in self.comparisons.items():
             arm = choice[key]
             stats.add({ticker: outcomes[ticker] for ticker in arm["pool"]}, arm["chosen"], arm["reference"],
                       benchmark=benchmark)
-        for name, tickers in _lists(choice).items():
+        orders = _lists(choice)
+        self.overlap.add(choice["purchase"], orders, first, i, end, outcomes, reasons)
+        for name, tickers in orders.items():
             self.sales[name].add(tickers, outcomes, reasons)
         if benchmark is not None:
             self.benchmark.append(Fraction(str(benchmark)))
@@ -101,7 +157,7 @@ class _Case:
                                           if selected.counts["completed"] else None),
                      profit_factor_above_1_5=(2 * selected.gains > 3 * selected.losses if selected.losses else None))
         return {
-            **comparisons, "sales": sales, "checks": tests,
+            **comparisons, "sales": sales, "checks": tests, "overlap": self.overlap.report(self.sales),
             "paired_benchmark": {k: stats.paired(slot_budget) for k, stats in self.comparisons.items()},
             "benchmark_dates": len(self.benchmark),
             "mean_benchmark_return": _value(sum(self.benchmark) / len(self.benchmark)) if self.benchmark else None,
@@ -162,7 +218,7 @@ def _listings(rows, name, choice):
     return selection
 
 
-def _grade(market, rows, choice, terms, i, period, target, listings, retry):
+def _grade(market, rows, choice, terms, i, period, target, listings, retry, first):
     evidence = Evidence(market.evidence._source, period[-1], None)
     terminal = evidence.market(market.min_turnover, selector=market.selector)
     view = _outcome_view(terminal, period[-1])
@@ -180,7 +236,7 @@ def _grade(market, rows, choice, terms, i, period, target, listings, retry):
                 listings[key][cost].update(reason=reasons[key], sale_rise=rise,
                                             net_cash=_value(amount) if amount is not None else None)
         benchmark = model.benchmark_return(terminal, period) if terminal.benchmark else None
-        target.cases[cost].add(choice, outcomes, reasons, benchmark)
+        target.cases[cost].add(choice, outcomes, reasons, benchmark, i, i + len(period), first)
         amounts = {k: [str(v[0]), v[1]] if v else None for k, v in outcomes.items()}
         labels[cost] = [amounts, reasons, benchmark]
     return _digest(labels)
@@ -205,10 +261,18 @@ def _assessment(periods):
 
 def review_choices(market, history, terms, before, calendar, lengths, limit, *, retry_after_receipt):
     """Pin every signal first, then reconstitute and check one screen at a time."""
-    pins = {}
+    pins, offers = {}, {}
+    spacing = {name: Spacing(length) for name, length in lengths.items()}
     for i in history._schedule:
         if i in history._records:
-            pins[i] = _freeze(market, history, i, terms, lengths)[2]
+            rows, choices, pins[i] = _freeze(market, history, i, terms, lengths)
+            issuers = {ticker: row["issuer"] for ticker, row in rows.items()}
+            # A crossing window still occupies an issuer. No outcome or period
+            # boundary is consulted when reserving the original signal.
+            for name, tracker in spacing.items():
+                orders = _lists(choices[name])
+                parts = tracker.add(i, {k: orders[k] for k in _ORDERS}, issuers)
+                offers[i, name] = {k: parts[k]["first"] for k in _ORDERS}
     selection = _digest([_METHOD, history.study_id, history.horizon_models_id, sorted(pins.items())])
     mature = len(_mature_sessions(market))
     windows = {name: {key: _Period(terms) for key in ("released", "later")} for name in lengths}
@@ -231,6 +295,7 @@ def review_choices(market, history, terms, before, calendar, lengths, limit, *, 
                 receipts.append([name, str(signal), key, field])
                 continue
             choice = choices[name]
+            first = offers[i, name]
             listings = _listings(rows, name, choice)
             result = None
             state = "outside_calendar" if terminal is None else "mature" if end < mature else "pending"
@@ -244,8 +309,9 @@ def review_choices(market, history, terms, before, calendar, lengths, limit, *, 
                     target.dates["watch_rows"] += len(rows)
                     target.excluded.update(choice["excluded"])
                     result = _grade(market, rows, choice, terms, i, calendar[i + 1:end + 1], target, listings,
-                                    retry_after_receipt)
+                                    retry_after_receipt, first)
             detail = {"signal_date": str(signal), "end_date": str(terminal) if terminal else None,
+                      "first_offers": {k: list(v) for k, v in first.items()},
                       "period": key, "status": state, "watch_rows": len(rows), "listings": listings,
                       "direction_scored": len(choice["ranking"]["pool"]),
                       "purchase_eligible": len(choice["purchase"]["pool"]),
@@ -261,6 +327,7 @@ def review_choices(market, history, terms, before, calendar, lengths, limit, *, 
             "Fresh standalone orders cannot establish portfolio drawdown or gains from shared capital.",
             "A date needs more than three candidates and complete evidence for the whole pool to compare cash.",
             "Bounds vary missing winner labels together. Wilson intervals ignore overlapping windows.",
+            "Issuer spacing covers recorded offers through the due session. Disjoint windows can share market risks.",
             "Completeness is assessed separately at each cost. The two means can use different dates.",
             "Historical periods cannot prove independent accuracy or authorize trading.",
         ],

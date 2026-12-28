@@ -16,8 +16,10 @@ class ChoiceSettlementTests(unittest.TestCase):
         arm = {"chosen": ("a", "b", "c"), "reference": ("b", "c", "d"), "pool": tuple(pool)}
         frozen = {"ranking": arm, "purchase": arm, "after_cut": ()}
         reasons = dict.fromkeys(pool, "time")
-        for records, benchmark in ((pool, .02), (dict(pool, a=(60, True)), None), (dict(pool, d=None), .4)):
-            case.add(frozen, records, reasons, benchmark)
+        examples = ((pool, .02), (dict(pool, a=(60, True)), None), (dict(pool, d=None), .4))
+        first = {"profit_first": arm["chosen"], "direction_first": arm["reference"]}
+        for i, (records, benchmark) in enumerate(examples):
+            case.add(frozen, records, reasons, benchmark, 16 * i, 16 * i + 15, first)
         matched = case.report(100)["paired_benchmark"]["purchase"]
         self.assertEqual(matched["dates"], 1)
         self.assertEqual(matched["missing_index"], 1)
@@ -40,7 +42,9 @@ class ChoiceSettlementTests(unittest.TestCase):
         pool = {"a": (Decimal("1.50000000000000000001"), True), "b": (-1, False),
                 "c": (0, None), "d": (Decimal("1.5"), True)}
         arm = {"chosen": names, "reference": ("d", "b", "c"), "pool": tuple(pool)}
-        case.add({"ranking": arm, "purchase": arm, "after_cut": ()}, pool, dict.fromkeys(pool, "time"), None)
+        first = {"profit_first": names, "direction_first": arm["reference"]}
+        case.add({"ranking": arm, "purchase": arm, "after_cut": ()}, pool, dict.fromkeys(pool, "time"),
+                 None, 0, 15, first)
         result = case.report(100)
         self.assertEqual(result["sales"]["profit_first"]["profit_factor"], 1.5)
         self.assertTrue(result["checks"]["profit_factor_above_1_5"])

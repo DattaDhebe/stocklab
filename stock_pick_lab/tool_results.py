@@ -738,17 +738,38 @@ class RankComparison(_Fields):
     winner_bounds: dict[str, list[float]] | None
 
 
-class RankSales(_Fields):
+class RankGroup(_Fields):
     offers: int
-    empty_slots: int
     completed: int
     no_fill: int
     unknown: int
     wins: int
     rises: int
+    net_cash_completed: float
+    mean_net_per_sale: float | None
+    win_bounds_pct: list[float] | None
+    rise_bounds_pct: list[float] | None
+
+
+class RankPartitions(_Fields):
+    first: RankGroup
+    repeat: RankGroup
+    limited: RankGroup
+    same: RankGroup
+    different: RankGroup
+
+
+class RankOverlap(_Fields):
+    qualifying_dates: int
+    disjoint_windows: int
+    direction_first: RankPartitions
+    profit_first: RankPartitions
+
+
+class RankSales(RankGroup):
+    empty_slots: int
     net_win_rate_pct: float | None
     wilson_95_pct: list[float] | None
-    mean_net_per_sale: float | None
     profit_factor: float | None
     mean_cash_per_slot: float | None
 
@@ -765,6 +786,7 @@ class RankCase(_Fields):
     ranking: RankComparison
     purchase: RankComparison
     sales: dict[str, RankSales]
+    overlap: RankOverlap
     paired_benchmark: dict[str, RankBenchmark]
     checks: dict[str, bool | None]
 

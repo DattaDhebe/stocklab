@@ -28,7 +28,69 @@ def unavailable(metrics):
         metrics[field] = dict.fromkeys(metrics[field])
 
 
+def with_overlap():
+    review = sample()
+    case = review["swing"]["released"]["normal"]
+    case["sales"] = {"profit_first": {"offers": 31, "wins": 12, "completed": 22, "unknown": 4, "no_fill": 5}}
+    case["overlap"] = {
+        "qualifying_dates": 11, "disjoint_windows": 3,
+        "profit_first": {
+            "first": {"offers": 11, "wins": 4, "completed": 6, "unknown": 1, "no_fill": 4},
+            "repeat": {"offers": 20, "wins": 8, "completed": 16, "unknown": 3, "no_fill": 1},
+            "details": ["PRIVATE_ISSUER"],
+        },
+    }
+    return review, case
+
+
 class ChoiceDashboardTests(unittest.TestCase):
+    def test_overlap_compares_sales_across_all_mature_dates_in_the_period(self):
+        review, case = with_overlap()
+        page = render_choices(review)
+        for label in ("First offers (11)", "4 wins in 6 sales", "Repeat offers (20)", "8 wins in 16 sales",
+                      "3 disjoint windows across 11 qualifying dates", "all mature dates in each period",
+                      "scheduled end", "refusal or early sale", "can still overlap"):
+            self.assertIn(label, page)
+        self.assertNotIn("PRIVATE_", page)
+        del case["overlap"]
+        legacy = render_choices(review)
+        self.assertNotIn("Repeat offers", legacy)
+        self.assertNotIn("scheduled end", legacy)
+        self.assertIn("12 wins in 22 completed sales", legacy)
+
+    def test_single_qualifying_date_needs_no_repeat_or_completed_sale(self):
+        review, case = with_overlap()
+        case["purchase"] = ChoiceMetrics().report()
+        case["purchase"].update(dates=1, listings=1)
+        first = {"offers": 1, "completed": 0, "wins": 0, "unknown": 1, "no_fill": 0}
+        case["sales"]["profit_first"] = first.copy()
+        case["overlap"].update(qualifying_dates=1, disjoint_windows=1,
+                               profit_first={"first": first, "repeat": dict.fromkeys(first, 0)})
+        page = render_choices(review)
+        self.assertIn("1 disjoint window across 1 qualifying date", page)
+        self.assertIn("First offers (1)", page)
+        self.assertIn("Repeat offers (0)", page)
+        self.assertIn("No completed sales", page)
+
+    def test_rejects_unreconciled_issuer_groups_and_impossible_window_counts(self):
+        for key, value in (("qualifying_dates", 13), ("disjoint_windows", 12), ("disjoint_windows", 0),
+                           ("qualifying_dates", 0), ("disjoint_windows", True), ("disjoint_windows", -1)):
+            review, case = with_overlap()
+            case["overlap"].update(disjoint_windows=0)
+            case["overlap"][key] = value
+            with self.subTest(key=key, value=value), self.assertRaises(ValueError):
+                render_choices(review)
+        for key in ("offers", "wins", "completed", "unknown", "no_fill"):
+            review, case = with_overlap()
+            case["sales"]["profit_first"][key] += 1
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                render_choices(review)
+        for key, value in (("wins", 7), ("unknown", True), ("no_fill", -1), ("offers", None)):
+            review, case = with_overlap()
+            case["overlap"]["profit_first"]["first"][key] = value
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                render_choices(review)
+
     def test_the_sale_denominator_stays_distinct_from_dates_with_a_winner(self):
         review = sample()
         case = review["swing"]["released"]["normal"]

@@ -39,6 +39,11 @@ for horizon in ("swing", "positional"):
             print(period, cost, comparison["complete_dates"], comparison["incomplete_dates"])
             print(comparison["mean_cash"], comparison["winner_frequency"])
             print(sales["wins"], "wins in", sales["completed"], "completed sales")
+            overlap = case["overlap"]
+            print(overlap["qualifying_dates"], "qualifying dates", overlap["disjoint_windows"], "disjoint windows")
+            for group in ("first", "repeat"):
+                part = overlap["profit_first"][group]
+                print(group, part["offers"], part["completed"], part["wins"], part["win_bounds_pct"])
 ```
 
 Open **rankings.html** and find **Top three by profit probability**.
@@ -59,6 +64,47 @@ One more offer did not fill. These are overlapping simulations.
 Neither the four-date comparison nor the fill count establishes
 independent performance. No later-period comparison is available
 in this short example.
+
+## How much of the list repeats an earlier signal?
+
+In this example, **11 of 17 offers** on the profit-ranked list repeat
+an issuer. All six qualifying dates fit inside a single 15-session
+window. Counting 16 completed sales as independent observations
+would overstate how much market history this example covers.
+
+| Profit rank at normal costs | Offers | Completed sales | Net wins | USD per completed sale |
+| --- | ---: | ---: | ---: | ---: |
+| First offers | 6 | 5 | 2 | −65.76 |
+| Repeats | 11 | 11 | 4 | −2.56 |
+
+The first offer reserves the issuer through its scheduled end session.
+If a 15-session signal starts at session 10, an offer for the same
+issuer at session 25 counts as a repeat. At session 26 it can be a
+first offer again. A refusal or early sale keeps the original end
+date. Repeats never extend it or bring in a replacement stock.
+
+Read `overlap` within each period and cost. Each ranking and horizon
+has its own reservations. They follow the recorded issuer across
+symbol changes. A withheld signal can reserve an issuer across the
+cutoff. Missing decisions leave gaps in that history. Both costs use
+the same offers. See `details[].first_offers` for their tickers.
+
+- `qualifying_dates` counts mature dates with at least one eligible
+  purchase. `disjoint_windows` counts the maximum number of those
+  signal-to-end windows with no shared session. Different companies
+  can still react to the same event.
+- `profit_first` and `direction_first` each group sales in two ways.
+  Compare `first` with `repeat` to check concentration. Separately,
+  `limited` covers pools of three or fewer. In larger pools, `same`
+  and `different` compare the selected names regardless of their order.
+  Each grouping accounts for every offer. Adding the two groupings
+  together would count each offer twice.
+- `win_bounds_pct` and `rise_bounds_pct` show how unresolved offers
+  could affect net wins and price rises. For two wins in five
+  completed sales with one additional unknown, the range is 2/6 to
+  3/6. Known no-fills stay out. With no completed or unresolved
+  offers, both ranges are unavailable. These ranges describe missing
+  outcomes. The Wilson interval separately describes sampling uncertainty.
 
 ## What changes when the cutoff moves?
 

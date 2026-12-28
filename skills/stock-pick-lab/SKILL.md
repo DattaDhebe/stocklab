@@ -8,7 +8,9 @@ license: MIT
 
 Use the connected StockLab tools for research only. Never place trades, request brokerage credentials, or imply a promised return. If the tools are missing, say which connection is needed. Never fabricate results.
 
-With `--rank-review --release-before YYYY-MM-DD` in a historical replay, inspect `replay_horizons().rank_review`. Compare `purchase.mean_cash` with direction order, uniform selection and cash. Give the complete and incomplete date counts, overlapping windows, bounds and both costs. Distinguish dates containing a winner from winning fills and quote the completed denominator. Explain replacements using `details[].listings`. Flag reconstructions below third and keep isolated orders separate from portfolio performance.
+With `--rank-review --release-before YYYY-MM-DD` in a historical replay, inspect `replay_horizons().rank_review`. Compare `purchase.mean_cash` with direction order, uniform selection and cash. Give complete and incomplete date counts and both costs. Distinguish dates containing a winner from winning fills and quote the completed denominator. Explain replacements using `details[].listings`. Flag reconstructions below third and keep isolated orders separate from portfolio performance.
+
+Check `overlap` in each ranking period and cost. Report qualifying dates and disjoint windows, then compare first and repeat offers in `profit_first` and `direction_first`. Give known no-fills and unresolved counts separately. Use `win_bounds_pct` for the impact of missing outcomes on profitability and `rise_bounds_pct` for price direction. Treat overlapping signals as potentially dependent.
 
 For a corrected headline, compare `pick_stocks(basis="reports", compare_sessions=1)` with the combined screen. Show the two news counts, means and lost signals. A lost signal alone cannot distinguish a withdrawal from expiry. Check the dated evidence before attributing the change. Use only supplied scores. The local `import-news` command prepares evidence outside the read-only server.
 

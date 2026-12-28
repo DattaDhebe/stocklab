@@ -100,7 +100,41 @@ def _count(number, singular):
     return f"{number:,} {singular}{'' if number == 1 else 's'}"
 
 
-def _card(title, cost, data, scale, currency, sales):
+def _overlap(info, sales, dates):
+    if info is None:
+        return ""
+    groups = info.get("profit_first") if isinstance(info, dict) else None
+    if not isinstance(groups, dict) or not {"first", "repeat"} <= groups.keys():
+        raise ValueError("Missing profit rank overlap counts")
+    n, windows = info.get("qualifying_dates"), info.get("disjoint_windows")
+    if (type(n) is not int or type(windows) is not int or not 0 <= windows <= n <= dates
+            or bool(n) != bool(windows)):
+        raise ValueError("Inconsistent purchase window counts")
+    first, repeat = groups["first"], groups["repeat"]
+    fields = ("offers", "wins", "completed", "unknown", "no_fill")
+    for group in (sales, first, repeat):
+        if (not isinstance(group, dict) or any(type(group.get(k)) is not int or group[k] < 0 for k in fields)
+                or group["wins"] > group["completed"]
+                or group["offers"] != group["completed"] + group["unknown"] + group["no_fill"]):
+            raise ValueError("Inconsistent issuer offer counts")
+    if (not n <= sales["offers"] <= 3 * n
+            or any(first[k] + repeat[k] != sales[k] for k in fields)):
+        raise ValueError("Issuer groups disagree with profit rank sales")
+    if not n:
+        return ""
+    rows = []
+    for label, group in (("First", first), ("Repeat", repeat)):
+        completed = group["completed"]
+        result = (f'{_count(group["wins"], "win")} in {_count(completed, "sale")}' if completed
+                  else "No completed sales")
+        rows.append(f'<div class="pc-head"><dt>{label} offers ({group["offers"]:,})</dt><dd>{result}</dd></div>')
+    period = f'{_count(windows, "disjoint window")} across {_count(n, "qualifying date")}'
+    return f'<dl>{"".join(rows)}</dl><p>{period}</p>'
+
+
+def _card(title, cost, case, scale, currency):
+    data, sales = case["purchase"], (case.get("sales") or {}).get("profit_first")
+    overlap = _overlap(case.get("overlap"), sales, data["dates"])
     n, complete = data["choice_dates"], data["complete_dates"]
     missing = data["incomplete_dates"]
     color = "pc-gap" if missing else ""
@@ -122,7 +156,8 @@ def _card(title, cost, data, scale, currency, sales):
                 or not 0 <= wins <= completed or unknown < 0 or completed + unknown > 3 * data["dates"]):
             raise ValueError("Inconsistent sale counts")
         result += (f'<p class="pc-range"><b>Profit rank across all mature dates</b></p>'
-                   f'<p>{_count(wins, "win")} in {_count(completed, "completed sale")} · {unknown:,} unresolved</p>')
+                   f'<p>{_count(wins, "win")} in {_count(completed, "completed sale")} · {unknown:,} unresolved</p>'
+                   f'{overlap}')
     return f"""<div class="pc-case"><div class="pc-head"><h4>{cost}</h4>
 <span class="{color}">{complete:,} complete · {missing:,} incomplete</span></div>
 <p>{_count(data['dates'], 'date')} · {_count(data['listings'], 'listing')} · {_count(n, 'choice date')} · {data['changed_dates']:,} changed</p>
@@ -135,8 +170,7 @@ def _period(title, cases, currency):
         _validate(data)
     scale = max((abs(data["mean_cash"][key]) for data in scores if data["complete_dates"]
                  for key, _ in _ARMS), default=0)
-    cards = "".join(_card(title, label, data, scale, currency, cases[key].get("sales", {}).get("profit_first"))
-                    for (key, label), data in zip(_COSTS, scores, strict=True))
+    cards = "".join(_card(title, label, cases[key], scale, currency) for key, label in _COSTS)
     return f'<div class="pc-period"><h3>{title}</h3><div class="pc-group">{cards}</div></div>'
 
 
@@ -146,11 +180,17 @@ def render_choices(review: dict) -> str:
     if (type(before) is not str or date.fromisoformat(before).isoformat() != before
             or type(currency) is not str or not re.fullmatch("[A-Z]{3}", currency)):
         raise ValueError("Expected a review date and currency")
-    panels = "".join(
-        _period(f"{name} · {label}", review[horizon][period], currency)
+    groups = [
+        (f"{name} · {label}", review[horizon][period])
         for horizon, name in (("swing", "Swing · 15 sessions"), ("positional", "Positional · 90 sessions"))
         for period, label in (("released", "Released"), ("later", "Later"))
-    )
+    ]
+    panels = "".join(_period(title, cases, currency) for title, cases in groups)
+    timing = ""
+    if any(cases[key].get("overlap") is not None for _, cases in groups for key, _ in _COSTS):
+        timing = ("<p>Each first offer reserves its issuer through the scheduled end, even after a refusal or early sale. "
+                  "Further offers for that issuer count as repeats during the window, even across periods. "
+                  "Windows for different issuers can still overlap.</p>")
     return f"""{_STYLE}<section class="purchase-choices" aria-label="Historical purchase comparison">
 <div class="pc-head"><h2>Top three by profit probability</h2><span class="pc-unit">Net cash per slot · {currency}</span></div>
 <p>Each order has a separate budget. On dates with four or more eligible stocks, compare the three
@@ -160,4 +200,4 @@ a winner can lose money. The uniform row shows the expected result.</p>
 <p>Released windows ended before {before}. Later signals start on or after that date.
 Changed counts dates when the lists differed. Complete dates carry equal weight.</p>
 <p>Ranges include incomplete dates and show possible differences in win frequency
-in percentage points (pp). The sales totals cover all mature dates.</p>{panels}</section>"""
+in percentage points (pp). Sales counts cover all mature dates in each period.</p>{timing}{panels}</section>"""

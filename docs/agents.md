@@ -362,6 +362,8 @@ three stocks. Ask the agent to distinguish these outcomes.
 > made money after costs? Compare net cash per slot with the original
 > direction order and a uniform draw on the same dates. Which names
 > entered from below third place? Show me the unresolved cases.
+> How many offers repeated an issuer? Compare first offers with
+> repeats, and show how many windows share no sessions.
 
 For the earlier account, ask
 

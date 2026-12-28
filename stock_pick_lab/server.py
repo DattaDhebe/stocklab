@@ -336,6 +336,8 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
             In rank_review compare purchase mean_cash per slot with direction, uniform selection and cash.
             Show complete and incomplete choice dates. A date with a winner can still lose money.
             Report actual wins and completed sales separately. Reconstructed picks are historical only.
+            Use overlap to separate first offers from repeated issuers. Give qualifying dates,
+            disjoint windows and the bounds on net wins. Distinguish rises from profitable sales.
             With forecast deviation enabled, compare deviation_review and both funded accounts.
             For training_spacing, inspect the first activation dates and spacing_review. Use spacing_matches
             on identical purchases and spacing_attribution for the separate effects on account cash.
