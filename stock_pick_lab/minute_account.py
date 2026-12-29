@@ -34,13 +34,38 @@ class Day:
     available: datetime | None = None
 
 
-@dataclass
+@dataclass(frozen=True, slots=True)
 class _Order:
     candidate: object
     quantity: int
     minute: int
     sizing_price: int
     cost_test: dict | None
+    opening_delay: int
+    intervening: tuple
+    terms: tuple
+
+    @staticmethod
+    def sizing_terms(account, row):
+        return (account.start, account.delay, row.ticker, row.signal, row.pattern, row.close, row.stop, row.target)
+
+    def check(self, account, execution):
+        """Reconcile only observations that could have authorized this order."""
+        row = self.candidate
+        i = row.signal + _SIZING_WAIT
+        _require(self.terms == self.sizing_terms(account, row) and self.minute == execution == i + account.delay,
+                 "Changed intraday sizing terms")
+        bars = account.session.rows.get(row.ticker)
+        _require(bars is not None and execution < len(bars), "Missing intraday sizing evidence")
+        for j, expected in enumerate(self.intervening, row.signal):
+            _require(_completed(bars[j]) == expected, "Changed intervening intraday minute")
+        # The opening print was known at sizing. Its eventual range and
+        # cumulative volume were not, even when execution was delayed.
+        minute = bars[i]
+        _require(minute is not None, "Missing intraday sizing observation")
+        _opening_delay(minute.bar.volume, minute.open_us)
+        _require(_traded(minute.bar) and type(minute.bar.open) is int and minute.bar.open == self.sizing_price
+                 and minute.open_us == self.opening_delay, "Changed intraday sizing observation")
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,8 +117,9 @@ class _Holding:
 class _LotEvidence:
     """Keep the observations for one active purchase independent of its mutable event list."""
 
-    def __init__(self, account, purchase):
+    def __init__(self, account, purchase, order):
         self.opening = self._terms(account)
+        self.order = order
         self.purchase = purchase.bar, purchase.open_us, purchase.close_us
         self.known = account.held.available
         self.minutes = []
@@ -152,9 +178,10 @@ class _LotEvidence:
                  "Changed intraday purchase or rejected exit")
         rows = account.session.rows.get(held.candidate.ticker)
         _require(rows is not None and len(rows) >= held.next_minute, "Missing intraday purchase evidence")
+        self.order.check(account, held.entered)
         for i, expected in enumerate(self.minutes, held.entered):
             minute = rows[i]
-            _require(expected == (minute.bar, minute.open_us, minute.close_us),
+            _require(expected == _completed(minute),
                      "Changed intraday minute during an open position")
         held.check(account.events, account.cash)
 
@@ -214,6 +241,14 @@ def _checked_bar(bar):
     _require(bar.low <= bar.open <= bar.high and bar.low <= bar.close <= bar.high,
              "Invalid minute price range")
     return bar
+
+
+def _completed(minute):
+    """Validate types before comparing equal-valued ticks and receipt delays."""
+    _require(minute is not None, "Missing completed intraday minute")
+    bar = _checked_bar(minute.bar)
+    _opening_delay(bar.volume, minute.open_us)
+    return bar, minute.open_us, _closing_delay(minute.close_us)
 
 
 def _event(row, minute, kind, status, reason, **detail):
@@ -296,11 +331,13 @@ class _Account:
         bars = self.session.rows[row.ticker]
         boundary = self.at(i) + _DECISION
         reason = None
+        intervening = []
         for j in range(row.signal, i):
             if self.receipt(j, bars[j]) > boundary:
                 reason = "intervening_late"
                 break
             bar = _checked_bar(bars[j].bar)
+            intervening.append((bar, bars[j].open_us, bars[j].close_us))
             if bar.volume and (bar.low <= row.stop or bar.high >= row.target):
                 reason = "intervening_touch"
                 break
@@ -315,6 +352,8 @@ class _Account:
                 reason = "sizing_late"
             else:
                 price = minute.bar.open
+                opening_delay = minute.open_us
+                terms = _Order.sizing_terms(self, row)
                 quantity, reason = _size(self.panel, self.cash, row, price, self.stress, ceiling)
         execution = i + self.delay
         if not reason and self.veto is not None:
@@ -328,13 +367,14 @@ class _Account:
             self.events.append(_event(row, i, "veto", "withheld", reason, price=price, quantity=quantity,
                                       cost_test=cost_test))
         else:
-            self.order = _Order(row, quantity, execution, price, cost_test)
+            self.order = _Order(row, quantity, execution, price, cost_test, opening_delay, tuple(intervening), terms)
             # Even a later rejection consumes this instruction interval.
             self.free = self.at(i + 5)
 
     def buy(self, i):
         _require(self.evidence is None, "Unsettled prior intraday purchase")
         order = self.order
+        order.check(self, i)
         self.order = None
         row, qty = order.candidate, order.quantity
         minute = self.session.rows[row.ticker][i]
@@ -362,7 +402,7 @@ class _Account:
                                   sizing_price=order.sizing_price, cost_test=order.cost_test,
                                   available_at=available.isoformat()))
         if not reason:
-            self.evidence = _LotEvidence(self, minute)
+            self.evidence = _LotEvidence(self, minute, order)
         return qty if reason is None else 0
 
     def sell(self, i, used):

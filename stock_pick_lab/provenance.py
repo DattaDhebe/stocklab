@@ -13,7 +13,7 @@ _MODULES = (
     "coverage", "date_controls",
     "calendar_worksheet", "correlation", "data", "demo", "direction", "disclosure_sources", "updates",
     "breadth_input", "breadth_fit", "breadth_study", "spaced_alternative", "market_coverage",
-    "cash_fit", "cash_leaders", "cash_metrics", "cash_ordering", "cash_replay", "participation",
+    "cash_fit", "cash_leaders", "cash_metrics", "cash_ordering", "cash_replay", "cash_reservations", "participation",
     "outcome_links", "exit_history", "trade_bars", "proposal_volume", "purchase_checks", "lot_sensitivity",
     "exit_hindsight", "exit_learning", "exit_metrics", "profit_review",
     "screen_forecasts", "slot_screen", "slot_metrics", "slot_review", "slot_marks", "slot_costs", "slot_stress",

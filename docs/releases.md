@@ -29,6 +29,15 @@ Use a separate environment and follow the [source installation
 example](../README.md#try-the-development-checkout). For v0.2.0, use
 the release links above.
 
+The [shared cash comparison](cash_reservations.md) adds ten rules
+for deciding between swing and positional offers. Use
+`--cash-reservations`, `--reservation-summary` and the read-only
+`review_cash_reservations()` tool. The order dashboard shows how
+capital limits affect each rule under both fee assumptions.
+[Paper sale checks](sale_chain.md) accept dated holding shortages.
+[Intraday replay](intraday.md) checks the sizing print and completed
+bars through the wait for a delayed purchase.
+
 The [cash dashboard](two_stage_cash.md#did-the-first-choice-beat-the-pool)
 now compares each model's first choice with its same-day pool at two
 cost levels. The [historical audit](outcome_links.md) accepts dated

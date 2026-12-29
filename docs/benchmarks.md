@@ -103,6 +103,39 @@ profitable quarter, `net_without_best_quarter` subtracts the strongest
 quarter by sale date and keeps all other fills fixed. A blank means the
 comparison is unavailable.
 
+## Who gets the cash?
+
+For a [shared account comparison](cash_reservations.md), add
+`--cash-reservations` to a [two-stage](two_stage_cash.md) or
+[participation](participation_cash.md) replay. Use `--funded-horizons`
+and `--order-dashboard` to see the chart. Each rule starts with the
+same capital. Its 15-session and 90-session opportunities draw on
+one balance, so reserving cash for one can displace the other.
+
+Start with **Swing only**, **Positional only** and **Largest**. Largest
+compares the smaller of the two cost forecasts for each horizon.
+**Per session** divides that amount by the horizon length. **Veto**
+can decline that choice. The two switch rules use earlier account
+performance. **Risk switch** also penalizes a fall from peak equity.
+Each rule waits for 90 earlier market sessions of reference results.
+
+Compare normal and doubled costs within the same window. All bars in
+that window use the same scale, centered on the zero return of idle cash.
+Open **Account and sales** for the difference from Largest in percentage
+points, the benchmark comparison, activity and closed sales. **Daily
+vs largest** averages paired daily changes as percentage points of
+starting capital. Its 95% intervals use blocks of 5, 10 and 20 sessions
+when at least 80 complete pairs are available. A completed
+sale can appear even when missing evidence prevents a full return.
+A window spent entirely in warmup has no comparison dates.
+
+**Continuous** keeps positions across the cutoff. **Paused** excludes
+earlier proposals whose holding windows cross it. **Restart** begins
+with fresh capital at the cutoff. Each window answers a different
+question. The chart uses standard stops. When present, `adverse_costs`
+in the JSON gives the separate stop stress results. Historical
+comparisons alone cannot establish forecast accuracy or approve a rule.
+
 ## Did the filter pick better stocks?
 
 A filter can avoid losses by sitting out entire days, even when it

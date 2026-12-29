@@ -26,6 +26,8 @@ For a historical cash study select either `--two-stage-cash` or `--participation
 
 Within each horizon and period, read `ordering` and `first_choices`. Compare direct and challenger bias on identical orders. Report all choices and the subset positive under both costs, idle dates, unfilled attempts, missing sales and complete multi-stock dates. Compare `cash_lift` and `extra_bias` with the same-day pool. A hypothetical leader outside the original three cannot replace a frozen pick.
 
+With `--cash-reservations` call `review_cash_reservations()`. Match `cash_review_id` with the original cash review. Report the synthetic flag, warmup, missing and comparison dates before interpreting a return. Compare both single-horizon accounts, `largest`, `per_session`, `veto` and `switch` at both costs and under adverse stops. Use prior reference marks only. Distinguish a carried account from a restart. Report unresolved holdings separately from completed sales. Never present historical feedback as a verified probability.
+
 In the cash summary compare `swing.ordering` and `positional.ordering` by period. Report scored and mixed dates, unknowns, missed winners, multiple positive choices and changed leaders. Compare the paired within-date AUC difference with its missing-outcome bounds. A winner needs positive net cash at both costs. Keep this full-pool diagnostic separate from the top-three checks.
 
 Read `ordering[period].common_errors` at each cost. Compare `level_rmse` with `within_date_rmse` on the same pool. Report `multi_order_dates` before interpreting the second measure. A singleton date contributes zero within-date error and supplies no evidence of discrimination.

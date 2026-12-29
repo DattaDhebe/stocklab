@@ -1895,6 +1895,92 @@ class CashUncertainty(_Fields):
     blocks: list[CashBlock] | None
 
 
+class ReservationSales(_Fields):
+    completed: int
+    wins: int
+    net_win_rate_pct: float | None
+    wilson_95_pct: list[float] | None
+    net_pnl: float
+    charges: float
+    mean_net_pnl: float | None
+    profit_factor: float | None
+
+
+class ReservationAccount(_Fields):
+    complete: bool
+    halt: dict | None
+    last_valued: str | None
+    considered: int
+    reserved: int
+    reasons: dict[str, int]
+    unfilled: int
+    open_positions: int
+    pending_orders: int
+    unresolved: int
+    drawdown_suspension: bool
+    ending_cash: float | None
+    return_pct: float | None
+    excess_vs_benchmark_pp: float | None
+    max_drawdown_pct: float | None
+    observed_drawdown: dict
+    mean_exposure_pct: float | None
+    turnover_pct: float | None
+    ledger_id: str
+    sales: ReservationSales
+    chosen: dict[str, int]
+    edge_vs_largest_pp: float | None
+    paired_daily_pp: CashUncertainty | None
+
+
+class ReservationScenario(_Fields):
+    benchmark_return_pct: float | None
+    cash_return_pct: float | None
+    accounts: dict[str, ReservationAccount]
+
+
+class ReservationWindow(_Fields):
+    start: str | None
+    due: str | None
+    scheduled_dates: int
+    missing_dates: int
+    warmup_dates: int
+    comparison_dates: int
+    withheld_dates: int
+    unscored_dates: int
+    outside_calendar_dates: int
+    pending_dates: int
+    competing_dates: int
+    decision_id: str
+    last_decisions: list[dict]
+    costs: dict[str, ReservationScenario]
+    adverse_costs: dict[str, ReservationScenario]
+
+
+class CashReservations(_Fields):
+    kind: Literal["cash_reservations"]
+    context: Context
+    synthetic: bool
+    study_id: str
+    notice_mode: str
+    notice_count: int
+    notice_id: str
+    method: Literal["prior-equity-v1"]
+    challenger: Literal["two_stage", "participation"]
+    cash_review_id: str
+    initial_capital: float
+    currency: str
+    split: str
+    lookback: int
+    verified_accuracy: Literal[False]
+    automatic_promotion: Literal[False]
+    trading_authority: Literal[False]
+    shared_capital: Literal[True]
+    windows: dict[str, ReservationWindow]
+    comparison_id: str
+    details_id: str
+    limitations: list[str]
+
+
 class FirstChoiceDifference(_Fields):
     matched_dates: int
     shared_unresolved: int

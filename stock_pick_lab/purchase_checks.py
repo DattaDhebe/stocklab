@@ -178,7 +178,7 @@ def _sale_volume(market, lot, day, sold, execution, totals, previous):
             {"required": minimum, "reported": count, "floor": floor})
 
 
-def purchase_issues(market, source, lots, *, verify_sale, settled):
+def purchase_issues(market, source, lots, *, verify_sale, settled, totals=None):
     """Only matching receipts may raise the minimum for a subsequent trade."""
     purchases = "purchase_checks" in source
     checks, visible, counts = {}, [], Counter()
@@ -200,7 +200,8 @@ def purchase_issues(market, source, lots, *, verify_sale, settled):
             bar = terms[0]
             if bar.date not in market.series.get(bar.key, {}):
                 unresolved.add((bar.key, bar.date))
-    totals = _fill_totals(lots) if purchases else None
+    if purchases and totals is None:
+        totals = _fill_totals(lots)
     issues, details = {}, {}
     # A delayed reading must never lower an already established minimum.
     readings = defaultdict(list)

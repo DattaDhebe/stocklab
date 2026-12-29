@@ -174,6 +174,121 @@ class SaleSessionVolumeTests(unittest.TestCase):
         self.case.fill["session_volume"] = 2
         self.assertIsNone(self.row()["sale_volume"]["floor"])
 
+    def hold_short(self, *, lot=None, **changes):
+        lot = lot or self.case.lot
+        event = stamp(lot["exit"]["filled_at"], seconds=-7)
+        record = {"id": "hidden-check", "lot_id": lot["id"], "entry_id": lot["entry"]["id"],
+                  "ticker": lot["ticker"], "issuer": lot["issuer"], "opened_at": lot["entry"]["received_at"],
+                  "event_at": event, "received_at": stamp(event, seconds=1), "quantity": 2, "session_volume": 1}
+        record.update(changes)
+        self.book.setdefault("holding_shortages", []).append(record)
+        return record
+
+    def test_missing_total_after_holding_shortage_cannot_be_replaced_by_print_size(self):
+        self.hold_short()
+        self.case.fill["volume"] = 5
+        for count in (None, 4, 201):
+            self.case.fill["session_volume"] = count
+            self.case.unavailable("sale_volume")
+        self.case.fill["session_volume"] = 5
+        report = self.case.audit()
+        self.assertEqual(report["economic"]["wins"], 1)
+        self.assertEqual(self.row()["holding_volume"], {"checks": 1, "sale_session_checks": 1,
+                                                       "last_reported": 1, "last_required": 2})
+        self.assertEqual(report["chain"]["holding_shortages"], 1)
+        self.assertNotIn("hidden-check", str(report))
+        self.assertEqual(self.case.audit(limit=0)["review_id"], report["review_id"])
+
+    def test_older_or_repeated_exchange_print_cannot_be_reused_after_delayed_receipt(self):
+        sold = self.case.exit["filled_at"]
+        self.case.fill["session_volume"] = 150
+        record = self.hold_short(received_at=stamp(sold, seconds=10), recovered_at=stamp(sold, seconds=30))
+        for offset in (1, 0):
+            record["event_at"] = stamp(sold, microseconds=offset)
+            self.case.unavailable("holding_clock")
+        record["event_at"] = stamp(sold, microseconds=-1)
+        self.assertEqual(self.row()["status"], "completed")
+        record["recovered_at"] = stamp(sold, seconds=9)
+        self.case.unavailable("holding_unverified")
+
+    def test_prior_session_shortage_does_not_block_later_exit_or_create_a_sale(self):
+        self.hold_short(event_at=self.case.days[2]["close"], received_at=self.case.days[2]["close"])
+        earlier = self.case.audit(2)
+        self.assertEqual(earlier["states"], {"open": 1})
+        self.assertIsNone(earlier["details"][0]["sale_labels"])
+        self.assertEqual(self.row()["holding_volume"]["sale_session_checks"], 0)
+        self.assertEqual(self.case.audit()["economic"]["wins"], 1)
+
+    def test_delayed_hold_cannot_change_an_earlier_review_or_an_already_recorded_sale(self):
+        self.book["holding_shortages"] = []
+        baseline = self.case.audit()
+        earlier = self.case.audit(2)
+        rec = self.hold_short(received_at=stamp(self.case.exit["received_at"], microseconds=1))
+        self.assertEqual(self.case.audit(2), earlier)
+        self.assertEqual(self.case.audit(), baseline)
+        rec["recovered_at"] = rec["received_at"]
+        rec["received_at"] = self.case.exit["filled_at"]
+        self.assertEqual(self.case.audit(), baseline)
+        rec["recovered_at"] = self.case.exit["received_at"]
+        self.case.unavailable("sale_volume")
+
+    def test_shortage_requires_exact_purchase_and_complete_receipt(self):
+        del self.book["purchase_checks"]
+        self.case.fill["session_volume"] = 100
+        rec = self.hold_short()
+        for field, value in (("issuer", "OTHER"), ("entry_id", "different"), ("ticker", "XLON:TEST"),
+                             ("quantity", True), ("quantity", 1), ("opened_at", self.case.entry["filled_at"]),
+                             ("event_at", self.case.days[1]["open"]), ("session_volume", 2),
+                             ("session_volume", None), ("session_volume", False),
+                             ("event_at", stamp(self.case.days[2]["close"], seconds=1))):
+            with self.subTest(field=field):
+                self.book["holding_shortages"] = [{**rec, field: value}]
+                self.case.unavailable("holding_unverified")
+        self.book["holding_shortages"] = [rec, deepcopy(rec)]
+        self.case.unavailable("holding_unverified")
+
+    def test_same_day_fills_count_but_sale_requirement_cannot_cross_lots(self):
+        _, fill, lot = self.closed(purchase=None, volume=None)
+        self.hold_short(lot=lot, session_volume=3)
+        self.assertEqual(self.row("B")["reason"], "sale_volume")
+        self.assertEqual(self.row()["status"], "completed")
+        fill["session_volume"] = 4
+        self.assertEqual(self.row("B")["holding_volume"]["last_required"], 4)
+        self.assertEqual(self.case.audit()["price"]["completed"], 2)
+
+    def test_unmatched_prior_lot_is_counted_but_cannot_veto_the_current_holding(self):
+        self.hold_short(lot_id="older", entry_id="purchase-older")
+        report = self.case.audit()
+        self.assertEqual(report["chain"]["unmatched_shortages"], 1)
+        self.assertEqual(report["economic"]["completed"], 1)
+        self.assertNotIn("holding_volume", self.row())
+
+    def test_invalid_holding_inventory_or_envelope_fails_before_review(self):
+        for inventory in (None, {}, 0, [None], [{"received_at": self.case.days[2]["close"]}]):
+            self.book["holding_shortages"] = inventory
+            with self.assertRaises(ValueError):
+                self.case.audit()
+
+    def test_retained_check_follows_the_split_only_from_its_effective_date(self):
+        self.case.data["actions"] = [{"ticker": self.case.lot["ticker"], "issuer": "CITY", "kind": "split",
+                                     "known_at": self.case.days[2]["close"], "ex_date": self.case.days[3]["date"],
+                                     "numerator": 2, "denominator": 1}]
+        for bar in self.case.data["bars"][6::2]:
+            for name in ("open", "high", "low", "close"):
+                bar[name] /= 2
+        self.case.exit.update(quantity=4, price="50.5")
+        self.case.fill.update(quantity=4, price="50.5", session_volume=4)
+        rec = self.hold_short()
+        self.case.unavailable("holding_unverified")
+        rec.update(quantity=4, session_volume=3)
+        self.hold_short(id="older", event_at=self.case.days[2]["close"], received_at=self.case.days[2]["close"])
+        report = self.case.audit()
+        self.assertEqual(report["price"]["completed"], 1)
+        self.assertEqual(self.row()["holding_volume"], {"checks": 2, "sale_session_checks": 1,
+                                                       "last_reported": 3, "last_required": 4})
+        self.book["holding_shortages"].reverse()
+        self.assertEqual(report, self.case.audit())
+
 
 if __name__ == "__main__":
     unittest.main()

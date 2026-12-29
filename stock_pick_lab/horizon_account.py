@@ -233,7 +233,9 @@ class Account:
         self.last = day
         self._digest.update(_encode([day.isoformat(), str(self.cash), str(self.equity)]) + b"\n")
 
-    def reserve(self, view, offers, period, returns_cache):
+    def reserve(self, view, offers, period, returns_cache, *, cash_order=None):
+        _require((cash_order is not None) == (self.selection == "cash"),
+                 "Only the separate cash comparison can reserve a forecast lot")
         if self.halt is not None:
             return
         day = view.as_of
@@ -269,7 +271,7 @@ class Account:
         plans = allocate(view, passed, held, self.terms, self.cash, self.equity, self.peak, self.initial,
                          allocation=self.allocation, returns_cache=returns_cache, quantity_check=check,
                          order_review=self._orders is not None, gross_fit=self._gross_fit, lot_filter=self._lot_filter,
-                         stress_hurdle=self._stress_hurdle)
+                         stress_hurdle=self._stress_hurdle, cash_order=cash_order)
         commitment = Fraction(0)
         for row, plan in zip(passed, plans, strict=True):
             _require(row["ticker"] == plan["ticker"], "Reservation order changed")
@@ -289,10 +291,11 @@ class Account:
                 self.openings.reserve(day, row, plan)
             self.lots.append(_Lot(row, plan, day, position))
             self.reserved += 1
-            move = row["expected_gross"]
+            forecast = ({"expected_net_cash": str(cash_order[1])} if cash_order is not None
+                        else {"expected_gross": str(row["expected_gross"])
+                              if isinstance(row["expected_gross"], Decimal) else row["expected_gross"]})
             self._event(day, row, "reservation", quantity=plan["quantity"], reserved=float(plan["reserved"]),
-                        expected_gross=str(move) if isinstance(move, Decimal) else move,
-                        allocation_rank=plan.get("allocation_rank"))
+                        allocation_rank=plan.get("allocation_rank"), **forecast)
         if self._orders is not None:
             for row in offers:
                 self._orders.record(day, row, records[row["rank"]])

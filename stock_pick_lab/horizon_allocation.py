@@ -132,7 +132,7 @@ def _smaller(row, hurdle, quantity):
     return quantity - lot
 
 
-def _attempt(view, order, held, terms, hurdle, limits, returns, retain, quantity_check, lot_filter):
+def _attempt(view, order, held, terms, hurdle, limits, returns, retain, quantity_check, lot_filter, cash_order=None):
     base, gross, risk = limits
     sectors = Counter()
     slots = [(item["ticker"], item["issuer"]) for item in held]
@@ -175,7 +175,16 @@ def _attempt(view, order, held, terms, hurdle, limits, returns, retain, quantity
                 reason = plan["reason"]
             else:
                 _verify(plan, row, terms, budget, allowance)
-                projected = _projected_gain(hurdle, row, plan["quantity"])
+                if cash_order is not None:
+                    # A net cash prediction is tied to one exact lot and fee
+                    # schedule. A smaller order needs a different forecast.
+                    quantity, projected = cash_order
+                    if plan["quantity"] != quantity:
+                        plans[row["rank"]] = {"ticker": ticker, "quantity": 0,
+                                              "reason": "forecast_quantity_changed", "allocation_rank": rank}
+                        continue
+                else:
+                    projected = _projected_gain(hurdle, row, plan["quantity"])
                 if projected is None or projected <= 0:
                     plans[row["rank"]] = {"ticker": ticker, "quantity": 0, "reason": "cost_hurdle",
                                           "proposed_quantity": plan["quantity"], "allocation_rank": rank}
@@ -243,7 +252,7 @@ def _amount(value):
 @_cash_arithmetic()
 def allocate(view: EvidenceMarket, offers, held, terms, cash, equity, peak, initial, *,
              allocation="rank", returns_cache=None, quantity_check=None, order_review=False,
-             gross_fit=False, lot_filter=False, stress_hurdle=False) -> list[dict]:
+             gross_fit=False, lot_filter=False, stress_hurdle=False, cash_order=None) -> list[dict]:
     """Return one plan per original offer. The caller supplies dated holdings.
 
     Pass the same initially empty returns_cache only within a single signal
@@ -271,13 +280,19 @@ def allocate(view: EvidenceMarket, offers, held, terms, cash, equity, peak, init
     _require(type(stress_hurdle) is bool and (not stress_hurdle or (
         order_review and quantity_check is None and not lot_filter and not gross_fit)),
         "A stressed hurdle needs an independent order review")
+    if cash_order is not None:
+        _require(type(cash_order) is tuple and len(cash_order) == 2 and type(cash_order[0]) is int
+                 and cash_order[0] > 0 and _amount(cash_order[1]) and cash_order[1] > 0
+                 and len(offers) == 1 and allocation == "rank" and quantity_check is None
+                 and not any((stress_hurdle, gross_fit, order_review, lot_filter)),
+                 "Expected one positive frozen cash estimate for the proposed quantity")
     previous = 0
     for row in offers:
         rank, move = row.get("rank"), row.get("expected_gross")
         _require(type(rank) is int and previous < rank <= 3 and row.get("status") == "WATCH"
                  and row.get("ticker") and row.get("issuer") and type(row.get("volume")) is int
-                 and row["volume"] > 0 and type(move) in (int, float, Decimal)
-                 and _decimal(move).is_finite() and (gross_fit or move >= -1),
+                 and row["volume"] > 0 and (cash_order is not None or
+                 (type(move) in (int, float, Decimal) and _decimal(move).is_finite() and (gross_fit or move >= -1))),
                  "Expected original ordered WATCH forecasts")
         previous = rank
     if not offers:
@@ -299,7 +314,7 @@ def allocate(view: EvidenceMarket, offers, held, terms, cash, equity, peak, init
     # that lexicographic order and max keeps the first exact tie.
     orders = permutations(offers) if allocation == "optimize" else (offers,)
     results = (_attempt(view, order, held, terms, hurdle, (base, gross, risk), returns,
-                        allocation == "rank", quantity_check, lot_filter) for order in orders)
+                        allocation == "rank", quantity_check, lot_filter, cash_order) for order in orders)
     _, best = max(results, key=lambda result: result[0])
     returns.check()
     for row in offers:

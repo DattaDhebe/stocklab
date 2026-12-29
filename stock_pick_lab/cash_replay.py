@@ -202,7 +202,8 @@ class _Study:
         self.controls = []
         self.details = deque(maxlen=limit)
 
-    def process(self, market, calendar, i, mature, start, split, value, state, prepared, first, terms, retry, openings):
+    def process(self, market, calendar, i, mature, start, split, value, state, prepared, first, terms, retry, openings,
+                *, capture_for=None):
         day, end = calendar[i], i + self.length
         due = calendar[end] if end < len(calendar) else None
         key = ("training" if day < start else "later" if day >= split else
@@ -222,6 +223,10 @@ class _Study:
                  forecasts["normal"], forecasts["doubled"])
                 for row, rank, sizes, _, _, forecasts, _ in projected
             ))
+            if capture_for is not None:
+                from .cash_reservations import capture
+                name, offers = capture_for
+                offers[name] = capture(name, self.fits["normal"].challenger, detail["first_choices"], projected)
             terminal = _view(market, due) if state == "mature" else None
             period = calendar[i + 1:end + 1]
             books = [self.metrics[key]] if key in self.metrics else []
@@ -259,7 +264,7 @@ class _Study:
 
 
 def compare_cash(market, history, terms, panel, start, split, calendar, lengths, limit, retry, pin, *,
-                 challenger="participation"):
+                 challenger="participation", reservations=None):
     """Forecast all sized WATCH orders and compare positive subsets of the original three."""
     _require(all(t.bps is not None for t in terms.values()), "Cash comparison requires known trading costs")
     two_stage = challenger == "two_stage"
@@ -284,9 +289,12 @@ def compare_cash(market, history, terms, panel, start, split, calendar, lengths,
         else:
             state = "future" if i not in features else "open" if str(calendar[i]) in history.open_dates else "missing"
         openings = {}
-        for study in studies.values():
+        dated = {} if reservations is not None and calendar[i] >= start else None
+        for name, study in studies.items():
             study.process(market, calendar, i, mature, start, split, features.get(i), state, prepared, first,
-                          terms, retry, openings)
+                          terms, retry, openings, capture_for=(name, dated) if dated is not None else None)
+        if dated is not None:
+            reservations[i] = None if prepared is None else {} if None in dated.values() else dated
     if not two_stage:
         _require(participation(market, panel, history._schedule) == (features, evidence),
                  "Participation evidence changed during replay")

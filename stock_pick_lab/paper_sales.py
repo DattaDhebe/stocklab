@@ -31,6 +31,10 @@ def _book(market, path):
     header = _HEADER | {"study_id", "decisions"} if linked else _HEADER
     if doc["format"] == 3:
         header = header | {"positions", "executions"}
+        if "holding_shortages" in doc:
+            header.add("holding_shortages")
+            _require(type(doc["holding_shortages"]) is list and len(doc["holding_shortages"]) <= 20000,
+                     "Invalid holding shortage inventory")
         if "purchase_checks" in doc:
             header.add("purchase_checks")
             _require(isinstance(doc["purchase_checks"], list) and len(doc["purchase_checks"]) <= 20000,

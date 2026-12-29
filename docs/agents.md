@@ -561,6 +561,17 @@ across both costs. Try these prompts in the two-stage example.
 > from completed sales and which came from unfilled orders. Did the
 > positive list earn more cash? Treat a missing result as unknown.
 
+For [competing 15-session and 90-session offers](cash_reservations.md),
+add `--cash-reservations` at startup. Check that `cash_review_id`
+matches the underlying forecast review. Ask the following.
+
+> Use `review_cash_reservations()`. How many dates had two competing
+> offers? Compare the largest net estimate with the best estimate per
+> session and both single-horizon accounts. Did using only the prior
+> 90 sessions change the choice? Check costs, drawdown, unresolved
+> exits and idle dates. Repeat at doubled fees and under adverse stops.
+> If coverage is insufficient, explain what was missing.
+
 For a [cash comparison using market participation](participation_cash.md),
 start the server with `--horizon-replay`, `--participation-panel`,
 `--cash-from` and `--release-before`. Use `review_cash_forecasts()`

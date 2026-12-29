@@ -497,7 +497,8 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
                     breadth_gap: bool = False, slot_study: bool = False, profit_review: bool = False,
                     release_before: date | None = None, rank_review: bool = False, paired_orders: bool = False,
                     participation_panel: EvidenceMarket | None = None, cash_from: date | None = None,
-                    participation_pin: str | None = None, two_stage_cash: bool = False) -> dict:
+                    participation_pin: str | None = None, two_stage_cash: bool = False,
+                    cash_reservations: bool = False) -> dict:
     """Check original ranked names on two historical evidence vintages. No change to forward grades."""
     _require(isinstance(market, EvidenceMarket) and isinstance(history, ForecastHistory)
              and history.horizon_models_id, "Supply a dated book with frozen horizon forecasts")
@@ -515,6 +516,9 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
     _require(participation_panel is None or isinstance(participation_panel, EvidenceMarket),
              "Supply dated evidence as the participation panel")
     _participation_options(participation_panel is not None, cash_from, release_before, participation_pin, two_stage_cash)
+    _require(type(cash_reservations) is bool and
+             (not cash_reservations or two_stage_cash or participation_panel is not None),
+             "Use cash reservations with --two-stage-cash or --participation-panel")
     _require(type(forecast_deviation) is bool, "Expected an explicit forecast deviation flag")
     _require(type(training_spacing) is bool, "Expected an explicit training spacing flag")
     _require(type(gross_correction) is bool, "Expected an explicit gross return correction flag")
@@ -825,13 +829,25 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
     if participation_panel is not None or two_stage_cash:
         from .cash_replay import compare_cash
         challenger = "two_stage" if two_stage_cash else "participation"
+        reservations = {} if cash_reservations else None
         cash = compare_cash(market, history, terms, participation_panel, cash_from, release_before, locked,
-                            _PERIODS, detail_limit, retry_after_receipt, participation_pin, challenger=challenger)
+                            _PERIODS, detail_limit, retry_after_receipt, participation_pin, challenger=challenger,
+                            reservations=reservations)
         report[challenger + "_cash"] = cash
         report["evidence_id"] = _digest([report["evidence_id"], cash["method"], cash["review_id"]])
         report["limitations"].append(
             "The cash review compares historical estimates for independent proposals. "
             "The original ranking and funded accounts stay unchanged.")
+        if reservations is not None:
+            from .cash_reservations import compare_reservations
+            compared = compare_reservations(market, locked, reservations, terms, capital, release_before,
+                                            challenger, cash["review_id"], detail_limit,
+                                            study_id=history.study_id, funding=funding,
+                                            panel_synthetic=cash.get("participation", {}).get("synthetic", False))
+            report["cash_reservations"] = compared
+            report["evidence_id"] = _digest([report["evidence_id"], compared["comparison_id"]])
+            report["limitations"].append(
+                "Cash reservations compare separate hypothetical accounts with one shared budget per rule.")
     if orders is not None:
         orders.bind(pools, report)
     return report

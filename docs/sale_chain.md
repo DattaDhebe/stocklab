@@ -184,6 +184,58 @@ exit receipt arrives and the sale passes review, including any supplied
 purchase and forecast checks. A disputed or incomplete sale cannot
 raise the minimum or erase an earlier verified purchase reading.
 
+### A holding check found too few shares
+
+If the stock traded too few shares while a simulated lot was open,
+you can retain that check in the optional format 3 array
+`holding_shortages`. A check records a volume constraint only. It
+cannot price the holding, change a stop or credit sale proceeds.
+
+For example, a fictional account bought six shares today. With no
+other fills it needs twelve cumulative shares to sell all six. If a
+check finds eleven, preserve these fields together.
+
+```json
+{
+  "id": "check-1",
+  "lot_id": "lot-7",
+  "entry_id": "buy-7",
+  "ticker": "XNAS:DEMO",
+  "issuer": "DEMO",
+  "opened_at": "2025-12-10T15:00:01Z",
+  "event_at": "2025-12-10T15:25:00Z",
+  "received_at": "2025-12-10T15:25:03Z",
+  "quantity": 6,
+  "session_volume": 11
+}
+```
+
+Use the exact opening receipt time for `opened_at`. The exchange trade
+`event_at` must fall in a confirmed session, at or after opening and
+no later than `received_at`. If restored, include `recovered_at` at
+or after receipt. Reviews exclude checks unavailable at the cutoff or
+when the sale was recorded. An exchange trade can precede the receipt
+of a delayed check, but a sale must use a strictly newer trade than
+the check itself. Reusing the same trade gives `holding_clock`.
+
+Supply the quantity held that day, including any effective splits.
+The reported session total must be a nonnegative whole count below
+the shares filled through the trade plus the holding. A mismatched
+opening, repeated check identifier or exchange event within the lot,
+or unsupported count gives `holding_unverified`.
+
+For a sale on the same local trading date, supply a fresh cumulative
+total on the execution. A missing count gives `sale_volume` and
+withholds both grades, even when the print size is known. The extra
+requirement expires with the session and stays with this lot.
+
+Compare `chain.holding_shortages` with `chain.unmatched_shortages`
+to count visible checks and those without a visible lot. On matched
+checks, inspect `details[].holding_volume` for `checks`,
+`sale_session_checks`, `last_reported` and `last_required`. The last
+two fields refer to the latest exchange event. An omitted history
+cannot establish that a holding was monitored.
+
 ### Trace a release across receipts
 
 Use the fictional UK market from the first example. This second book

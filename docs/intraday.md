@@ -128,6 +128,19 @@ as a stop retry. Each retry uses its own opening price and remaining volume.
 Reports can arrive together or out of order. Cash stays tied up until the
 latest required report is available.
 
+The replay also checks the five completed minutes between the signal and
+sizing, including their receipt delays. It retains the opening price used
+for sizing and the delay before that print was observed. It checks these
+observations before processing the purchase and again before reporting a
+sale or unresolved position. A missing or replaced observation stops the
+replay, even if the replacement would have produced the same quantity.
+
+For example, suppose sizing used a 10:15 opening price of 100 and a delayed
+purchase used the 10:16 open. A later report that the 10:15 price reached
+95 cannot trigger a stop on that position. The 10:15 high, low and final
+share count were unknown at sizing. A change to the opening price itself
+would invalidate the evidence used to size the order.
+
 A complete sequence with no eligible sale leaves an unresolved position.
 A missing step, changed observation or disputed receipt makes the replay
 fail before it can credit proceeds or report an unresolved position. These

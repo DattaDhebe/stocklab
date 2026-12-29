@@ -377,6 +377,23 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
                                   slot_screen=(schema.SlotScreen, ...))
             replay_schema = create_model("Slots" + replay_schema.__name__, __base__=replay_schema,
                                          funded=(funded, ...), slot_review=(schema.SlotReview, ...))
+        if "cash_reservations" in horizon_replay:
+            from .cash_reservations import checked_reservations
+            replay_schema = create_model("Reserved" + replay_schema.__name__, __base__=replay_schema,
+                                         cash_reservations=(schema.CashReservations, ...))
+            saved_reservations = schema.CashReservations.model_validate(checked_reservations(horizon_replay))
+
+            @server.tool(annotations=readonly)
+            def review_cash_reservations() -> schema.CashReservations:
+                """Compare one shared budget across historical swing and positional offers.
+
+                Inspect continuous, paused and restarted paths under both charges and adverse stops.
+                Check warmup, missing dates, completed sales and drawdown before comparing results.
+                Compare decision_id and cash_review_id, then read paired_daily_pp for uncertainty.
+                The frozen comparison cannot change a pick, promote a model or place an order.
+                """
+                return saved_reservations
+
         saved_replay = replay_schema.model_validate(horizon_replay)
 
         if "participation_cash" in horizon_replay or "two_stage_cash" in horizon_replay:

@@ -86,6 +86,70 @@ class PendingStepTests(unittest.TestCase):
             with self.subTest(index=index, revised=revised):
                 self.reject(changes, 114, partial(revise, index=index, replacement=revised))
 
+    def test_cannot_replace_sizing_print_or_completed_bars_while_holding(self):
+        def revise(account, index, value):
+            rows = list(account.session.rows[STOCK])
+            rows[index] = value
+            account.session.rows[STOCK] = tuple(rows)
+
+        # A revision can contradict the original observation even if it
+        # would have led to exactly the same decision and quantity.
+        for index, value in ((105, observed(low=98)), (108, observed(high=112)), (108, None),
+                             (109, observed(receipt=2)), (109, observed(receipt=True)),
+                             (110, observed(101)), (110, observed(volume=0)), (110, None),
+                             (110, observed()._replace(open_us=2)), (111, observed(receipt=True))):
+            for end in ({112: observed(high=111)}, {i: observed(volume=0) for i in range(112, 150)}):
+                with self.subTest(index=index, value=value, closed=bool(end[112].bar.volume)):
+                    self.reject(end, 112, partial(revise, index=index, value=value))
+
+    def test_late_completion_of_sizing_minute_cannot_supply_a_protective_touch(self):
+        clean = simulate({112: observed(high=111)})
+        pending = observed(low=88, high=180, volume=1, receipt=600 * MINUTE)
+        # The print is observed at sizing. The rest of that minute belongs
+        # to a time before purchase, even when its report arrives after exit.
+        self.assertEqual(simulate({110: pending, 112: observed(high=111)}), clean)
+
+    def test_cost_review_cannot_rewrite_opening_or_its_completed_history(self):
+        for delay in (0, 1):
+            for index, change in ((108, quote(low=99)), (109, quote(closed=1)),
+                                  (110, quote(101)), (110, quote(opened=2))):
+                with self.subTest(delay=delay, index=index, change=change):
+                    panel = SimpleNamespace(fixed_fee=TICK, cost_bps=10, lots={A: 1})
+                    rows = [quote() for _ in range(150)]
+                    session = SimpleNamespace(start=START, signals={105: [setup(A)]}, rows={A: rows})
+
+                    def revise(ticker, minute, price, quantity, *, index=index, change=change, rows=rows):
+                        self.assertEqual((ticker, price), (A, 100 * TICK))
+                        rows[index] = change
+                        return {"reason": None}
+
+                    with self.assertRaisesRegex(ValueError, "Changed"):
+                        simulate_day(panel, session, 50_000 * TICK, ranking="technical", stress=1,
+                                     delay=delay, reserve=10, veto=revise)
+
+    def test_changed_sizing_evidence_fails_before_debit_or_rejection(self):
+        execute = _Account.buy
+        cases = ((106, observed(low=95)), (109, observed(receipt=10_000_001)), (110, observed(99)),
+                 (110, observed()._replace(open_us=11_000_000)))
+        for index, replacement in cases:
+            for volume in (200_000, 1):
+                with self.subTest(index=index, revised=replacement, volume=volume):
+                    state = []
+
+                    def alter(account, i, index=index, replacement=replacement, state=state):
+                        bars = list(account.session.rows[STOCK])
+                        bars[index] = replacement
+                        account.session.rows[STOCK] = tuple(bars)
+                        state.append((account, account.cash))
+                        return execute(account, i)
+
+                    with patch.object(_Account, "buy", alter), self.assertRaises(ValueError):
+                        simulate({111: observed(volume=volume)})
+                    (account, before), = state
+                    self.assertEqual(account.cash, before)
+                    self.assertFalse(account.buys)
+                    self.assertFalse(any(step["kind"] == "buy" for step in account.events))
+
     def test_receipt_clock_must_correspond_to_the_observed_minute(self):
         receipt = _Account.receipt
 

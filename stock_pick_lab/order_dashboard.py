@@ -2350,6 +2350,139 @@ Missing opening sessions are a subset of unknown entries. Overlapping orders can
 These results cover the original offers regardless of the account selected above.</p></section>"""
 
 
+_RESERVATION_STYLE = """
+.reservation-board{margin:18px 0}
+.reservation-board .window{margin-top:20px;border-top:1px solid #d8e2ee;padding-top:16px}
+.reservation-board .policies{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,390px),1fr));
+gap:12px;margin-top:12px}
+.reservation-board .rule{background:#f3f6fb;padding:12px 14px;border-radius:12px}
+.reservation-board h4{margin:0 0 6px;color:#153567}
+.reservation-board .fees{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,178px),1fr));gap:10px}
+.reservation-board .track{position:relative;background:#dce4f0;height:10px;margin:8px 0}
+.reservation-board .track:after{position:absolute;inset:0 auto 0 50%;content:"";border-left:2px solid #14253e}
+.reservation-board .track i{position:absolute;background:#007c70}
+.reservation-board .track .loss{background:#bb432a}
+.reservation-board .amount{font-size:15px;font-weight:650}
+.reservation-board .fees p,.reservation-board .fees b,.reservation-board .fees summary{margin:2px 0;font-size:13px}
+.reservation-board summary{color:#214aab;font-weight:650;cursor:pointer}
+.reservation-board summary:focus-visible{outline:3px solid #375ee6;outline-offset:2px}
+.reservation-board .facts div{font-size:13px;padding:3px 0;flex-wrap:wrap;gap:2px 8px}
+@media print{.reservation-board .rule{break-inside:avoid;print-color-adjust:exact;-webkit-print-color-adjust:exact}}
+"""
+
+_RESERVATION_RULES = (
+    ("direct", "Direct"), ("swing", "Swing only"), ("positional", "Positional only"), ("largest", "Largest"),
+    ("swing_first", "Swing first"), ("positional_first", "Positional first"), ("per_session", "Per session"),
+    ("veto", "Veto"), ("switch", "Risk switch"), ("return_switch", "Return switch"),
+)
+
+
+def _paired_changes(paired):
+    if not paired:
+        return []
+    rows = [("Daily vs largest", _number(paired["mean_excess"], signed=True, suffix=" pp")),
+            ("Paired sessions", _count(paired["dates"]) - _count(paired["missing"]))]
+    if paired["reason"]:
+        reason = "Too few dates for intervals" if paired["reason"] == "insufficient_dates" else "Missing pairs"
+        rows.append(("95% blocks", reason))
+    else:
+        for block in paired["blocks"]:
+            bounds = " to ".join(_number(block[k], signed=True) for k in ("lower", "upper"))
+            rows.append((f'95% · {_count(block["length"])} sessions', bounds + " pp"))
+    return rows
+
+
+def _reservation_cost(row, cost, scale, context):
+    value = row["return_pct"] if row["complete"] else None
+    amount = _number(value, signed=True, suffix="%")
+    bar = ""
+    if value is not None:
+        width = 50 * (abs(value) / scale) if scale else 0.
+        left = 50 - width if value < 0 else 50
+        style = ' class="loss"' if value < 0 else ""
+        bar = (f'<div class="track" aria-hidden="true">'
+               f'<i{style} style="left:{left:.6f}%;width:{width:.6f}%"></i></div>')
+    state = "Incomplete" if not row["complete"] else "Idle" if not row["considered"] else "Complete"
+    sales = row["sales"]
+    counts = [(title, f'{_count(row[key]):,}') for key, title in (
+        ("considered", "Considered"), ("reserved", "Reserved"), ("unfilled", "Unfilled"),
+        ("open_positions", "Open positions"), ("pending_orders", "Pending orders"), ("unresolved", "Unresolved"))]
+    metrics = _facts([
+        ("vs largest", _number(row.get("edge_vs_largest_pp"), signed=True, suffix=" pp")),
+        *_paired_changes(row.get("paired_daily_pp")),
+        ("vs benchmark", _number(row["excess_vs_benchmark_pp"], signed=True, suffix=" pp")),
+        ("Exposure", _number(row["mean_exposure_pct"], suffix="%")),
+        ("Turnover", _number(row["turnover_pct"], suffix="%")),
+        ("Swing choices", _count(row["chosen"]["swing"])), ("Positional choices", _count(row["chosen"]["positional"])),
+        *counts,
+        ("Observed sales", _count(sales["completed"])), ("Net wins", _count(sales["wins"])),
+        ("Win rate", _number(sales["net_win_rate_pct"], suffix="%")),
+        ("Mean net cash", _number(sales["mean_net_pnl"], signed=True)),
+        ("Profit factor", _number(sales["profit_factor"])),
+    ])
+    return f"""<div><b>{_name(cost)} · {state}</b><div class="amount">Return {amount}</div>{bar}
+<p>Drawdown {_number(row["max_drawdown_pct"], suffix="%")}</p>
+<details><summary>Account and sales<span class="sr"> · {context} · {_name(cost)}</span></summary>
+{metrics}</details></div>"""
+
+
+def _reservation_window(data, title, policy):
+    costs = data["costs"]
+    fees = ("normal", "doubled")
+    values = [costs[c]["accounts"][key] for key, _ in _RESERVATION_RULES for c in fees]
+    scale = max((abs(row["return_pct"]) for row in values
+                 if row["complete"] and row["return_pct"] is not None), default=0.)
+    periods = [date.fromisoformat(data[k]).isoformat() if data[k] else "Unavailable" for k in ("start", "due")]
+    counts = " · ".join(f"{label} {_count(data[key + '_dates']):,}" for key, label in (
+        ("scheduled", "Scheduled"), ("warmup", "Warmup"), ("withheld", "Withheld"),
+        ("unscored", "Unscored"), ("missing", "Missing"), ("comparison", "Compared"), ("competing", "Competing")))
+    for key, label in (("outside_calendar_dates", "Outside calendar"), ("pending_dates", "Pending")):
+        if key in data:
+            counts += f" · {label} {_count(data[key]):,}"
+    benchmarks = " · ".join(f'{_name(c)} · Benchmark {_number(costs[c]["benchmark_return_pct"], signed=True, suffix="%")}'
+                             for c in fees)
+    if not data["comparison_dates"]:
+        benchmarks += " · No comparison dates"
+    cards = []
+    if data["comparison_dates"] or any(r["considered"] or r["sales"]["completed"] for r in values):
+        for key, label in _RESERVATION_RULES:
+            pair = "".join(_reservation_cost(costs[c]["accounts"][key], c, scale, f"{title} · {label}") for c in fees)
+            cards.append(f'<div class="rule"><h4>{label}</h4><div class="fees">{pair}</div></div>')
+    else:
+        cards.append('<p class="warning">All rules · Return Unavailable · No offers to compare at either cost.</p>')
+    return f"""<div class="window"><div class="line"><h3>{title}</h3><small>{' to '.join(periods)}</small></div>
+<p>{policy}</p><p>{counts}</p><p>{benchmarks}</p><div class="policies">{''.join(cards)}</div></div>"""
+
+
+def _reservation_chart(report, currency, challengers):
+    from .cash_reservations import checked_reservations
+
+    row = checked_reservations(report)
+    if (challengers != [row["challenger"]] or row["currency"] != currency
+            or not re.fullmatch("[A-Z]{3}", currency) or row["verified_accuracy"] is not False):
+        raise ValueError("Incompatible reservation comparison")
+    model = "Two-stage" if row["challenger"] == "two_stage" else "Participation"
+    windows = row["windows"]
+    cards = "".join(_reservation_window(windows[key], title, policy) for key, title, policy in (
+        ("continuous", "Continuous", "Carry positions across the cutoff and keep cross-boundary proposals."),
+        ("paused", "Paused", "Withhold earlier proposals whose horizons cross the cutoff."),
+        ("restart", "Restart", "Start at the cutoff with fresh capital and no earlier holdings.")))
+    adverse = (" See adverse_costs in the JSON for a separate adverse stop replay."
+               if any("adverse_costs" in window for window in windows.values()) else "")
+    return f"""<section class="reservation-board"><div class="line"><h2>Who gets the cash?</h2>
+<span class="pill">{model} · Historical shared capital</span></div>
+<p>Each rule starts with {_number(row["initial_capital"])} {currency} and shares that balance across horizons.
+Rules wait for 90 preceding market sessions of reference results. Direct uses direct forecasts.
+The other rules use {model.lower()} forecasts. Compare 15-session swing with 90-session positional offers.</p>
+<p>Largest compares the lower of each offer’s two cost forecasts. Per session divides by the holding period.
+Veto can decline that choice. Risk switch penalizes drawdowns when comparing earlier results.</p>
+<p>Each window uses one scale centered on idle cash at 0%. Left is loss and right is gain.
+The paired columns show standard stops at normal and doubled costs.{adverse}</p>
+<p class="hint">Completed sales describe observed outcomes only. Missing evidence can leave the account
+return unavailable even when sales closed. No new training, verified accuracy or automatic promotion.</p>
+{cards}</section>"""
+
+
 def _page(report):
     funded, context = report["funded"], report["context"]
     cases = funded["scenarios"]
@@ -2444,6 +2577,9 @@ def _page(report):
         chart, cash_style = _cash_chart(report, currency, challengers[0])
         panels += chart
         style += cash_style
+    if "cash_reservations" in report:
+        panels += _reservation_chart(report, currency, challengers)
+        style += _RESERVATION_STYLE
     if challengers or any(report.get(key) is not None for key in ("stop_review", "recency_review", "breadth_review")):
         style += _STOP_STYLE
     if report.get("paired_orders") is not None:

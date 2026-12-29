@@ -36,6 +36,16 @@ class ParticipationCashTests(unittest.TestCase):
         cls.options = ("--participation-panel", str(cls.path), "--cash-from", str(cls.start),
                        "--release-before", str(cls.stop))
 
+    def test_reservations_bind_the_participation_report_without_changing_its_original_ledger(self):
+        original = self.case.replay(*self.options)
+        augmented = self.case.replay(*self.options, "--cash-reservations")
+        self.assertEqual(original["participation_cash"], augmented["participation_cash"])
+        self.assertNotEqual(original["evidence_id"], augmented["evidence_id"])
+        row = augmented["cash_reservations"]
+        self.assertEqual(row["challenger"], "participation")
+        self.assertTrue(row["synthetic"])
+        self.assertEqual(row["cash_review_id"], original["participation_cash"]["review_id"])
+
     def test_required_options_precede_loading_evidence_and_serve_requires_replay(self):
         c = self.case
         panel = ("--participation-panel", str(c.root / "absent.json"))
