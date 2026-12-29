@@ -106,6 +106,8 @@ python -m stock_pick_lab collect early.csv late-clean.csv --output merged.csv
 
 Check for `"rows": 3` in the summary. The merged file has one bar each for January 2, 3 and 6.
 
+If you repeat the corrected command, choose a fresh output name such as `merged-v2.csv`. StockLab leaves an existing `merged.csv` untouched. Both a duplicate input row and an existing output file return exit code `2`, so check the JSON message on standard error before editing any rows.
+
 ## Working across exchanges
 
 For files with multiple stock venues, run one screen per market. Select the matching benchmark explicitly.
