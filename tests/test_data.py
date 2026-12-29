@@ -1,6 +1,7 @@
 import datetime as dt
 import json
 import unittest
+from itertools import permutations
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -96,9 +97,39 @@ class DailyCsvTests(unittest.TestCase):
         collect([self.write(simple)], self.output, ticker="INDEX:DEMO_US")
         self.assertEqual(read_bars(self.output)[0].key, "INDEX:DEMO_US")
 
-    def test_duplicates_fail_even_with_case_change(self):
-        with self.assertRaisesRegex(ValueError, "duplicate bar"):
-            read_bars(self.write(HEADER + ROW + ROW.lower()))
+    def test_normalized_duplicates_keep_the_same_error(self):
+        equivalent = "2025-01-02,nse,test,12.0,15,11,14.00,100.0\n"
+        with self.assertRaises(ValueError) as error:
+            read_bars(self.write(HEADER + ROW + equivalent))
+        self.assertEqual(str(error.exception), "duplicate bar for NSE:TEST on 2025-01-02")
+
+    def test_duplicate_reports_all_conflicting_fields_in_column_order(self):
+        first = self.write(HEADER + ROW, "first.csv")
+        second = self.write(HEADER + "2025-01-02,NSE,TEST,12,15,11,13,101\n", "second.csv")
+        third = self.write(HEADER + "2025-01-02,NSE,TEST,13,16,10,14,100\n", "third.csv")
+        expected = ("duplicate bar for NSE:TEST on 2025-01-02 "
+                    "(different values for open, high, low, close, volume)")
+        for paths in permutations((first, second, third)):
+            with self.subTest(paths=paths):
+                with self.assertRaises(ValueError) as error:
+                    collect(list(paths), self.output)
+                self.assertEqual(str(error.exception), expected)
+                self.assertFalse(self.output.exists())
+
+    def test_conflict_after_matching_rows_leaves_files_untouched(self):
+        early = "2025-01-03,XNAS,EXAMPLE,103,105,101,102,98000\n"
+        late = "2025-01-03,XNAS,EXAMPLE,103,105,101,104,98000\n"
+        first = self.write(HEADER + early, "early.csv")
+        second = self.write(HEADER + early, "copy.csv")
+        third = self.write(HEADER + late, "late.csv")
+        collect([first], self.output)
+        original = {p: p.read_bytes() for p in (first, second, third, self.output)}
+        with self.assertRaises(ValueError) as error:
+            collect([first, second, third], self.output, reuse=True)
+        self.assertEqual(str(error.exception), "duplicate bar for XNAS:EXAMPLE on 2025-01-03 "
+                         "(different values for close)")
+        for path, contents in original.items():
+            self.assertEqual(path.read_bytes(), contents)
 
     def test_mixed_import(self):
         raw = self.write(UDIFF + SAMPLE + SAMPLE.replace("NSE", "BSE").replace(",EQ,", ",A,")

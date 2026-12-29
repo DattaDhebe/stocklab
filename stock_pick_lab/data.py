@@ -4,7 +4,8 @@ import csv
 import datetime as dt
 import re
 from dataclasses import dataclass
-from itertools import pairwise
+from itertools import chain, groupby
+from operator import attrgetter
 from pathlib import Path
 
 from .arithmetic import checked_float
@@ -133,10 +134,24 @@ def _load(
             except (ValueError, csv.Error) as exc:
                 raise ValueError(f"{path.name} line {reader.line_num}: {exc}") from exc
 
-    bars.sort(key=lambda b: (b.date, b.exchange, b.symbol))
-    for previous, current in pairwise(bars):
-        if previous.date == current.date and previous.key == current.key:
-            raise ValueError(f"duplicate bar for {current.key} on {current.date}")
+    key = attrgetter("date", "exchange", "symbol")
+    bars.sort(key=key)
+    for _, group in groupby(bars, key=key):
+        first = next(group)
+        second = next(group, None)
+        if second is None:
+            continue
+        # Check every copy. Two matching exports can hide a later correction.
+        value_fields = _COLUMNS[3:]
+        changed = {
+            field for bar in chain((second,), group) for field in value_fields
+            if getattr(bar, field) != getattr(first, field)
+        }
+        message = f"duplicate bar for {first.key} on {first.date}"
+        if changed:
+            names = ", ".join(field for field in value_fields if field in changed)
+            message += f" (different values for {names})"
+        raise ValueError(message)
     return bars, skipped
 
 

@@ -120,6 +120,20 @@ Check for `"rows": 3` in the summary. The merged file has one bar each for Janua
 
 If you repeat the corrected command, choose a fresh output name such as `merged-v2.csv`. StockLab leaves an existing `merged.csv` untouched. Both a duplicate input row and an existing output file return exit code `2`, so check the JSON message on standard error before editing any rows.
 
+### Check conflicting prices
+
+Copy `late.csv` to `late-revised.csv` and change only the January 3 close from `102` to `104`. Keep both original exports.
+
+```sh
+python -m stock_pick_lab collect early.csv late-revised.csv --output revised.csv
+```
+
+```json
+{"error": "duplicate bar for XNAS:EXAMPLE on 2025-01-03 (different values for close)"}
+```
+
+StockLab lists the fields that differ across all copies of the first duplicate bar. It stops before writing output, even with `--reuse`. Check the provider's record for that session and confirm both exports use the same adjustment basis. Keep the verified row in a working copy and retry. If you cannot verify the close, leave the conflict unresolved.
+
 ## Working across exchanges
 
 For files with multiple stock venues, run one screen per market. Select the matching benchmark explicitly.
