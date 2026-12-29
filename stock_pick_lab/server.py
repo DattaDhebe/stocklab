@@ -77,8 +77,9 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
         return schema.Health.model_validate(attach_quotes(market.health(), quotes))
 
     if outcomes is not None:
-        outcome_schema = schema.PairedOutcomeReview if outcomes["format"] == 2 else schema.OutcomeReview
-        saved_outcomes = outcome_schema.model_validate(outcomes)
+        outcome_schema = {1: schema.OutcomeReview, 2: schema.PairedOutcomeReview,
+                          3: schema.AliasedOutcomeReview}[outcomes["format"]]
+        saved_outcomes = outcome_schema.model_validate(outcomes).model_copy(deep=True)
 
         @server.tool(annotations=readonly)
         def review_outcomes() -> outcome_schema:
@@ -86,7 +87,8 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
 
             Report completed and unknown outcomes separately. A non-overlapping count cannot
             establish independence. Never use this bundle to score the configured shortlist.
-            For version 2, report delays and unfilled stress cases from timing separately.
+            For versions 2 and 3, report delays and unfilled stress cases from timing separately.
+            In version 3, use aliases to report declarations and affected rows. The source remains unverified.
             """
             return saved_outcomes
 

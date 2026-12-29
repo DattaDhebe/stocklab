@@ -29,6 +29,14 @@ Use a separate environment and follow the [source installation
 example](../README.md#try-the-development-checkout). For v0.2.0, use
 the release links above.
 
+The [cash dashboard](two_stage_cash.md#did-the-first-choice-beat-the-pool)
+now compares each model's first choice with its same-day pool at two
+cost levels. The [historical audit](outcome_links.md) accepts dated
+ticker aliases in format 3. [Sizing](portfolio_risk.md#check-session-volume-after-an-approval)
+and [paper purchases](sale_chain.md) retain volume requirements from
+earlier refusals in the same session. These diagnostics leave the
+selection policy and evidence requirements unchanged.
+
 The [news and filings dashboard](reactions.md#compare-the-first-open-with-the-previous-close)
 compares a stock with its benchmark from the prior close and first
 full opening. The [cash review](two_stage_cash.md#where-did-the-forecast-improve)

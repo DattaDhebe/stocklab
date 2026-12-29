@@ -251,6 +251,10 @@ For a version 2 audit, ask how many positions had to wait for cost
 receipts before training. An unfilled doubled-cost scenario cannot
 count as a second sale.
 
+For version 3, include the number of declared ticker aliases and how many
+outcomes and receipts used them. Require the supplied exchange, dates and
+issuer checks. Never guess a symbol change from similar names.
+
 Add `--forecast-capacity` to `serve` on dated evidence to estimate the
 [space and later dates a study needs](forecast_capacity.md). With no book,
 call `forecast_capacity(windows=40, cadence=1, reservation_bytes=30000,
@@ -535,6 +539,12 @@ as `--cash-summary`. Match `review_id` before opening the full report.
 Each horizon also includes a [ranking comparison](two_stage_cash.md#when-a-better-ranking-keeps-the-same-leader)
 across both costs. Try these prompts in the two-stage example.
 
+> Use `swing.ordering.later.first_choices`. Which model had the larger
+> forecast bias on its own first pick? Compare both models on the same
+> picks, then show lift against the complete daily pool. Separate all
+> first choices from positive ones. How often did they fall outside the
+> original three? Include refused orders and unresolved sales.
+
 > Under each period's `common_errors`, did the model improve its estimate
 > of the daily average or its estimates of differences between stocks?
 > Show the count of dates with multiple scores under each cost schedule.
@@ -759,6 +769,10 @@ For a book with a [correlation limit](portfolio_risk.md#compare-a-proposal-with-
 > and report existing stops and the first loss breach separately.
 
 For a book with [session volume](portfolio_risk.md#check-session-volume-after-an-approval), try this prompt.
+
+> Did an earlier attempt fail for lack of reported volume? Compare each
+> feed with `shortage_floor` and the latest refusal and recovery times.
+> Which readings were still too old or too low to size the new proposal?
 
 > Review my paper account. Show the highest volume recorded at a matched
 > approval today and both current readings. Why was sizing unavailable

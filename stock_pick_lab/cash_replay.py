@@ -8,6 +8,7 @@ from itertools import pairwise
 
 from .arithmetic import research_arithmetic
 from .cash_fit import CashFit, Inputs
+from .cash_leaders import freeze
 from .cash_metrics import CashMetrics, error_summary
 from .cash_ordering import CashOrdering, checked_ordering
 from .data import _valid_ohlc, _valid_volume
@@ -216,6 +217,11 @@ class _Study:
                 fit.begin(day)
             detail["support"] = {k: fit.support() for k, fit in self.fits.items()}
             projected = _project(prepared, self.fits, terms, value)
+            detail["first_choices"] = freeze(day, self.fits["normal"].challenger, (
+                (row["ticker"], rank, sizes["normal"]["quantity"], sizes["doubled"]["quantity"],
+                 forecasts["normal"], forecasts["doubled"])
+                for row, rank, sizes, _, _, forecasts, _ in projected
+            ))
             terminal = _view(market, due) if state == "mature" else None
             period = calendar[i + 1:end + 1]
             books = [self.metrics[key]] if key in self.metrics else []
@@ -224,7 +230,7 @@ class _Study:
             detail["orders"], control, orders = _settle(projected, first if due else None, terminal, day, period,
                                                          self.fits, terms, retry, books, openings)
             if terminal is not None and key in self.ordering:
-                self.ordering[key].add(day, orders["normal"], orders["doubled"])
+                self.ordering[key].add(day, orders["normal"], orders["doubled"], frozen=detail["first_choices"])
             self.details.append(detail)
         self.controls.append([i, state, control])
         self.receipts.append(_digest(detail))
@@ -292,6 +298,9 @@ def compare_cash(market, history, terms, panel, start, split, calendar, lengths,
             "Historical standalone orders can overlap. Cash totals are not funded account returns or drawdowns.",
             "Only original top-three offers can be selected. Both lists stay fixed under doubled charges.",
             "Ranking diagnostics use all commonly sized proposals on fully forecast dates. They never change picks.",
+            "First choices maximize the smaller forecast across charges. Exact ties use listing order.",
+            "Positive leaders require both estimates above zero. Paired cash includes idle scored dates.",
+            "Leader lift and excess bias require complete multi-stock dates and include the leader in the pool.",
             "Ranking bounds vary unknown win labels at both costs together. They are not confidence intervals.",
             "A known opening refusal earns zero. Unresolved cash stays unknown. Wins require completed net gains.",
             "Observed sales omit missing exits. Unknowns can cancel only on the same order in a paired difference.",

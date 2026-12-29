@@ -211,6 +211,40 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("equity", final[side])
         self.assertEqual(original, {path: path.read_bytes() for path in original})
 
+    async def test_declared_listing_aliases_match_cli_in_the_startup_snapshot(self):
+        from tests.test_outcome_aliases import bundle, receipt
+        from tests.test_outcome_links import at, paired_sale
+
+        path = Path(self.snapshot[1]).with_name("restored sales.json")
+        data = bundle(paired_sale(issuer="FIRM"), links=[receipt(trained_at=at(18))])
+        path.write_text(json.dumps(data), encoding="utf8")
+        original = path.read_bytes()
+        expected = json.loads(await asyncio.to_thread(
+            subprocess.check_output, [*CLI, "review-outcomes", "--input", str(path)], timeout=30))
+        self.assertEqual(expected["aliases"], {"declared": 1, "outcomes": 0, "receipts": 1})
+        self.assertEqual(expected["training_uses"], 1)
+        args = [*CLI[1:], "serve", *self.snapshot, "--outcomes", str(path)]
+        async with stdio_client(StdioServerParameters(command=CLI[0], args=args)) as streams, \
+                ClientSession(*streams) as client:
+            await client.initialize()
+            tool = next(t for t in (await client.list_tools()).tools if t.name == "review_outcomes")
+            self.assertTrue(tool.annotations.readOnlyHint)
+            self.assertFalse(tool.annotations.openWorldHint)
+            self.assertEqual(tool.inputSchema["properties"], {})
+            self.assertTrue({"format", "timing", "aliases"} <= set(tool.outputSchema["required"]))
+            self.assertEqual(tool.outputSchema["properties"]["format"]["const"], 3)
+            self.assertEqual(set(tool.outputSchema["$defs"]["OutcomeAliases"]["required"]),
+                             {"declared", "outcomes", "receipts"})
+            self.assertIn("aliases", tool.description)
+            self.assertEqual(path.read_bytes(), original)
+            path.unlink()
+            result = await client.call_tool(tool.name, {})
+            self.assertFalse(result.isError)
+            self.assertEqual(result.structuredContent, expected)
+            screen = await client.call_tool("screen_stocks", {"limit": 3})
+            self.assertEqual(screen.structuredContent, self.expected)
+            self.assertFalse(path.exists())
+
     async def test_incomplete_holding_and_paired_outcome_clocks_match_cli(self):
         from tests.test_outcome_links import link, paired_book, paired_sale
 

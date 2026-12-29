@@ -672,6 +672,29 @@ a missing or lower reading blocks sizing. Each reason names the source.
 When a report is late, ambiguous or stale, its reading appears as `null`.
 The other report can still show a valid reading.
 
+An earlier quote refusal can also explain a volume shortage. In a
+format 2 history, include the same optional field on the original
+`quote_refusal` in both `steps` and `decisions`.
+
+```json
+{"shortage": {"session_volume": 40, "required_shares": 70}}
+```
+
+Both counts are whole shares in the range above. The reported count
+must be smaller than the required count. Keep the original proposal
+and event identifiers, listing and timestamps. Conflicting or one-sided
+records produce `shortage_unconfirmed`.
+
+If the next proposal requests only 20 shares, both feeds must still show
+at least 40 for that listing and session. The earlier request for 70
+explains the refusal. The highest reported count sets the new floor.
+A new request for 80 would need at least 80. Each feed needs a new
+observation after the refusal and recovery. A later receipt
+of the old quote cannot clear the warning. Check `shortages` and
+`shortage_floor` separately from the approval `floor`. Higher approval,
+feed and current quantity requirements still apply. A refusal absent
+from both histories cannot be reconstructed.
+
 StockLab also remembers each feed's highest usable count across the
 snapshots for this proposal. The two sources can report at different
 times. Each must reach its own prior count as well as the approval

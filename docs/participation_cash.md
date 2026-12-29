@@ -71,6 +71,42 @@ explains how a higher score on winner comparisons can leave the leader
 unchanged. The panel requires positive order sizes under both cost
 schedules and keeps dates with missing forecasts visible.
 
+Expand **Participation first choice** to see how both forecasts did on
+the stock ranked first by the participation model. In PowerShell, read
+the same selection for each cost schedule.
+
+```powershell
+$first = $brief.swing.ordering.released.first_choices
+$first.agreement_dates
+$picks = $first.by_model.participation
+$picks.normal.all
+$picks.normal.positive
+$picks.doubled.positive
+$first.difference.normal
+$first.difference.doubled
+```
+
+`all` keeps the leader even when its score is zero or negative.
+`positive` requires a gain forecast at both costs. Suppose the top
+participation forecast is +3 at normal costs and zero at doubled costs.
+That choice appears only in `all` at both costs. The original shortlist
+uses the normal estimate alone and can still include the order.
+
+Compare `bias.direct` and `bias.participation` on the same choices.
+Positive bias means the model overestimated net cash. Check
+`pool.extra_bias` alongside `pool.cash_lift` to see whether optimism
+concentrated in the first choice and what it earned relative to the
+whole pool, including that stock. Use complete multi-stock dates. The
+[worked first-choice example](two_stage_cash.md#did-the-first-choice-beat-the-pool)
+explains the denominators. Check unresolved choices and completed sales
+separately. A small or overlapping sample cannot establish future accuracy.
+
+For a [paired cash comparison](two_stage_cash.md#compare-positive-choices-on-the-same-dates),
+use `$first.difference`. It subtracts direct cash from participation
+cash on each ranked date, assigning zero to an idle model. A missing
+pair prevents a per-date estimate. Check `matched_dates` and
+`uncertainty.reason` before comparing normal and doubled costs.
+
 The read-only MCP tool `review_cash_forecasts()` returns the same
 eight cases as `--cash-summary`. One case covers a holding period,
 evaluation window and charge schedule. The report includes the input

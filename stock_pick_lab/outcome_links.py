@@ -16,6 +16,7 @@ _COMMON = {"trade_id", "strategy", "ticker", "issuer", *_EVENTS}
 _SALE = _COMMON | {"ended_at", "known_at", "net_minor"}
 _RECEIPT = _COMMON | {"trained_at"}
 _COSTS = {"normal", "doubled"}
+_ALIAS = {"strategy", "issuer", "alias", "canonical", "known_at", "valid_from", "valid_until"}
 
 
 def _instant(value):
@@ -23,6 +24,58 @@ def _instant(value):
              "Expected a dated instant with a known offset")
     stamp = parse_receipt(value)
     return (stamp.floor, stamp.remainder) if isinstance(stamp, PreciseReceipt) else (stamp, "")
+
+
+def _ticker(value):
+    _require(type(value) is str and value.count(":") == 1 and ":".join(_identity(*value.split(":"))) == value,
+             "Use a canonical exchange-qualified ticker")
+    return value
+
+
+def _apply_aliases(declarations, rows, cutoff):
+    """Resolve only explicitly declared spellings in the submitting strategy."""
+    mappings, issuers = {}, {}
+    for entry in declarations:
+        _require(isinstance(entry, dict) and entry.keys() == _ALIAS, "Invalid ticker alias fields")
+        for field in ("strategy", "issuer"):
+            _require(type(entry[field]) is str, "Expected an alias identifier")
+            _label(entry[field])
+        alias, target = _ticker(entry["alias"]), _ticker(entry["canonical"])
+        _require(alias != target and alias.partition(":")[0] == target.partition(":")[0],
+                 "Ticker aliases require distinct spellings on one exchange")
+        source = entry["strategy"], alias
+        listing = entry["strategy"], target
+        _require(source not in mappings and source not in issuers and listing not in mappings,
+                 "Repeated or chained ticker alias")
+        _require(issuers.setdefault(listing, entry["issuer"]) == entry["issuer"], "Conflicting alias issuer")
+        known, start, end = (_instant(entry[field]) for field in ("known_at", "valid_from", "valid_until"))
+        _require(known <= cutoff and start < end, "Invalid ticker alias interval")
+        mappings[source] = target, max(start, known), end
+    unused = set(mappings)
+    for row in rows:
+        key = row["strategy"], row["ticker"]
+        if key in mappings:
+            unused.discard(key)
+            row["source_ticker"] = row["ticker"]
+            row["ticker"] = mappings[key][0]
+    _require(not unused, "Unused ticker alias")
+    return mappings, issuers
+
+
+def _check_aliases(group, facts, issuer, aliases):
+    # Check the whole position after joining. A partial receipt may omit the
+    # earlier signal or the later opening supplied by another linked record.
+    mappings, issuers = aliases
+    first, last = min(facts.values()), max(facts.values())
+    for row in group:
+        expected = issuers.get((row["strategy"], row["ticker"]))
+        if expected is not None:
+            _require(issuer is None or issuer == expected, "Conflicting linked alias issuer")
+            # A declaration constrains other claims, but is never an issuer anchor.
+            issuer = expected
+        if "source_ticker" in row:
+            _, start, end = mappings[row["strategy"], row["source_ticker"]]
+            _require(start <= first and last < end, "Ticker alias unavailable at the linked execution clocks")
 
 
 def _paired_times(row, cutoff):
@@ -56,9 +109,7 @@ def _observation(item, cutoff, *, sale, paired):
         if field != "issuer" or item[field] is not None:
             _require(type(item[field]) is str, "Expected an identifier")
             _label(item[field])
-    ticker = item["ticker"]
-    _require(type(ticker) is str and ticker.count(":") == 1 and ":".join(_identity(*ticker.split(":"))) == ticker,
-             "Use a canonical exchange-qualified ticker")
+    _ticker(item["ticker"])
     row = item.copy()
     for field in (*_EVENTS, "ended_at", "known_at", "trained_at"):
         if item.get(field) is not None:
@@ -92,12 +143,17 @@ def _components(rows):
     # strategy and require the same listing, event type and exact UTC instant.
     # A partial copy can use the original position's other clock for matching.
     # Leave the receipt itself intact so only reported times anchor an issuer.
-    originals = {(row["trade_id"], row["ticker"]): row for row in rows if "net_minor" in row}
+    # Preserve exact spellings across strategies even when one side has a
+    # local mapping. Adding a declaration must never remove an existing edge.
+    originals = {(row["trade_id"], ticker): row for row in rows if "net_minor" in row
+                 for ticker in {row["ticker"], row.get("source_ticker", row["ticker"])}}
     references = defaultdict(list)
     edges = []
     for i, row in enumerate(rows):
         keys = [row["trade_id"]]
-        original = originals.get((row["trade_id"], row["ticker"]), row)
+        original = originals.get((row["trade_id"], row["ticker"]))
+        if original is None:
+            original = originals.get((row["trade_id"], row.get("source_ticker")), row)
         for event in _EVENTS:
             instant = row[event] or original[event]
             if instant is not None:
@@ -158,7 +214,7 @@ def _prior_day(arrivals, trained, zone):
         raise ValueError("Invalid ranking time zone or local date") from exc
 
 
-def _resolve(rows):
+def _resolve(rows, aliases=None):
     groups = list(_components(rows))
     issuers = _issuers(groups)
     positions = []
@@ -172,6 +228,8 @@ def _resolve(rows):
                     _require(facts.setdefault(key, value) == value, "Conflicting linked execution clock")
         if all(k in facts for k in _EVENTS):
             _require(facts["signal_at"] < facts["opened_at"], "Conflicting linked execution clocks")
+        if aliases:
+            _check_aliases(group, facts, issuers.get(i), aliases)
         sales = [row for row in group if "net_minor" in row]
         _require(len(sales) <= 1, "Duplicate outcome for a linked position")
         for row in group:
@@ -218,21 +276,30 @@ def review_outcomes(path: Path) -> dict:
     path = Path(path)
     _require(not path.is_symlink() and path.is_file(), "Use a regular local outcome file")
     data = _read(path)
-    _require(isinstance(data, dict) and data.keys() == _HEADER and type(data["format"]) is int
-             and data["format"] in (1, 2) and type(data["synthetic"]) is bool, "Invalid outcome file")
+    _require(isinstance(data, dict) and type(data.get("format")) is int and data["format"] in (1, 2, 3),
+             "Invalid outcome file")
+    declared = data["format"] == 3
+    fields = _HEADER | {"ticker_aliases"} if declared else _HEADER
+    _require(data.keys() == fields and type(data["synthetic"]) is bool, "Invalid outcome file")
     _require(type(data["currency"]) is str and re.fullmatch("[A-Z]{3}", data["currency"]),
              "Use one uppercase settlement currency")
     _require(type(data["issuer_scope"]) is str, "Declare a common issuer namespace")
     _label(data["issuer_scope"])
     cutoff = _instant(data["as_of"])
-    outcomes, receipts = data["outcomes"], data["receipts"]
+    outcomes, receipts, declarations = data["outcomes"], data["receipts"], data.get("ticker_aliases", [])
+    if declared:
+        _require(type(declarations) is list and declarations, "Expected one or more ticker aliases")
     _require(type(outcomes) is list and type(receipts) is list and outcomes
-             and len(outcomes) + len(receipts) <= 50_000, "Expected outcomes and up to 50000 combined records")
-    paired = data["format"] == 2
+             and len(outcomes) + len(receipts) + len(declarations) <= 50_000,
+             "Expected outcomes and up to 50000 combined records")
+    paired = data["format"] >= 2
     sales = [_observation(row, cutoff, sale=True, paired=paired) for row in outcomes]
     links = [_observation(row, cutoff, sale=False, paired=paired) for row in receipts]
-    _require(len({tuple(sorted(row.items())) for row in links}) == len(links), "Duplicate receipt")
-    positions, uses, ranking_uses = _resolve(sales + links)
+    rows = sales + links
+    aliases = _apply_aliases(declarations, rows, cutoff) if declared else None
+    _require(len({tuple(sorted((k, v) for k, v in row.items() if k != "source_ticker")) for row in links})
+             == len(links), "Duplicate receipt")
+    positions, uses, ranking_uses = _resolve(rows, aliases)
     strategies = defaultdict(list)
     for row in positions:
         strategies[row["strategy"]].append(row)
@@ -260,4 +327,12 @@ def review_outcomes(path: Path) -> dict:
         }
         report["limitations"].append(
             "Cost receipts and ranking zones are declared. Timing checks cannot verify costs or missing records.")
+    if declared:
+        report["aliases"] = {
+            "declared": len(declarations),
+            "outcomes": sum("source_ticker" in row for row in sales),
+            "receipts": sum("source_ticker" in row for row in links),
+        }
+        report["limitations"].append(
+            "Ticker aliases are declared. They cannot establish an issuer or verify that listings are equivalent.")
     return report

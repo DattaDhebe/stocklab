@@ -155,6 +155,8 @@ class ParticipationCashTests(unittest.TestCase):
                     self.assertTrue(brief.annotations.readOnlyHint)
                     self.assertFalse(brief.annotations.openWorldHint)
                     self.assertIn("observed_sales", json.dumps(brief.outputSchema))
+                    for field in ("first_choices", "outside_top_three", "extra_bias", "shared_unresolved"):
+                        self.assertIn(field, json.dumps(brief.outputSchema))
                     selected = await client.call_tool(brief.name, {})
                     self.assertFalse(selected.isError)
                     self.assertEqual(selected.structuredContent, cash_summary(expected))

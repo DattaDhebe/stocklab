@@ -175,6 +175,19 @@ class PairedOutcomeReview(OutcomeReview):
     timing: OutcomeTiming
 
 
+class OutcomeAliases(_Fields):
+    model_config = ConfigDict(extra="forbid")
+    declared: int
+    outcomes: int
+    receipts: int
+
+
+class AliasedOutcomeReview(OutcomeReview):
+    format: Literal[3]
+    timing: OutcomeTiming
+    aliases: OutcomeAliases
+
+
 class SlotChecks(_Fields):
     checks: dict[str, bool | None]
     accounts: dict
@@ -1832,7 +1845,76 @@ class CommonCashErrors(_Fields):
     doubled: CashErrors
 
 
+class FirstChoicePool(_Fields):
+    dates: int
+    cash_lift: float | None
+    extra_bias: float | None
+
+
+class FirstChoiceSample(_Fields):
+    dates: int
+    outside_top_three: int
+    ties: int
+    scored: int
+    completed: int
+    unfilled: int
+    unresolved: int
+    wins: int
+    win_rate_pct: float | None
+    wilson_95_pct: list[float] | None
+    expectancy: float | None
+    profit_factor: float | None
+    bias: dict[str, float | None]
+    rmse: dict[str, float | None]
+    pool: FirstChoicePool
+
+
+class FirstChoiceGroups(_Fields):
+    all: FirstChoiceSample
+    positive: FirstChoiceSample
+
+
+class FirstChoiceCosts(_Fields):
+    normal: FirstChoiceGroups
+    doubled: FirstChoiceGroups
+
+
+class CashBlock(_Fields):
+    length: int
+    replicates: int
+    lower: float
+    upper: float
+
+
+class CashUncertainty(_Fields):
+    dates: int
+    missing: int
+    reason: Literal["missing_pair", "insufficient_dates"] | None
+    mean_excess: float | None
+    confidence: float
+    blocks: list[CashBlock] | None
+
+
+class FirstChoiceDifference(_Fields):
+    matched_dates: int
+    shared_unresolved: int
+    cash_per_date: float | None
+    uncertainty: CashUncertainty
+
+
+class FirstChoices(_Fields):
+    selection_id: str
+    report_id: str
+    agreement_dates: int
+    verified_accuracy: Literal[False]
+    automatic_promotion: Literal[False]
+    trading_authority: Literal[False]
+    by_model: dict[str, FirstChoiceCosts]
+    difference: dict[str, FirstChoiceDifference]
+
+
 class CashRanking(_Fields):
+    first_choices: FirstChoices
     common_errors: CommonCashErrors
     mature_dates: int
     empty_dates: int

@@ -108,6 +108,14 @@ disputed lots in the supplied history.
 
 The [sizing review](portfolio_risk.md#check-session-volume-after-an-approval)
 checks the current quotes against the session's matched approval readings.
+When a prior refusal recorded a shortage, preserve it in both parts
+of the purchase's entry history. `purchase_volume.shortage_floor`
+shows the highest reported count in a confirmed refusal for the same
+listing and session. The combined `floor` also accounts for trusted earlier
+readings. An earlier verified purchase can carry that requirement
+forward once its receipt is available. A later receipt cannot change
+an earlier decision. A standalone refusal needs its original history.
+
 This historical check also tests **each replacement
 automatic approval** against the highest earlier reading. A missing
 or lower total at any replacement leaves the purchase disputed even

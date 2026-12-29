@@ -61,6 +61,30 @@ class EntryHistoryTests(unittest.TestCase):
             self.assertNotIn("proposal", row[side])
             self.assertTrue(row[side]["positions"])
 
+    def test_volume_refusals_need_a_real_shortage_with_strict_quote_clocks(self):
+        valid = {"session_volume": 7, "required_shares": 8}
+        for invalid in (None, {}, {"required_shares": 3}, dict(valid, note="unverified"),
+                        dict(valid, session_volume=None), dict(valid, session_volume=False),
+                        dict(valid, session_volume=-1), dict(valid, required_shares=8.5),
+                        dict(valid, required_shares=7), dict(valid, required_shares=6),
+                        dict(valid, required_shares=10**15 + 1)):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                data = restored()
+                data["proposal"]["entry_history"]["steps"].append(record(data, "quote_refusal", shortage=invalid))
+                self.review(data)
+        for change in ({"event_at": None}, {"received_at": None}, {"replaced_at": "bad"},
+                       {"received_at": stamp(-21)}, {"observed_at": stamp(-18)}, {"observed_at": stamp(6)}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                data = restored()
+                item = record(data, "quote_refusal", shortage=valid, **change)
+                data["proposal"]["entry_history"]["decisions"].append(item)
+                self.review(data)
+        for version, kind in ((1, "quote_refusal"), (2, "approval"), (2, "release")):
+            with self.subTest(version=version, kind=kind), self.assertRaises(ValueError):
+                data = restored(version=version)
+                data["proposal"]["entry_history"]["steps"].append(record(data, kind, shortage=valid))
+                self.review(data)
+
     def test_a_retained_terminal_decision_survives_another_approval(self):
         for version in (1, 2):
             for kind in ("rejection", "cancellation", "release", "expiry", "supersession", "fill"):

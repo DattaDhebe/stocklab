@@ -9,7 +9,7 @@ from importlib.util import find_spec
 from unittest.mock import patch
 
 from stock_pick_lab.cash_fit import CashFit
-from stock_pick_lab.cash_replay import _bought, cash_summary
+from stock_pick_lab.cash_replay import _bought, _settle, cash_summary, freeze
 from stock_pick_lab.evidence import load_evidence
 from stock_pick_lab.history import load_forecast_history
 from stock_pick_lab.horizon_replay import replay_horizons
@@ -105,13 +105,47 @@ class TwoStageReplayTests(unittest.TestCase):
                         feed(owner, day, rows())
             return fit
 
-        with patch("stock_pick_lab.cash_replay.CashFit", fitted):
+        pending, expected = [], {}
+
+        def choose(day, challenger, proposals):
+            proposals = list(proposals)
+            pending.append(day)
+            ranking = {}
+            for model in ("direct", challenger):
+                scores = {ticker: min(a[model], b[model]) for ticker, _, n, d, a, b in proposals if n and d}
+                best = max(scores.values())
+                tied = sorted(t for t, value in scores.items() if value == best)
+                ranking[model] = float(best), tied[0], len(tied)
+            result = freeze(day, challenger, proposals)
+            expected[result["selection_id"]] = ranking
+            return result
+
+        def settle(projections, first, terminal, day, *args):
+            self.assertEqual(pending, [day])
+            pending.clear()
+            return _settle(projections, first, terminal, day, *args)
+
+        with (patch("stock_pick_lab.cash_replay.CashFit", fitted),
+              patch("stock_pick_lab.cash_replay.freeze", choose),
+              patch("stock_pick_lab.cash_replay._settle", settle)):
             cash = self.case.replay(*self.args)["two_stage_cash"]
+        self.assertFalse(pending)
         for name in ("swing", "positional"):
             section = cash[name]
             ranking = section["released"]["ordering"]
             self.assertGreater(ranking["orders"], 3 * ranking["scored_dates"])
             self.assertEqual(ranking["scored_dates"], section["released"]["scheduled_dates"])
+            frozen = section["details"][0]["first_choices"]
+            self.assertEqual(frozen["status"], "ranked")
+            candidates = sorted(o["ticker"] for o in section["details"][0]["orders"]
+                                if o["normal"]["quantity"] and o["doubled"]["quantity"])
+            self.assertEqual(frozen["eligible"], len(candidates))
+            for model in ("direct", "two_stage"):
+                leader = frozen["leaders"][model]
+                self.assertEqual((leader["floor"], leader["ticker"], leader["ties"]),
+                                 expected[frozen["selection_id"]][model])
+                scored = ranking["first_choices"]["by_model"][model]["normal"]["all"]["dates"]
+                self.assertEqual(scored, ranking["scored_dates"])
             for cost in ("normal", "doubled"):
                 orders = section["details"][0]["orders"]
                 self.assertIsNone(orders[0][cost]["components"])

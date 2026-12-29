@@ -1897,6 +1897,13 @@ align-items:center;margin-top:10px}
 box-shadow:-1px 0 white}
 .cash-order .direct i{background:#637692}
 .cash-order .change{border-top:1px solid #d8e2ee;margin-top:10px;padding-top:7px;font-size:13px}
+.cash-order summary{cursor:pointer;color:#214aab;font-weight:650;margin-top:10px}
+.cash-order summary:focus-visible{outline:3px solid #375ee6;outline-offset:2px}
+.cash-order h6{margin:10px 0 0;font-size:14px}
+.cash-order .choice-costs{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));
+gap:12px;margin-top:8px;overflow-wrap:anywhere}
+.cash-order .choice-costs .facts{margin:6px 0 0}
+.cash-order .choice-costs .facts div{font-size:13px;padding:3px 0;flex-wrap:wrap;gap:2px 8px}
 @media print{.cash-order .period{break-inside:avoid;print-color-adjust:exact;-webkit-print-color-adjust:exact}}
 """
 
@@ -1937,7 +1944,84 @@ worse differences between stocks. Add the squared components to get the squared 
 Each date with a known forecast and outcome gets equal weight.</p>{''.join(output)}</details>"""
 
 
-def _cash_order_window(title, window, challenger, label):
+def _first_choice_cost(row, title, challenger, label):
+    support = f"""<b>{title}</b><p>Scored {row["scored"]:,} of {row["dates"]:,}
+<br>Completed {row["completed"]:,} · Unfilled {row["unfilled"]:,} · Unresolved {row["unresolved"]:,}</p>"""
+    if not row["scored"]:
+        return f"<div>{support}<p>No known outcomes.</p></div>"
+
+    metrics = []
+    for name, key in (("Direct", "direct"), (label, challenger)):
+        metrics.extend([(f"{name} bias", _number(row["bias"][key], signed=True)),
+                        (f"{name} RMSE", _number(row["rmse"][key]))])
+    if row["completed"]:
+        interval = " to ".join(_number(v, suffix="%") for v in row["wilson_95_pct"])
+        metrics.extend([("Wins", f'{row["wins"]:,} of {row["completed"]:,}'),
+                        ("Win rate", _number(row["win_rate_pct"], suffix="%")),
+                        ("Wilson 95%", interval),
+                        ("Expectancy", _number(row["expectancy"], signed=True)),
+                        ("Profit factor", _number(row["profit_factor"]))])
+    else:
+        support += "<p>No completed sales.</p>"
+    pool = row["pool"]
+    if pool["dates"]:
+        metrics.extend([("Complete pool dates", f'{pool["dates"]:,}'),
+                        ("Cash vs pool", _number(pool["cash_lift"], signed=True)),
+                        ("Extra bias", _number(pool["extra_bias"], signed=True))])
+    else:
+        support += "<p>No complete multi-stock dates.</p>"
+    return f"<div>{support}{_facts(metrics)}</div>"
+
+
+def _first_choice_difference(row, title):
+    stats = row["uncertainty"]
+    metrics = [("Cash per date", _number(row["cash_per_date"], signed=True)),
+               ("Matched", f'{row["matched_dates"]:,} of {stats["dates"]:,}'),
+               ("Shared unresolved", f'{row["shared_unresolved"]:,}')]
+    if stats["blocks"]:
+        for block in stats["blocks"]:
+            limits = " to ".join(_number(block[k], signed=True) for k in ("lower", "upper"))
+            metrics.append((f'{block["length"]}-date blocks', limits))
+        note = "95% block bootstrap intervals"
+    else:
+        note = "Missing paired outcomes" if stats["missing"] else "Intervals need 80 dates"
+    return f"<div><b>{title}</b>{_facts(metrics)}<p>{note}</p></div>"
+
+
+def _cash_first_choices(first, scored, challenger, label, context):
+    if not scored:
+        return "<p>No first choices available.</p>"
+    output = [f"""<p>Same first choice on {first["agreement_dates"]:,} of {scored:,} scored
+date{"s" if scored != 1 else ""}, including zero or negative forecasts.</p>"""]
+    for name, key in (("Direct", "direct"), (label, challenger)):
+        choices = first["by_model"][key]
+        positive = choices["normal"]["positive"]["dates"]
+        output.append(f"""<details><summary>{name} first choice · All {scored:,} · Positive {positive:,}
+<span class="sr"> for {context}</span></summary>""")
+        for sample, title in (("all", "All first choices"), ("positive", "Positive first choices")):
+            row = choices["normal"][sample]
+            if not row["dates"]:
+                output.append("<p>No positive first choices.</p>")
+                continue
+            if sample == "positive" and positive == scored:
+                output.append("<p>All first choices had positive scores.</p>")
+                continue
+            normal = _first_choice_cost(row, "Normal costs", challenger, label)
+            doubled = _first_choice_cost(choices["doubled"][sample], "Doubled costs", challenger, label)
+            output.append(f"""<h6>{title}</h6>
+<p>Outside top three {row["outside_top_three"]:,} · Ties {row["ties"]:,}</p>
+<div class="choice-costs">{normal}{doubled}</div>""")
+        output.append("</details>")
+    normal = _first_choice_difference(first["difference"]["normal"], "Normal costs")
+    doubled = _first_choice_difference(first["difference"]["doubled"], "Doubled costs")
+    output.append(f"""<h6 class="change">Positive first choices · Paired cash</h6>
+<p>{label} minus direct across all ranked dates. Idle dates earn zero.
+A shared unresolved choice cancels in the difference.</p>
+<div class="choice-costs">{normal}{doubled}</div>""")
+    return "".join(output)
+
+
+def _cash_order_window(title, window, challenger, label, horizon):
     from .cash_ordering import checked_ordering
 
     row = checked_ordering(window, challenger)
@@ -1950,9 +2034,10 @@ def _cash_order_window(title, window, challenger, label):
                f'No scored dates · {count("mature_dates", "mature date")}')
     head = f"""<div class="period"><div class="line"><h5>{title}</h5><b>{support}</b></div>
 <p>Empty dates {row["empty_dates"]:,} · Dates missing forecasts {row["unscored_dates"]:,}</p>"""
-    errors = _cash_errors(row["common_errors"], challenger, label)
+    details = _cash_errors(row["common_errors"], challenger, label)
+    details += _cash_first_choices(row["first_choices"], scored, challenger, label, f"{horizon} {title}")
     if not scored:
-        return head + '<p>Within-date AUC unavailable</p>' + errors + '</div>'
+        return head + '<p>Within-date AUC unavailable</p>' + details + '</div>'
 
     models = []
     for name, key in (("Direct", "direct"), (label, challenger)):
@@ -1971,7 +2056,7 @@ def _cash_order_window(title, window, challenger, label):
 {''.join(models)}
 <div class="line change"><b>Difference {difference}</b><span>Possible {limits}</span></div>
 <p>Leader changed on {row["changed_leader_dates"]:,} of {count("scored_dates", "scored date")}.</p>
-{errors}</div>"""
+{details}</div>"""
 
 
 def _cash_order_chart(review, challenger, label):
@@ -1984,14 +2069,22 @@ def _cash_order_chart(review, challenger, label):
         raise ValueError("Expected cash ordering for both horizons and both periods")
     cards = []
     for name in horizons:
-        windows = "".join(_cash_order_window(title, review[name][key], challenger, label) for title, key in periods)
+        windows = "".join(_cash_order_window(title, review[name][key], challenger, label, _name(name))
+                          for title, key in periods)
         cards.append(f'<div class="stop-card"><h4>{_name(name)}</h4>{windows}</div>')
     return f"""<div class="cash-order"><h3>Full WATCH pool · Did winners rank higher?</h3>
 <p>Each model ranks all orders sized under both cost schedules by its lower net cash forecast.
-Only dates with complete forecasts enter. Winners earned positive net cash under both schedules.
+Only dates with complete forecasts enter. Ranking winners earned positive net cash under both schedules.
 A missed winner had a zero or negative score.</p>
 <p>Within-date AUC compares winners with non-winners. Ties earn half credit and 0.5 is neutral.
 Each mixed date with both outcomes counts equally. The difference is {label.lower()} minus direct.</p>
+<p>First choices include the highest score even when it is zero or negative. Positive choices require both
+forecasts from that model to exceed zero. Compare both models on the same chosen order.
+Bias is forecast minus realized cash. Unfilled orders count as zero cash. Unresolved outcomes stay missing.</p>
+<p>First-choice wins count profitable sales at each cost separately. Only completed sales enter win rate
+and profitability. Overlapping orders can make Wilson intervals too narrow.</p>
+<p>Cash vs pool and extra bias subtract the same day's pool averages from the first choice's net cash
+and the choosing model's bias. Each complete multi-stock date counts equally.</p>
 <div class="stop-grid">{''.join(cards)}</div>
 <p class="hint">Possible ranges vary unknown outcomes and require at least one mixed date.
 The leader changes when the first positive name differs or only one model has a positive score.

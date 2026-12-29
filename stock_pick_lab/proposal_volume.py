@@ -24,6 +24,13 @@ class ProposalVolume:
         self.floor = max(volumes, default=None)
         self.count = len(volumes)
         self.consumed = history.through if history is not None else None
+        refused, self.unconfirmed = history.session_shortages(session) if history else ([], False)
+        self.shortages = len(refused)
+        self.shortage_floor = max((claim.volume for claim in refused), default=None)
+        self.shortage_through = None
+        if refused:
+            self.shortage_through = max(history.recovery, *(t for claim in refused for t in claim.clocks.values()))
+        self.minimum = max((n for n in (self.floor, self.shortage_floor) if n is not None), default=None)
         self.previous = {}
         self.pending = set()
 
@@ -53,19 +60,27 @@ class ProposalVolume:
         return plain, readings
 
     def check(self, events, readings, diagnostics, reasons):
-        if not self.active and not readings and not self.pending:
+        if not (self.active or readings or self.pending or self.shortages or self.unconfirmed):
             return
         result = diagnostics["proposal_volume"] = {"floor": self.floor, "approvals": self.count}
+        if self.shortages or self.unconfirmed:
+            result.update(shortage_floor=self.shortage_floor, shortages=self.shortages)
+        if self.unconfirmed:
+            reasons.append(f"{self.ticker}/shortage_unconfirmed")
         for side in _SIDES:
             # The paired price can be withheld even when one trade is valid.
             # Use the same independent clocks that prevent trade replay.
             event = events.get((self.ticker, side))
             current = result[side] = readings.get(side) if event is not None else None
-            minimum = self.previous.get(side, self.floor)
+            minimum = self.previous.get(side, self.minimum)
+            if event is not None and self.shortage_through and (event, "") <= self.shortage_through:
+                reasons.append(f"{self.ticker}/{side}_volume_stale")
+                result[side] = None
+                continue
             fresh = event is not None and (self.consumed is None or (event, "") > self.consumed)
             if current is not None and current < self.requested:
                 issue = "shortfall"
-            elif current is None and (self.floor is not None or side in self.pending):
+            elif current is None and (self.minimum is not None or side in self.pending):
                 issue = "missing"
             elif current is not None and minimum is not None and current < minimum:
                 issue = "regressed"

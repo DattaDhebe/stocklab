@@ -7,6 +7,18 @@ from tests import test_purchase_checks as checks
 from tests.test_sale_chain import records, stamp
 
 
+def shortage(receipt, when, volume=15, **changes):
+    item = {"id": "failed-try", "proposal_id": "earlier", "kind": "quote_refusal",
+            "ticker": receipt["ticker"], "issuer": receipt["issuer"],
+            "event_at": stamp(when, seconds=-3), "received_at": stamp(when, seconds=-1),
+            "observed_at": when, "replaced_at": None,
+            "shortage": {"session_volume": volume, "required_shares": volume + 7}, **changes}
+    history = receipt["entry_history"]
+    for source in ("steps", "decisions"):
+        history[source].append(deepcopy(item))
+    return history
+
+
 class PurchaseSessionVolumeTests(unittest.TestCase):
     def setUp(self):
         fixture = checks.PurchaseChecksTests()
@@ -28,6 +40,125 @@ class PurchaseSessionVolumeTests(unittest.TestCase):
 
     def row(self, code="one"):
         return next(row for row in self.case.audit()["details"] if row["id"] == code)
+
+    def test_manual_approval_needs_a_new_count_after_another_request_was_short(self):
+        shortage(self.current, stamp(self.bought, seconds=-20))
+        for count in (None, 14):
+            self.current["session_volume"] = count
+            row = self.row()
+            self.assertEqual(row["reason"], "purchase_volume")
+            self.assertEqual(row["purchase_volume"]["floor"], 15)
+            self.assertEqual(row["purchase_volume"]["required"], 2)
+        self.current["session_volume"] = 15
+        self.assertEqual(self.row()["status"], "completed")
+
+    def test_earlier_fills_and_a_higher_approval_still_count_after_shortage(self):
+        self.another("B", 60)
+        shortage(self.current, stamp(self.bought, seconds=-20), 65)
+        checks.automatic(self.current, 64)
+        row = self.row()
+        self.assertEqual(row["reason"], "purchase_volume")
+        self.assertEqual(row["purchase_volume"]["stage"], "approval")
+        self.assertEqual(row["purchase_volume"]["required"], 4)
+        self.assertEqual(row["purchase_volume"]["floor"], 65)
+        checks.automatic(self.current, 110)
+        self.assertEqual(self.row()["purchase_volume"]["floor"], 110)
+        self.current["session_volume"] = 110
+        self.assertEqual(self.row()["status"], "completed")
+
+    def test_approval_cannot_reuse_a_refused_trade_or_see_a_later_decision(self):
+        checks.automatic(self.current, 55)
+        history = shortage(self.current, stamp(self.bought, seconds=-12), 50)
+        self.assertEqual(self.row()["reason"], "purchase_unverified")
+        for source in ("steps", "decisions"):
+            history[source][-1]["observed_at"] = stamp(self.bought, seconds=-8)
+            history[source][-1]["shortage"] = {"session_volume": 70, "required_shares": 72}
+        self.assertEqual(self.row()["status"], "completed")
+        self.assertEqual(self.row()["purchase_volume"]["floor"], 70)
+
+    def test_a_later_replacement_does_not_rewind_an_earlier_approval(self):
+        checks.automatic(self.current, 55)
+        history = shortage(self.current, stamp(self.bought, seconds=-20), 50,
+                           replaced_at=stamp(self.bought, seconds=-9))
+        self.assertEqual(self.row()["status"], "completed")
+        for source in ("steps", "decisions"):
+            history[source][-1]["replaced_at"] = self.bought
+        self.assertEqual(self.row()["reason"], "purchase_unverified")
+
+    def test_ambiguous_shortages_cannot_clear_and_prior_days_do_not_carry(self):
+        history = shortage(self.current, stamp(self.bought, seconds=-20))
+        original = deepcopy(history)
+        for defect in ("steps", "decisions", "clock", "count", "request", "amount", "future"):
+            with self.subTest(defect=defect):
+                history = self.current["entry_history"] = deepcopy(original)
+                second = history["decisions"][-1]
+                if defect in ("steps", "decisions"):
+                    history[defect].pop()
+                elif defect == "clock":
+                    second["received_at"] = None
+                elif defect == "future":
+                    second["observed_at"] = stamp(self.bought, seconds=2)
+                elif defect == "count":
+                    second["shortage"]["session_volume"] += 1
+                elif defect == "request":
+                    second["shortage"]["required_shares"] -= 1
+                else:
+                    second["shortage"]["session_volume"] = False
+                self.assertEqual(self.row()["reason"], "purchase_unverified")
+        self.current["entry_history"] = original
+        for source in ("steps", "decisions"):
+            original[source].pop()
+        shortage(self.current, stamp(self.bought, seconds=-86420), 190)
+        self.current["session_volume"] = None
+        self.assertEqual(self.row()["status"], "completed")
+
+    def test_shortage_in_an_earlier_verified_receipt_follows_the_listing(self):
+        prior = self.another("B", 60)
+        shortage(prior, stamp(self.bought, seconds=-80), 0)
+        self.current["session_volume"] = None
+        report = self.case.audit()
+        self.assertEqual(self.row("B")["status"], "open")
+        self.assertEqual(self.row()["reason"], "purchase_volume")
+        self.assertEqual(self.row()["purchase_volume"]["shortage_floor"], 0)
+        for records_name in ("lots", "purchase_checks"):
+            self.case.book[records_name].reverse()
+        self.assertEqual(report, self.case.audit())
+        self.current["session_volume"] = 75
+        checks.automatic(self.current, None)
+        self.assertEqual(self.row()["purchase_volume"]["stage"], "approval")
+        checks.automatic(self.current, 60)
+        self.assertEqual(self.row()["status"], "completed")
+
+    def test_a_verified_sale_keeps_the_purchase_requirement_for_the_next_lot(self):
+        receipt = self.another("B", 60)
+        shortage(receipt, stamp(self.bought, seconds=-80), 30)
+        prior = self.case.book["lots"][-1]
+        sold = stamp(self.bought, seconds=-20)
+        prior["exit"] = dict(self.case.exit, id="out", filled_at=sold, received_at=stamp(sold, seconds=1))
+        hold, fill = records(prior, stamp(sold, seconds=-10), "105", "2", "1")
+        hold["id"] = fill["position_id"] = "earlier-hold"
+        fill["id"] = prior["exit"]["execution_id"] = "earlier-sale"
+        fill["session_volume"] = 70
+        self.case.book["positions"].append(hold)
+        self.case.book["executions"].append(fill)
+        self.current["session_volume"] = None
+        self.assertEqual(self.row("B")["status"], "completed")
+        self.assertEqual(self.row()["reason"], "purchase_volume")
+        self.assertEqual(self.row()["purchase_volume"]["shortage_floor"], 30)
+        self.assertEqual(self.row()["purchase_volume"]["floor"], 70)
+
+    def test_later_or_disputed_receipts_cannot_backdate_a_shortage(self):
+        prior = self.another("B", 60, delay=65)
+        shortage(prior, stamp(self.bought, seconds=-80))
+        disputed = self.another("C", 65, -45)
+        shortage(disputed, stamp(self.bought, seconds=-70), id="second")
+        disputed["quantity"] += 1
+        later = self.another("D", 70, 30)
+        shortage(later, stamp(self.bought, seconds=10), id="third")
+        self.current["session_volume"] = None
+        self.assertEqual(self.row()["status"], "completed")
+        self.assertEqual(self.row("C")["reason"], "purchase_unverified")
+        self.assertEqual(self.row("D")["status"], "open")
 
     def test_earlier_purchase_sets_a_minimum_even_when_all_fills_fit(self):
         self.another("B", 120)

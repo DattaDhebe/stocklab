@@ -87,8 +87,8 @@ event still count as two records in `receipts`.
   can identify an issuer only with an explicit issuer observation for the
   same strategy, event type and instant. A nearby time cannot fill a gap.
 - Use a regular local JSON file of up to 16 MB, with at least one outcome and
-  at most 50,000 combined outcomes and receipts. The report includes a digest
-  of the parsed input for comparison across runs.
+  at most 50,000 records across outcomes, receipts and any ticker aliases.
+  The report includes a digest of the parsed input for comparison across runs.
 
 ## Read the counts
 
@@ -173,3 +173,85 @@ That ranking review then fails, even though it ran hours later.
   partial links. Declare independent ranking schedules under distinct
   strategy IDs. StockLab checks the supplied times and labels. It cannot
   verify the chosen zone, recalculate charges or detect omitted uses.
+
+## Match a restored ticker spelling to the same listing
+
+Use format 3 when an archive spells a listed security differently from the
+original record and you have dated evidence of the match. Formats 1 and 2
+keep their existing matching rules. Format 3 adds a nonempty `ticker_aliases`
+array to format 2 and keeps all its cost and training checks.
+
+Save this fictional Tokyo example as `aliases.json`. The training receipt
+has a different ID and only the opening time, expressed in UTC. The strategy
+had documented the spelling before the signal.
+
+```json
+{
+  "format": 3, "synthetic": true, "currency": "JPY", "issuer_scope": "DEMO",
+  "as_of": "2025-01-24T09:00:00+09:00",
+  "ticker_aliases": [
+    {
+      "strategy": "slow", "alias": "XTKS:0007.T", "canonical": "XTKS:0007",
+      "issuer": "CO7", "known_at": "2025-01-17T11:00:00+09:00",
+      "valid_from": "2025-01-01T00:00:00+09:00", "valid_until": "2025-02-01T00:00:00+09:00"
+    }
+  ],
+  "outcomes": [
+    {
+      "trade_id": "T7", "strategy": "slow", "ticker": "XTKS:0007", "issuer": "CO7",
+      "signal_at": "2025-01-20T15:30:00+09:00", "opened_at": "2025-01-21T09:00:00+09:00",
+      "ended_at": "2025-01-23T15:00:00+09:00", "known_at": "2025-01-23T15:01:00+09:00",
+      "net_minor": 2500,
+      "cost_evidence": {
+        "normal": {
+          "state": "completed", "ended_at": "2025-01-23T15:00:00+09:00",
+          "received_at": "2025-01-23T15:05:00+09:00"
+        },
+        "doubled": {
+          "state": "completed", "ended_at": "2025-01-23T15:00:00+09:00",
+          "received_at": "2025-01-23T15:06:00+09:00"
+        }
+      }
+    }
+  ],
+  "receipts": [
+    {
+      "trade_id": "R7", "strategy": "slow", "ticker": "XTKS:0007.T", "issuer": null,
+      "signal_at": null, "opened_at": "2025-01-21T00:00:00Z",
+      "trained_at": "2025-01-24T08:00:00+09:00", "ranking_zone": "Asia/Tokyo"
+    }
+  ]
+}
+```
+
+```sh
+stocklab review-outcomes --input aliases.json
+```
+
+The report keeps one 2,500 yen result and counts one ranking use. Under
+`aliases`, `declared` is 1, `outcomes` is 0 and `receipts` is 1. These last two
+counts measure the input rows that used an alternate spelling. The report
+omits the spellings and includes the declarations in its input digest.
+
+- Declare the exact uppercase exchange and ticker on both sides. Both names
+  must refer to the same security on the same exchange. A matching issuer
+  alone cannot establish this. StockLab preserves punctuation, leading zeros
+  and share series. It never strips a suffix automatically.
+- Declare each alternate spelling once per strategy. Several spellings can
+  point directly to one canonical ticker when their issuers agree. Repeated,
+  chained, circular and unused declarations fail review. Keep the issuer
+  consistent with every linked record. The declaration alone cannot resolve
+  a missing issuer.
+- The mapping must be known by the earliest linked signal or opening.
+  Every supplied signal and opening for that position must fall on or after
+  `valid_from` and strictly before `valid_until`. For example, moving the
+  declaration's `known_at` to the opening fails even though the receipt omits
+  the earlier signal. A declaration that covers only some uses of its
+  alternate spelling also fails.
+- A match still needs a shared ID or a matching event time in the same
+  strategy. Existing exact links remain valid. Duplicate outcomes or
+  duplicate receipts after matching fail review.
+
+For an agent, add `--outcomes aliases.json` to your usual `stocklab serve`
+command. The read-only `review_outcomes` tool takes no arguments and returns
+the report loaded at startup. It has no effect on the stock screen.

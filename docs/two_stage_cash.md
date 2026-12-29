@@ -116,6 +116,73 @@ replay the corresponding path is `two_stage_cash.swing.released.ordering`.
 The ranking panel leaves the original top-three lists and all eight
 cash checks unchanged. It cannot establish returns for a funded account.
 
+## Did the first choice beat the pool?
+
+Expand **Direct first choice** or **Two-stage first choice** under
+**Full WATCH pool**. Each model picks its highest score before the
+outcome is known. `all` keeps one choice per ranked date, even if every
+score is negative. `positive` keeps only choices with a strictly positive
+forecast at **both** costs. Each choice stays fixed across costs. A tie
+goes to the first qualified ticker in alphabetical order. Check `ties`
+and `outside_top_three` for how often this rule mattered and how often
+the choice fell outside the shortlist.
+
+```powershell
+$first = $ranks.first_choices
+$first.agreement_dates
+$first.by_model.two_stage.normal.all
+$first.by_model.two_stage.doubled.positive
+$first.by_model.direct.doubled.positive
+$first.difference.normal
+$first.difference.doubled.uncertainty
+```
+
+Agreement counts dates when both models ranked the same stock first,
+including dates when neither would take it. A model's positive subset
+can cover different dates from its peer's. For a fair error comparison,
+read both models' `bias` and `rmse` **within one selection**. For
+example, `two_stage.normal.all.bias.direct` under `by_model` measures the
+direct forecast on the choices made by the two-stage model.
+
+Suppose one model forecasts 8 and 3 for two stocks at both costs.
+At normal costs they earn −2 and 6. The model picks the first stock.
+
+| Measure | Calculation for this fictional date |
+| --- | --- |
+| Bias on the choice | Forecast minus outcome gives 8 − (−2) = +10. |
+| `pool.cash_lift` | The pool earns 2 on average. The first choice earns −2 − 2 = −4 relative to the pool. |
+| `pool.extra_bias` | The two forecast errors are +10 and −3. The first exceeds their mean by 10 − 3.5 = +6.5. |
+
+The pool includes the chosen stock. Each comparison averages over
+equally weighted dates with at least two stocks and known cash for
+every stock at that cost. Check `pool.dates` separately. A positive
+lift can still mean a loss if the pool lost more. These differences
+are cash amounts in the local currency.
+
+Check `dates`, `scored` and `completed` before interpreting the result.
+A confirmed refusal counts as zero cash when scoring errors. An
+unresolved choice stays in the date count and has no measured error.
+Neither triggers a replacement. Win rate, the 95% Wilson interval,
+expectancy and profit factor describe completed sales at that cost.
+A win requires strictly positive net cash. Profit factor is unavailable
+without a losing sale. Overlapping orders can make intervals too narrow.
+
+### Compare positive choices on the same dates
+
+Read `first_choices.difference.normal.cash_per_date` for the two-stage
+model's cash minus direct cash, averaged over **all ranked dates**.
+Each model gets zero cash on dates without a positive choice. An
+unresolved order shared by both cancels in the difference and counts
+in `shared_unresolved`. Any remaining missing pair leaves the average
+unavailable. Repeat for `doubled` and check the later window separately.
+
+With at least 80 ranked dates and no missing pairs, `uncertainty.blocks`
+shows 95% intervals from 300 circular bootstrap samples per block
+length. Compare blocks of 5, 10 and 20 consecutive ranked dates.
+Check whether each interval includes zero and how much the limits
+change with block length. Dependence can extend beyond these blocks.
+The historical comparison cannot establish future accuracy.
+
 ## Where did the forecast improve?
 
 Under **Cash forecast errors**, compare the same orders at normal and

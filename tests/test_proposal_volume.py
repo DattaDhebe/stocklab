@@ -30,6 +30,15 @@ def readings(pair, primary, secondary):
         pair[side]["quotes"][1]["session_volume"] = value
 
 
+def shortage(data, count=15, **changes):
+    fields = {"proposal_id": "PREVIOUS", "shortage": {"session_volume": count, "required_shares": count + 9}}
+    item = record(data, "quote_refusal", **{**fields, **changes})
+    history = data["proposal"]["entry_history"]
+    for source in ("steps", "decisions"):
+        history[source].append(deepcopy(item))
+    return history
+
+
 class ProposalVolumeTests(unittest.TestCase):
     def setUp(self):
         folder = TemporaryDirectory()
@@ -55,6 +64,90 @@ class ProposalVolumeTests(unittest.TestCase):
         for side in ("primary", "secondary"):
             self.assertNotIn("proposal", row[side])
             self.assertEqual(row[side]["equity"], "2000")
+
+    def test_replacement_needs_fresh_counts_on_both_feeds_after_a_refused_request(self):
+        data = restored(times=(-3, -2, -1, 0))
+        history = shortage(data)
+        shortage(data, 12, proposal_id="OLDER")
+        history["decisions"].reverse()
+        _, second, third, fourth = data["snapshots"]
+        readings(second, 15, 14)
+        readings(third, 14, 16)
+        readings(fourth, 15, 16)
+        prefix = self.review({**data, "snapshots": [data["snapshots"][0]]})
+        result = self.review(data, prefix["risk_id"])
+        self.assertTrue(result["prior_verified"])
+        a, b, c, d = result["reviews"]
+        self.assertEqual(a, prefix["reviews"][0])
+        for side in ("primary", "secondary"):
+            self.restricted(a, side + "_volume_missing")
+        self.assertEqual(a["proposal_volume"]["shortage_floor"], 15)
+        self.assertEqual(a["proposal_volume"]["shortages"], 2)
+        self.assertIsNone(a["proposal_volume"]["floor"])
+        self.restricted(b, "secondary_volume_regressed")
+        self.restricted(c, "primary_volume_regressed")
+        self.assertEqual(d["joint_quantity"], 10)
+        history["steps"][0]["shortage"]["required_shares"] += 1
+        with self.assertRaisesRegex(ValueError, "prior"):
+            self.review(data, prefix["risk_id"])
+
+    def test_refused_trade_or_recovery_cannot_be_replayed_on_a_new_proposal(self):
+        for clock in ("observed_at", "replaced_at", "recovered_at"):
+            with self.subTest(clock=clock):
+                data = restored(times=(-1, 0))
+                history = shortage(data, **({clock: stamp(-1)} if clock != "recovered_at" else {}))
+                if clock == "recovered_at":
+                    history[clock] = stamp(-1)
+                readings(data["snapshots"][0], 90, 90)
+                readings(data["snapshots"][1], 15, 15)
+                stale, fresh = self.review(data)["reviews"]
+                for side in ("primary", "secondary"):
+                    self.restricted(stale, side + "_volume_stale")
+                self.assertEqual(fresh["joint_quantity"], 10)
+
+    def test_unconfirmed_shortage_never_supplies_a_floor_or_allows_sizing(self):
+        for defect in ("steps", "decisions", "amount", "request", "issuer", "time", "owner", "id", "absent"):
+            with self.subTest(defect=defect):
+                data = restored()
+                history = shortage(data)
+                other = history["decisions"][0]
+                if defect in ("steps", "decisions"):
+                    history[defect].clear()
+                elif defect == "amount":
+                    other["shortage"]["session_volume"] -= 1
+                elif defect == "request":
+                    other["shortage"]["required_shares"] += 1
+                elif defect == "time":
+                    other["observed_at"] = stamp(-14)
+                elif defect == "absent":
+                    del other["shortage"]
+                else:
+                    other["proposal_id" if defect == "owner" else defect] = "OTHER"
+                readings(data["snapshots"][0], 100, 100)
+                row = self.review(data)["reviews"][0]
+                self.restricted(row, "shortage_unconfirmed")
+                self.assertIsNone(row["proposal_volume"]["shortage_floor"])
+
+    def test_shortages_do_not_cross_sessions_or_listing_identities(self):
+        data = restored()
+        shortage(data, 40, id="old", event_at=stamp(-86420), received_at=stamp(-86417),
+                 observed_at=stamp(-86415))
+        shortage(data, 100, id="new-name", issuer="OTHER")
+        shortage(data, 100, id="different", ticker="XNAS:ANOTHER")
+        row = self.review(data)["reviews"][0]
+        self.assertEqual(row["joint_quantity"], 10)
+        self.assertNotIn("proposal_volume", row)
+
+    def test_zero_is_a_reading_and_the_new_quantity_still_has_to_fit(self):
+        data = restored(times=(-2, -1, 0))
+        shortage(data, 0)
+        readings(data["snapshots"][1], 9, 10)
+        readings(data["snapshots"][2], 10, 10)
+        absent, short, ok = self.review(data)["reviews"]
+        self.restricted(absent, "primary_volume_missing")
+        self.assertEqual(absent["proposal_volume"]["shortage_floor"], 0)
+        self.restricted(short, "primary_volume_shortfall")
+        self.assertEqual(ok["joint_quantity"], 10)
 
     def test_session_high_survives_a_decline_a_gap_and_restart(self):
         data = restored(times=(-4, -3, -2, -1, 0))

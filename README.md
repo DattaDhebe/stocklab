@@ -54,6 +54,8 @@ Open **openings.html**. In this fictional UK example the median first-session ex
 
 **Would a better ranking change the first pick?** [Compare three fictional stocks](docs/two_stage_cash.md#when-a-better-ranking-keeps-the-same-leader). The dashboard shows how often each model had several candidates with positive forecasts at both costs, which winners it missed and how missing results could change the comparison.
 
+**Was the top pick too optimistic?** Imagine forecasts of $6 and $2 for two orders that actually earned $0 and $8. The average forecast was exactly right, yet the model overstated its first choice by $6. [Check the first choice against the pool](docs/two_stage_cash.md#did-the-first-choice-beat-the-pool) under both fee schedules. The dashboard keeps refused orders and unresolved sales visible.
+
 These experiments require the **0.3.0.dev0 source checkout**. The v0.2.0 wheel and offline challenge above cover the published release. Keep each existing study with its original installation. From this checkout in a separate Python 3.11+ virtual environment, run the following in PowerShell with a fresh output directory.
 
 ```powershell

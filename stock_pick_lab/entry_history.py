@@ -21,10 +21,12 @@ class _Decision:
     automatic: bool
     volume: int | None
     malformed: int = 0
+    required_shares: int | None = None
 
     def conflicts(self, other):
         return (self.kind != other.kind or self.accepted != other.accepted
                 or self.automatic != other.automatic or self.volume != other.volume
+                or self.required_shares != other.required_shares
                 or any(self.clocks[k] != other.clocks[k] for k in self.clocks.keys() & other.clocks.keys()))
 
 
@@ -65,8 +67,8 @@ def _refusal_clocks(row, cutoff, recover):
     return clocks, malformed
 
 
-def _records(rows, proposal, key, cutoff, sizing, *, recover_refusals=False):
-    """Each source may omit an event. Keep only records for the requested proposal."""
+def _records(rows, proposal, key, cutoff, sizing, *, recover_refusals=False, shortages=None):
+    """Decisions belong to a proposal. Explicit volume refusals also concern its listing."""
     records, seen = {}, set()
     for row in rows:
         _require(isinstance(row, dict) and _COMMON <= row.keys(), "Missing proposal evidence")
@@ -76,6 +78,9 @@ def _records(rows, proposal, key, cutoff, sizing, *, recover_refusals=False):
         fields = _COMMON | (set(_QUOTE_CLOCKS) if quote else {"accepted"})
         if quote and recover_refusals and "replacement_event_at" in row:
             fields.update(_REPLACEMENT_CLOCKS)
+        limited = sizing and quote and "shortage" in row
+        if limited:
+            fields.add("shortage")
         if automatic:
             _require(sizing and kind == "approval" and row.get("accepted") is True,
                      "Only an accepted sizing approval can supply a quote")
@@ -91,10 +96,20 @@ def _records(rows, proposal, key, cutoff, sizing, *, recover_refusals=False):
                  "Use an exchange-qualified proposal ticker")
         issuer = _label(row["issuer"])
         if quote:
-            clocks, malformed = _refusal_clocks(row, cutoff, recover_refusals)
+            clocks, malformed = _refusal_clocks(row, cutoff, recover_refusals and not limited)
         else:
             clocks, malformed = {"observed_at": _instant(row["observed_at"], cutoff)}, 0
-        volume = None
+        volume = required = None
+        if limited:
+            saved = row["shortage"]
+            _require(type(saved) is dict and saved.keys() == {"session_volume", "required_shares"}
+                     and {"event_at", "received_at"} <= clocks.keys()
+                     and clocks["event_at"] <= clocks["received_at"] <= clocks["observed_at"],
+                     "Incomplete volume refusal or unavailable quote")
+            volume = session_volume(saved["session_volume"])
+            required = session_volume(saved["required_shares"])
+            _require(volume is not None and required is not None and volume < required,
+                     "A volume refusal requires fewer reported shares than needed")
         if automatic:
             saved = row["approval_quote"]
             _require(type(saved) is dict and saved.keys() == {"event_at", "received_at", "session_volume"},
@@ -103,10 +118,13 @@ def _records(rows, proposal, key, cutoff, sizing, *, recover_refusals=False):
             clocks.update((k, _instant(saved[k], cutoff)) for k in ("event_at", "received_at"))
             _require(clocks["event_at"] <= clocks["received_at"] <= clocks["observed_at"],
                      "Approval quote unavailable at the decision")
+        same_listing = (ticker, issuer) == (proposal["ticker"], proposal["issuer"])
+        claim = _Decision(kind, row.get("accepted"), clocks, automatic, volume, malformed, required)
         if owner == key:
-            _require((ticker, issuer) == (proposal["ticker"], proposal["issuer"]),
-                     "Entry history conflicts with the proposed listing")
-            records[event] = _Decision(kind, row.get("accepted"), clocks, automatic, volume, malformed)
+            _require(same_listing, "Entry history conflicts with the proposed listing")
+            records[event] = claim
+        if limited and same_listing and shortages is not None:
+            shortages[owner, event] = claim
     return records
 
 
@@ -119,10 +137,13 @@ class EntryHistory:
                  and all(type(data[k]) is list for k in ("steps", "decisions"))
                  and len(data["steps"]) + len(data["decisions"]) <= 2000, "Invalid entry history")
         key = _label(data["proposal_id"])
-        recovery = _instant(data["recovered_at"], cutoff)
+        self.recovery = _instant(data["recovered_at"], cutoff)
         marker = data["last_consumed_at"]
-        steps, decisions = (_records(data[k], proposal, key, cutoff, sizing, recover_refusals=recover_refusals)
-                            for k in ("steps", "decisions"))
+        refusals = {"steps": {}, "decisions": {}}
+        steps, decisions = (_records(data[k], proposal, key, cutoff, sizing, recover_refusals=recover_refusals,
+                                     shortages=refusals[k]) for k in refusals)
+        self.shortages = [(refusals["steps"].get(k), refusals["decisions"].get(k))
+                          for k in refusals["steps"].keys() | refusals["decisions"].keys()]
         self._records = {"steps": steps, "decisions": decisions}
         conflicts = 0
         self.approvals = []
@@ -150,7 +171,7 @@ class EntryHistory:
         self.through = None
         self.last = None
         if marker is not None or any(r.kind == "quote_refusal" for r in claims):
-            events.append(recovery)
+            events.append(self.recovery)
             if marker is not None:
                 events.append(_instant(marker, cutoff))
             events.extend(time for r in claims for time in r.clocks.values())
@@ -158,6 +179,23 @@ class EntryHistory:
             self.through = max(events)
             floor, remainder = self.through
             self.last = canonical(PreciseReceipt(floor, remainder) if remainder else floor)
+
+    def session_shortages(self, session, *, as_of=None):
+        """Match original refusal IDs before including evidence in a later proposal."""
+        matched, unconfirmed = [], False
+        for step, decision in self.shortages:
+            for claim in (step, decision):
+                if claim is None or as_of is not None and claim.clocks["observed_at"] > as_of:
+                    continue
+                event = claim.clocks["event_at"]
+                if (session.opening, "") <= event <= (session.close, ""):
+                    _require(session.valid_at(event[0]), "Calendar unavailable at refused trade")
+                    if step != decision:
+                        unconfirmed = True
+                    else:
+                        matched.append(claim)
+                    break
+        return matched, unconfirmed
 
     def purchase_conflict(self, proposal, bought, copies):
         """Other visible receipts can contradict a purchase, never supply its approval."""

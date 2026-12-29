@@ -6,6 +6,7 @@ from fractions import Fraction
 from itertools import accumulate, groupby
 from math import hypot, isclose, isfinite
 
+from .cash_leaders import FirstChoices, check_first_choices, freeze
 from .cash_metrics import _CONTROLS, _ERRORS, _SUPPORT, _orders, _Scores, error_summary
 from .evidence import _require
 
@@ -86,14 +87,22 @@ class CashOrdering:
         self.choices = {name: Counter() for name in ("direct", challenger)}
         self.scores = {name: _Comparison() for name in (*self.choices, "difference")}
         self.common = {cost: _Scores(challenger) for cost in ("normal", "doubled")}
+        self.first = FirstChoices(challenger)
 
-    def add(self, day, normal, doubled):
+    def add(self, day, normal, doubled, *, frozen=None):
         _require(type(day) is date and (self.last is None or day > self.last), "Expected ordered ranking dates")
         a, b = [{row["ticker"]: item for row, item in zip(rows, _orders(rows, self.challenger), strict=True)}
                 for rows in (normal, doubled)]
         _require(a.keys() == b.keys() and all(a[t].rank == b[t].rank for t in a),
                  "Cash rankings require the same proposals under both costs")
         common = [t for t in a if a[t].status != "unallocated" and b[t].status != "unallocated"]
+        sizes = {row["ticker"]: row["quantity"] for row in doubled}
+        decision = freeze(day, self.challenger, (
+            (t, a[t].rank, row["quantity"], sizes[t], a[t].forecasts, b[t].forecasts)
+            for row in normal for t in (row["ticker"],)
+        ))
+        _require(frozen is None or frozen == decision, "First choices changed after projection")
+        self.first.add(decision, common, a, b)
         self.last = day
         self.counts["mature_dates"] += 1
         if not common:
@@ -112,7 +121,8 @@ class CashOrdering:
         for name, series in scores.items():
             positive = [t for t in series if series[t] > 0]
             self.choices[name][_CHOICES[min(len(positive), 2)]] += 1
-            leaders.append(min(positive, key=lambda t: (-series[t], t), default=None))
+            leader = decision["leaders"][name]
+            leaders.append(leader["ticker"] if leader["positive"] else None)
         labels = {t: _label(a[t].cash, b[t].cash) for t in common}
         winners = [t for t in common if labels[t] is True]
         unknown = [t for t in common if labels[t] is None]
@@ -138,6 +148,7 @@ class CashOrdering:
 
     def report(self):
         data = {k: self.counts[k] for k in _COUNTS}
+        data["first_choices"] = self.first.report()
         data["common_errors"] = {cost: error_summary(stats.report()) for cost, stats in self.common.items()}
         for name, comparison in self.scores.items():
             data[name] = comparison.report()
@@ -217,7 +228,7 @@ def checked_ordering(window, challenger):
              and unknown <= sum(p["missing_outcome"] for p in pools)
              and row["unscored_dates"] <= sum(p["missing_forecast"] for p in pools),
              "Ranking coverage exceeds the cash pool")
-    _require(set(row) == {*_COUNTS, "direct", challenger, "difference", "common_errors"},
+    _require(set(row) == {*_COUNTS, "direct", challenger, "difference", "common_errors", "first_choices"},
              "Unexpected cash ranking fields")
     _check_common(row, pools, challenger)
     for name in ("direct", challenger, "difference"):
@@ -236,6 +247,7 @@ def checked_ordering(window, challenger):
                  "Invalid cash ranking bounds")
         if mixed and not unknown:
             _require(bounds == [auc, auc], "Unexpected uncertainty on known cash rankings")
+    check_first_choices(row, challenger)
     if mixed:
         gap = row[challenger]["within_date_auc"] - row["direct"]["within_date_auc"]
         _require(abs(gap - row["difference"]["within_date_auc"]) < 1e-15, "Inconsistent cash ranking difference")
