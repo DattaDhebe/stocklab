@@ -15,7 +15,9 @@ Study, forecast and stop plans use the same 2,000,000-byte limit.
 StockLab checks the serialized plan, including the final newline, and
 reads it back in memory before creating its file or forecast directory.
 The Python study builder takes its costs and benchmark from the loaded
-evidence. To change those terms, prepare a new evidence file and plan.
+evidence. Keep the [source file](evidence.md#keep-inputs-available-while-saving)
+available and unchanged until `prepare-study` finishes. To change those
+terms, prepare a new evidence file and plan.
 
 ## Freeze the plan
 

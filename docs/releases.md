@@ -29,6 +29,12 @@ Use a separate environment and follow the [source installation
 example](../README.md#try-the-development-checkout). For v0.2.0, use
 the release links above.
 
+When you save a study, snapshot or forecast, keep its [input files](evidence.md#keep-inputs-available-while-saving)
+available and unchanged until the command finishes. StockLab checks file contents
+as well as metadata. If a change surfaces after a record becomes visible,
+preserve the original files and investigate before counting the forecast.
+These checks cannot establish when a forecast was made.
+
 - [Compare forecasts with simple rules](benchmarks.md) across both
   horizons and costs. Separate missing opening evidence from unfilled
   orders and unsettled exits. Check [purchase-day actions](sales.md)

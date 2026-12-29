@@ -15,6 +15,7 @@ from .evidence import EvidenceMarket, _record_clock
 from .provenance import ReplayVersionError, implementation_pin, require_implementation
 from .replay import _Book, _fee, _matched, _pct, _trade
 from .research import Market
+from .stable_input import publish_new
 
 _NOTICE = ("Local timestamps and checksums cannot prove that a screen preceded its outcomes. "
            "This is a hypothetical replay, with no verified prediction accuracy.")
@@ -143,23 +144,18 @@ def capture(market: Market, output: Path, limit: int = 3, horizon: int = 5,
     record = _record(market, market.as_of, captured.isoformat(), limit, horizon, cost_bps,
                      economic=economic, capital=capital)
 
-    def private(path, flags):
-        return os.open(path, flags, 0o600)
-
     summary = {"status": "captured", "output": str(output), **_summary(market, record)}
     if economic:
         from .validation import _LIMIT
 
         # A single LF counts toward the forecast reader's limit on every platform.
         raw = _encode(record) + b"\n"
-        with open(output, "xb", opener=private) as file:
-            file.write(raw)
         summary["forecast_input"] = {
             "bytes": len(raw), "limit_bytes": _LIMIT, "within_limit": len(raw) <= _LIMIT}
     else:
         text = json.dumps(record, indent=2, allow_nan=False) + "\n"
-        with open(output, "x", encoding="utf-8", opener=private) as file:
-            file.write(text)
+        raw = text.replace("\n", os.linesep).encode("utf-8")
+    publish_new(output, raw, market._publication_inputs() if isinstance(market, EvidenceMarket) else ())
     return summary
 
 

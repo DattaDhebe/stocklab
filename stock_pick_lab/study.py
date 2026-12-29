@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import re
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -16,6 +15,7 @@ from .economics import FUNDED_POLICY, HORIZON, POLICY, _terms
 from .evidence import EvidenceMarket, _record_clock, _require
 from .provenance import implementation_pin, require_implementation
 from .snapshot import _encode, _unique
+from .stable_input import publish_new
 
 _STUDY_LIMIT = 2_000_000
 
@@ -70,8 +70,7 @@ def prepare_study(market: EvidenceMarket, output: Path, windows: int, capital=10
     _require(isinstance(market, EvidenceMarket), "Supply a dated evidence file")
     plan = _plan(market.reproject(), windows, capital)
     raw = _plan_bytes(plan, output)
-    with open(output, "xb", opener=lambda p, f: os.open(p, f, 0o600)) as file:
-        file.write(raw)
+    publish_new(output, raw, market._publication_inputs())
     return {"study_id": hashlib.sha256(raw).hexdigest(), "plan": plan, "registered": False}
 
 

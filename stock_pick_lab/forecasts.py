@@ -7,7 +7,7 @@ import os
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
-from . import forecast_codec
+from . import forecast_codec, validation
 from .coverage import decision_coverage, decision_gap
 from .economics import HORIZON
 from .evidence import EvidenceMarket, _day, _record_clock, _require
@@ -20,8 +20,14 @@ from .forecast_calendar import (
     window_digest,
 )
 from .horizons import HorizonAudit, configure, freeze_horizons
-from .profit_reference import check_profit_reference, load_profit_reference
+from .profit_reference import _read_profit_reference, check_profit_reference
 from .snapshot import _check_economic_record, _encode, _record
+from .stable_input import (
+    publish_new,
+    read_snapshot,
+    verify_identities,
+    verify_snapshots,
+)
 from .study import _calendar_rows, _hex, _load, _load_plan, _plan, _plan_bytes, _verify
 from .validation import _LIMIT, _decode, _digest, _read
 
@@ -115,16 +121,25 @@ def prepare_forecasts(market: EvidenceMarket, book: Path, windows: int, model_id
     """Create an exclusive directory for one frozen experiment."""
     _require(isinstance(market, EvidenceMarket), "Supply dated evidence")
     market = market.reproject()
-    reference = load_profit_reference(profit_reference, market.as_of) if profit_reference is not None else None
-    horizons = _read(Path(horizon_models)) if horizon_models is not None else None
-    _require(horizon_models is None or isinstance(horizons, dict), "Supply a frozen horizon model file")
+    sources = market._publication_inputs()
+    reference = horizons = None
+    if profit_reference is not None:
+        reference, receipt = _read_profit_reference(profit_reference, market.as_of)
+        sources += (receipt,)
+    if horizon_models is not None:
+        model_bytes, receipt = read_snapshot(horizon_models, validation._LIMIT)
+        horizons = _decode(model_bytes)
+        _require(isinstance(horizons, dict), "Supply a frozen horizon model file")
+        sources += (receipt,)
     plan = _spec(market, windows, model_id, trained_through, prior, capital, cadence, reference, joint, horizons,
                  compress=compress)
     book = Path(book)
     raw = _plan_bytes(plan, book)
+    verify_snapshots(sources)
     book.mkdir(mode=0o700)
+    publish_new(book / _PLAN, raw, sources)
     visible = {k: v for k, v in plan.items() if k != "horizon_models"}
-    return {"plan": visible, "study_id": _save_bytes(book / _PLAN, raw), "registered": False}
+    return {"plan": visible, "study_id": hashlib.sha256(raw).hexdigest(), "registered": False}
 
 
 def _paths(book, day, plan=None):
@@ -393,6 +408,13 @@ def _checked(market, plan, study_id, days, index, paths, now):
     return record, receipt
 
 
+def _submission(market, plan, study_id, index, snapshot, forecasts, started):
+    screen, capture = read_snapshot(snapshot, validation._LIMIT)
+    scores, request = read_snapshot(forecasts, validation._LIMIT)
+    record = _reservation(market, plan, study_id, index, _decode(screen), _decode(scores), started)
+    return record, (*market._publication_inputs(), capture, request)
+
+
 def forecast_status(market: EvidenceMarket, book: Path, study_id: str, *,
                     snapshot: Path | None = None, forecasts: Path | None = None) -> dict:
     """Inspect the schedule and receipt inventory without grading or reserving a signal."""
@@ -406,7 +428,7 @@ def forecast_status(market: EvidenceMarket, book: Path, study_id: str, *,
             _require(market.as_of in dates and _paths(book, market.as_of, plan)[0] not in present,
                      "Choose an unrecorded signal date")
             index = dates[market.as_of]
-            record = _reservation(market, plan, study_id, index, _read(snapshot), _read(forecasts), now)
+            record, sources = _submission(market, plan, study_id, index, snapshot, forecasts, now)
             expires = _record_clock(record["snapshot"]["captured_utc"]) + _WINDOW
             raw = _encode(record) + b"\n"
             size = len(raw)
@@ -416,6 +438,8 @@ def forecast_status(market: EvidenceMarket, book: Path, study_id: str, *,
             size_max = size + (0 if now.microsecond else len(".000000"))
             count = len(record["snapshot"]["candidates"])
         calendar = forecast_calendar(market, plan=plan)
+        if snapshot is not None:
+            verify_snapshots(sources)
         _unchanged(book, present)
         checked = _now()
         _require(checked >= now, "Reversed forecast inspection clock")
@@ -463,7 +487,7 @@ def forecast_status(market: EvidenceMarket, book: Path, study_id: str, *,
         raise ValueError("Malformed forecast, snapshot or study") from None
 
 
-def _write_reservation(market, days, index, plan, paths, present, record, started):
+def _write_reservation(market, days, index, plan, paths, present, record, started, sources):
     """Check one original recording window through each irreversible operation."""
     body, marker = paths
     pending = marker.with_suffix(".pending")
@@ -471,21 +495,27 @@ def _write_reservation(market, days, index, plan, paths, present, record, starte
     last = started
     state = "Preserve any incomplete reservation file."
 
-    def check():
+    def check(*, full=False, inventory=None):
         nonlocal last
-        current = _now()
         try:
+            if full:
+                verify_snapshots(sources)
+            if inventory is not None:
+                _unchanged(body.parent, inventory)
+            if not full or inventory is not None:
+                verify_identities(sources)
+            current = _now()
             _require(current >= last, "Reversed forecast recording clock")
             _deadline(market, days, index, captured, started, current)
         except ValueError as exc:
-            raise ValueError(f"{exc}. {state}") from None
+            raise ValueError(f"{str(exc).rstrip('.')}. {state}") from None
         last = current
         return current
 
-    check()
+    check(full=True, inventory=present)
     body_hash, storage = _save_record(body, record, plan, check=check)
     state = "The reservation file was written without a receipt."
-    receipt = _marker(market, days, index, record, check(), storage)
+    receipt = _marker(market, days, index, record, check(full=True), storage)
 
     # The pending marker keeps readers from grading a partially verified pair.
     check()
@@ -497,11 +527,11 @@ def _write_reservation(market, days, index, plan, paths, present, record, starte
     check()
     expected.update(_versions((marker,)))
     _confirm_writes(body.parent, expected, {body: body_hash, marker: receipt_hash})
-    check()
+    check(full=True, inventory=expected)
     pending.unlink()
     # Publication cannot be rolled back safely. An exact retry may only read it.
     state = "The reservation and receipt were published. Verify timing independently."
-    check()
+    check(full=True)
     return receipt, storage
 
 
@@ -520,10 +550,11 @@ def reserve_forecast(market: EvidenceMarket, book: Path, study_id: str,
         if reuse:
             previous, receipt = _checked(market, plan, study_id, days, index, paths, started)
             started = _record_clock(previous["started_utc"])
-        record = _reservation(market, plan, study_id, index, _read(snapshot), _read(forecasts), started)
-        _unchanged(book, present)
+        record, sources = _submission(market, plan, study_id, index, snapshot, forecasts, started)
         if reuse:
             _require(_encode(record) == _encode(previous), "Changed forecast for a reserved date")
+            _unchanged(book, present)
+            verify_snapshots(sources)
         else:
             _require(not _later_recording(book, dates, present, day, plan),
                      "Cannot insert a forecast before a later recording")
@@ -531,7 +562,7 @@ def reserve_forecast(market: EvidenceMarket, book: Path, study_id: str,
             previous_storage = capacity.get("storage")
             capacity = _capacity(capacity["used_rows"] + len(record["snapshot"]["candidates"]),
                                  capacity["used_bytes"] + len(_encode(record)) + 1)
-            receipt, storage = _write_reservation(market, days, index, plan, paths, present, record, started)
+            receipt, storage = _write_reservation(market, days, index, plan, paths, present, record, started, sources)
             if storage is not None:
                 capacity = _capacity(capacity["used_rows"], capacity["used_bytes"],
                                      previous_storage["stored_bytes"] + storage["stored_bytes"])

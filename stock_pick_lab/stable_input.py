@@ -5,10 +5,12 @@ from __future__ import annotations
 import hashlib
 import os
 import stat
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from io import BytesIO
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 _CHUNK = 64 * 1024
 _CHANGED = "Input changed during validation. Retry with stable local files."
@@ -74,8 +76,14 @@ def _scan(path: Path, limit: int, buffer: BytesIO | None) -> Snapshot:
 def read_snapshot(path: str | Path, limit: int) -> tuple[bytes, Snapshot]:
     """Read at most limit bytes plus a one-byte probe for unexpected growth."""
     with BytesIO() as buffer:
-        receipt = _scan(Path(path), limit, buffer)
+        receipt = _scan(Path(path).absolute(), limit, buffer)
         return buffer.getvalue(), receipt
+
+
+def verify_identities(receipts: Iterable[Snapshot]) -> None:
+    """Catch path replacements between the more expensive byte checks."""
+    for receipt in receipts:
+        receipt._check_identity()
 
 
 def verify_snapshots(receipts: Iterable[Snapshot]) -> None:
@@ -83,5 +91,34 @@ def verify_snapshots(receipts: Iterable[Snapshot]) -> None:
     receipts = tuple(receipts)
     for receipt in receipts:
         receipt.check()
-    for receipt in receipts:
-        receipt._check_identity()
+    verify_identities(receipts)
+
+
+@contextmanager
+def staged_bytes(directory: Path, raw: bytes) -> Iterator[str]:
+    """Flush a private sibling before making a complete file visible."""
+    name = None
+    try:
+        with NamedTemporaryFile(dir=directory, delete=False) as tmp:
+            name = tmp.name
+            if tmp.write(raw) != len(raw):
+                raise OSError("Incomplete local record")
+            tmp.flush()
+            os.fsync(tmp.fileno())
+        yield name
+    finally:
+        if name is not None:
+            os.unlink(name)
+
+
+def publish_new(output: Path, raw: bytes, sources: Iterable[Snapshot]) -> None:
+    """Create exclusively. Preserve a visible record even on a late input failure."""
+    output = Path(output)
+    sources = tuple(sources)
+    with staged_bytes(output.parent, raw) as name:
+        verify_snapshots(sources)
+        os.link(name, output)
+    try:
+        verify_snapshots(sources)
+    except ValueError as exc:
+        raise ValueError(f"Record already published. Preserve it for review. {exc}") from None

@@ -6,7 +6,6 @@ import hashlib
 import json
 import os
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 from zoneinfo import ZoneInfoNotFoundError
 
 from .arithmetic import checked_float
@@ -21,7 +20,7 @@ from .evidence import (
     _unique,
     _validate_structure,
 )
-from .stable_input import file_identity, read_snapshot, verify_snapshots
+from .stable_input import file_identity, read_snapshot, staged_bytes, verify_snapshots
 
 _LIMIT = 64 * 1024 * 1024
 
@@ -73,25 +72,14 @@ def _publish(output, content, sources):
     _outside_forecast_book(output)
     output = Path(output)
     sources = tuple(sources)
-    with NamedTemporaryFile(dir=output.parent, delete=False) as tmp:
-        name = tmp.name
-        try:
-            tmp.write(content)
-            tmp.flush()
-            os.fsync(tmp.fileno())
-        except BaseException:
-            tmp.close()
-            os.unlink(name)
-            raise
-    try:
+    with staged_bytes(output.parent, content) as name:
         verify_snapshots(sources)
-        os.link(name, output)
+        try:
+            os.link(name, output)
+        except FileExistsError:
+            _check_retry(output, content, sources)
+            return False
         return True
-    except FileExistsError:
-        _check_retry(output, content, sources)
-        return False
-    finally:
-        os.unlink(name)
 
 
 def _claim(group, row):

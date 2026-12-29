@@ -61,7 +61,10 @@ signals disagree. Only eligible rise scenarios show conditional long levels.
    exit. Choose the last session before January as the base. Fix the
    selector, capital, number of five-session windows and first protected
    date before inspecting results. Every exit must precede that date.
-2. Save the plan, study ID, original evidence and installer privately.
+2. Keep the [evidence file](evidence.md#keep-inputs-available-while-saving)
+   and any reference book's plan available and unchanged until
+   `prepare-stops` finishes. Save the plan, study ID, original evidence
+   and installer privately.
    Preparation fixes the implementation, inputs and schedule without
    fitting a model. A changed base, schedule or implementation fails review.
    Keep the original wheel to review older plans.

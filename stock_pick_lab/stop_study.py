@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import os
 from collections import Counter
 from datetime import UTC, date, datetime
 from fractions import Fraction
@@ -28,11 +27,12 @@ from .profit_metrics import sales_report
 from .replay import _path
 from .research import stop_distance
 from .snapshot import _encode
+from .stable_input import publish_new, read_snapshot
 from .stop_attribution import attribute_accounts
 from .stop_metrics import stop_scores
 from .stop_model import fit_pair, predict_pair, support
 from .stop_reference import matched_scores, reference_control
-from .study import _hex, _load_plan, _plan, _plan_bytes
+from .study import _STUDY_LIMIT, _hex, _load_plan, _plan, _plan_bytes
 from .validation import _digest, paired_uncertainty
 
 _POLICY = "annual-stop-distance-v1"
@@ -83,10 +83,16 @@ def prepare_stops(market: EvidenceMarket, output: Path, windows: int, holdout_st
     _require(isinstance(market, EvidenceMarket), "Supply a dated evidence file")
     market = market.reproject()
     plan = _annual_plan(market, windows, holdout_start, capital, reference_id, reference_set_id)
+    sources = market._publication_inputs()
+    if reference_book is not None and reference_id is not None:
+        from .forecasts import _PLAN
+
+        _, receipt = read_snapshot(Path(reference_book) / _PLAN, _STUDY_LIMIT)
+        _require(receipt.sha256 == reference_id, "Changed stop study reference plan")
+        sources += (receipt,)
     reference_control(market, plan, reference_book)
     raw = _plan_bytes(plan, output)
-    with open(output, "xb", opener=lambda p, f: os.open(p, f, 0o600)) as stream:
-        stream.write(raw)
+    publish_new(output, raw, sources)
     return {"plan": plan, "study_id": hashlib.sha256(raw).hexdigest(), "registered": False}
 
 

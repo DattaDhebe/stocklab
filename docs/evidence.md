@@ -573,6 +573,19 @@ still use their configured clocks. The loader works in memory. For large
 archives, export a bounded research period with its full warmup and
 retain delisted and rejected listings.
 
+### Keep inputs available while saving
+
+Keep the original evidence file in place and unchanged from
+`load_evidence` until the operation finishes. This applies to screen
+captures, study and stop plans, forecast plans and reservations,
+including exact retries. A market projected from the same evidence
+still depends on that file when saving.
+
+StockLab checks local inputs at key steps. These checks do not lock
+files or prove when a record was saved. Historical reviews can use
+the evidence already loaded in memory. For a later session, save the
+extended history in a new file and load that version.
+
 ## Update a sector classification
 
 Give a sector change its own record in the optional `sector_reviews`

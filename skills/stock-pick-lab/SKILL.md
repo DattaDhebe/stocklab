@@ -117,6 +117,8 @@ Use `pick_stocks` for a change in direction, a new report or a comparison with a
 
 Read `forecast_window_at_load` before interpreting an absent score. An open window at startup may still receive a forecast. Keep it separate from a missed deadline and from a recorded abstention. Check the CLI's `forecast-status` with the configured evidence, date, selector, book and study ID for the current deadline and pending outcomes.
 
+Keep evidence, model files and submitted forecasts unchanged during preflight and recording. If a source changes or a write stops, preserve all records and pending markers. Report whether a pair became visible and flag it for review. An exact retry cannot establish timing. For a later decision, load a new version of the evidence.
+
 Read `forecast_calendar` for the next local opening and the 5-, 15- and 90-session windows. Report missing dates, unknown reviews and original registration limits separately. Use `forecast-status.recording` for the live clock. Compare `recording_windows` with the original horizon limits after a miss. A missed forecast cannot move to a later opening. Wait for the next scheduled decision and refresh the evidence.
 
 For a separate signal at maturity, check `missing_with_followup` and `followup.time_available` together. With the capacity tool, separate `with_followup_time` from `followup_too_late`. An exact deadline is too late. A missing opening gives no timing assessment. Time alone cannot prove registration, data coverage or a forecast.

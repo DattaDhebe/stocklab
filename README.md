@@ -232,6 +232,8 @@ For reusable instructions, install the [agent skill](skills/stock-pick-lab/SKILL
 
 This is a research tool. It has no bundled live feeds, certified exchange calendars, automatic FX, approved forecasting model or broker connection. The evidence reader handles documented splits and cash dividends. Check local rules, fees and data rights before interpreting any result.
 
+**Keep inputs stable while saving.** StockLab rechecks the [evidence and forecast files](docs/evidence.md#keep-inputs-available-while-saving) when it saves a study, snapshot or forecast. If a write stops, preserve the files and any pending marker. [Check the forecast book](docs/forecasts.md) before retrying. For a later session, load the updated history from a new file.
+
 **Keep the original build with your study.** Economic records now identify the calculation code used to create them. Use [verify-release](docs/snapshots.md#keep-a-replayable-build) to check a retained wheel before replay. Older unpinned studies require their original software.
 
 ## Develop

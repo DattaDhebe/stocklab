@@ -212,6 +212,10 @@ calendar through the final fifth close. Choose a new private directory.
 Use the same selector, exchange, turnover floor and price units throughout.
 The examples below use placeholders for local dates and digests.
 
+Keep the [base evidence](evidence.md#keep-inputs-available-while-saving)
+and any files supplied with `--profit-reference` or `--horizon-models`
+available and unchanged until `prepare-forecasts` finishes.
+
 ```sh
 stock-pick-lab prepare-forecasts --evidence base.evidence.json --selector full --as-of BASE_DATE --book pilot.forecast-book --windows 20 --cadence 5 --capital 100000 --model-id MODEL_SHA256 --trained-through TRAINING_DATE --rise-prior 0.48
 ```
@@ -458,6 +462,11 @@ Use `preflight.reservation_bytes_max` to budget for the start timestamp.
 The writer may need seven more bytes than the preview if the preview
 fell exactly on a whole second.
 
+Keep the evidence, snapshot and submitted forecasts in place and
+unchanged during preflight and throughout `reserve-forecast`, including
+an exact retry. Each command checks its own inputs. A successful
+preflight cannot protect files changed between commands.
+
 ```sh
 stock-pick-lab reserve-forecast --evidence today.evidence.json --selector full --as-of SIGNAL_DATE --book pilot.forecast-book --study-id STUDY_SHA256 --snapshot today.snapshot.json --forecasts today.forecasts.json
 ```
@@ -489,11 +498,10 @@ Each input or reservation file is limited to 16 MB. A mismatched pair, leftover
 attempts and investigate the original storage and clock evidence. Do not
 delete markers, edit timestamps or backfill a missed forecast.
 
-If removing the final marker takes too long, the command reports that
-the reservation and receipt were already published. Both files remain
-unchanged and readable. Keep the error with the study. A successful
-retry only confirms that the files match. Independently verify the
-publication time before counting that forecast as timely.
+If an error says the reservation and receipt were already published,
+preserve both files and the error. Investigate the inputs and publication
+time before counting the forecast. A successful retry only confirms
+that the files match. It cannot prove the forecast was timely.
 
 ## Audit as new sessions arrive
 

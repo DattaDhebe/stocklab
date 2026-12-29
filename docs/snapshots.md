@@ -17,6 +17,10 @@ For your own records, capture after a completed session. Later, supply an expand
 
 For the [economic policy](economics.md), use `capture --policy economic` on CSV or supply [dated evidence](evidence.md). Keep the same selector and manifest profile for evaluation. Record format 2 includes budgets, prior volume and the original stop. Each decision uses the recorded calendar decision time. Evaluation projects the same prefix before joining later raw prices. A later correction can affect the outcome without rewriting an earlier ranking. To review multiple compatible records, see [archive review](archive.md).
 
+When using `--evidence`, keep the [original file](evidence.md#keep-inputs-available-while-saving)
+in place and unchanged until `capture` finishes. Load a separate,
+updated file for a later evaluation.
+
 **Keep the JSON private.** It includes prices, features and rejection reasons for every listing. Capture creates a new file only, requesting owner-only permissions on POSIX. On Windows, use a folder with restricted access. Keep an independent dated copy if provenance matters. A local timestamp and checksums can be regenerated. They cannot prove when a screen was made, establish a genuine forward study or verify future accuracy.
 
 ## Find gaps before scoring

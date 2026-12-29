@@ -7,6 +7,7 @@ from fractions import Fraction
 from math import copysign
 from pathlib import Path
 
+from .stable_input import read_snapshot
 from .validation import _LIMIT, _date, _digest
 
 _HEADER = {"format", "model_id", "trained_through"}
@@ -71,10 +72,11 @@ def load_profit_reference(path: Path, through: date) -> dict:
     classifications and their availability dates. The training digest covers
     the entire input encoded as compact, sorted-key UTF-8 JSON.
     """
-    with Path(path).open("rb") as stream:
-        raw = stream.read(_LIMIT + 1)
-    if len(raw) > _LIMIT:
-        raise ValueError("Profit reference exceeds 16 MB")
+    return _read_profit_reference(path, through)[0]
+
+
+def _read_profit_reference(path, through):
+    raw, receipt = read_snapshot(path, _LIMIT)
     try:
         data = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique, parse_int=_uint,
                           parse_float=_uint, parse_constant=_uint)
@@ -107,4 +109,4 @@ def load_profit_reference(path: Path, through: date) -> dict:
         "format": 1, "model_id": data["model_id"], "trained_through": data["trained_through"],
         "training_dates": len(rows), "completed": completed, "training_sha256": _digest(data),
         "profit_prior": float(profit / len(rows)), "sale_rise_prior": float(rises / len(rows)),
-    }
+    }, receipt

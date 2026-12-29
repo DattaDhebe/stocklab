@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import sys
 from collections import Counter, defaultdict
 from copy import copy, deepcopy
 from dataclasses import dataclass, replace
@@ -34,6 +35,7 @@ from .research import (
     _rank,
     _relative_strength,
 )
+from .stable_input import Snapshot, read_snapshot
 
 
 def _require(condition, message):
@@ -421,6 +423,9 @@ def _disclosure(row, kind, zone):
 
 class _Manifest:
     """Read inputs once. A historical projection never reopens the configured file."""
+
+    # File custody is local to new writes and never enters historical identifiers.
+    receipt: Snapshot | None = None
 
     def __init__(self, data):
         _validate_structure(data)
@@ -953,6 +958,10 @@ class Evidence:
 class EvidenceMarket(Market):
     """Daily screens use the historical prefix. Outcome consumers receive raw bars."""
 
+    def _publication_inputs(self) -> tuple[Snapshot, ...]:
+        receipt = self.evidence._source.receipt
+        return (receipt,) if receipt is not None else ()
+
     def reproject(self):
         """Rebuild derived views from the loaded manifest before auditing an archive."""
         # On a non-session date the implicit decision belongs to the last session.
@@ -1159,9 +1168,12 @@ class EvidenceMarket(Market):
 def load_evidence(path: str | Path, as_of: date, cutoff: datetime | None = None) -> Evidence:
     """Read one self-contained local JSON file. No embedded paths or network access."""
     try:
-        text = Path(path).read_text(encoding="utf-8-sig")
-        data = json.loads(text, object_pairs_hook=_unique, parse_float=checked_float)
-        return Evidence(_Manifest(data), as_of, cutoff)
+        raw, receipt = read_snapshot(path, sys.maxsize)
+        data = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=_unique, parse_float=checked_float)
+        del raw
+        source = _Manifest(data)
+        source.receipt = receipt
+        return Evidence(source, as_of, cutoff)
     except ZoneInfoNotFoundError:
         raise ValueError("Unknown timezone or missing IANA database. Install tzdata.") from None
     except (KeyError, TypeError, AttributeError, OverflowError, RecursionError):
