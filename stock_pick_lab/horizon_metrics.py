@@ -45,6 +45,20 @@ def _complete_coverage(original):
     return audit["complete"]
 
 
+def _check_offer_dates(row, signal, terminal=None):
+    # A refusal is possible on the signal date. Purchases and sales require a later session.
+    end = terminal
+    if "day" in row:
+        _require(type(row["day"]) is str, "Expected a session date")
+        end = _day(row["day"])
+        _require(signal <= end and (end != signal or row.get("status") != "completed")
+                 and (terminal is None or end <= terminal), "Disposition outside the forecast window")
+    if row.get("entry_day") is not None:
+        _require(type(row["entry_day"]) is str, "Expected an entry date")
+        entry = _day(row["entry_day"])
+        _require(signal < entry and (end is None or entry <= end), "Entry outside the forecast window")
+
+
 def _check_offer_window(outcomes, signal, terminal=None):
     """Bind supplied identities and dates before consuming either cost case."""
     identity = {"signal_date": signal.isoformat()}
@@ -57,12 +71,7 @@ def _check_offer_window(outcomes, signal, terminal=None):
             _check_identity(row)
             for key in _OFFER.intersection(row):
                 _require(identity.setdefault(key, row[key]) == row[key], "Mismatched original offers")
-        if "day" in row:
-            _require(type(row["day"]) is str, "Expected a session date")
-            day = _day(row["day"])
-            # A refusal is possible on the signal date. A sale requires a later session.
-            _require(signal <= day and (day != signal or row.get("status") != "completed")
-                     and (terminal is None or day <= terminal), "Disposition outside the forecast window")
+        _check_offer_dates(row, signal, terminal)
 
 
 def _check_exit(sale, *, funded=False):
@@ -300,9 +309,9 @@ def summarize(observations) -> dict:
         _require(all(type(forecast[k]) is type(sale[k]) and forecast[k] == sale[k]
                      for k in _OFFER.intersection(forecast, sale)), "Sale differs from the frozen offer")
         signal = forecast.get("signal_date", sale.get("signal_date"))
-        if "signal_date" in forecast:
+        if "signal_date" in forecast or "signal_date" in sale:
             _require(type(signal) is str, "Invalid forecast date")
-            _day(signal)
+            _check_offer_dates(sale, _day(signal))
         net = _prediction(forecast, "profit")
         direction = _prediction(forecast, "sale_rise")
         states[status] += 1

@@ -56,6 +56,66 @@ history. A blank `passed` means a check could not be made. Look at
 `checks.missing` before interpreting any error or result. Use a new
 filename for another dashboard.
 
+## When a better ranking keeps the same leader
+
+Suppose three stocks could each be bought in whole lots at both cost
+levels. For each stock, take the lower of the normal and doubled-cost
+net cash forecasts. These numbers are fictional, in a single currency.
+
+| Stock | Direct estimate | Two-stage estimate | Actual net at normal costs | Actual net at doubled costs |
+| --- | ---: | ---: | ---: | ---: |
+| A | 4 | 3 | 7 | 5 |
+| B | −2 | −1 | 4 | 1 |
+| C | −1 | −2 | 1 | −2 |
+
+A and B earned money at both costs. Direct ranks A above C but B below
+C, so it gets one of the two winner comparisons right. Two-stage gets
+both right. **Only A has a positive forecast at both costs in either
+model.** Both models miss B and neither has a second positive choice.
+The better ranking leaves the leader unchanged.
+
+Open **Full WATCH pool** on the dashboard or inspect the same sample
+with either cash study in PowerShell.
+
+```powershell
+$ranks = $brief.swing.ordering.released
+$ranks | Format-List mature_dates, empty_dates, unscored_dates, scored_dates, mixed_dates, possible_mixed_dates
+$ranks.direct
+$ranks.two_stage
+$ranks.difference
+```
+
+In the six-date demo all six earlier swing dates lack forecasts. A
+missing AUC means there was no observed comparison. With your own
+history, check `later` separately and repeat for `positional`. Use
+`participation` in place of `two_stage` for the other study. In a full
+replay the corresponding path is `two_stage_cash.swing.released.ordering`.
+
+1. Start with mature dates in that period. Include every WATCH stock with
+   a positive quantity under both schedules, even outside the original
+   three. Count an empty pool separately. If any included stock lacks
+   either forecast, withhold that whole date from both rankings.
+2. Compare the unrounded lower forecasts. `idle_dates`, `single_dates`
+   and `choice_dates` count dates with zero, one and several positive
+   scores. For `changed_leader_dates`, break a tie for first by qualified
+   ticker. Count a change if only one model has a positive score.
+3. A winner needs positive realized net cash at both costs. A confirmed
+   refusal, loss or break-even result at either cost rules out a win.
+   If a missing result can still change the label, count it as
+   `unknown`. A winner with a nonpositive score is a missed winner.
+4. `within_date_auc` measures how often a winner scored higher than a
+   nonwinner. Ties earn half credit. Average the fractions equally over
+   dates with both known outcomes. A value of 0.5 indicates no ordering
+   advantage. The paired difference subtracts direct from the other model.
+5. `bounds` gives the lowest and highest averages possible when unknown
+   labels are resolved, including dates that could become mixed. Both
+   models use the same labels in every comparison. The range requires at
+   least one mixed date and excludes dates without forecasts. It measures
+   sensitivity to missing outcomes. It carries no confidence level.
+
+The ranking panel leaves the original top-three lists and all eight
+cash checks unchanged. It cannot establish returns for a funded account.
+
 ## Follow an order
 
 ```mermaid

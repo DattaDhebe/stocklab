@@ -1,5 +1,6 @@
 """Independent long-sale replay and common 15- or 90-session execution rules."""
 
+from copy import deepcopy
 from datetime import date
 from decimal import Decimal
 from fractions import Fraction
@@ -312,12 +313,24 @@ class _Position:
         return self.try_exit(bar, first, final, adverse=adverse, notice_exit=notice_exit)
 
 
+def _sale_request(view, row, signal, period, terms, capital, levels, retry):
+    """Identify a single simulation without retaining the mutable offer or sharing later corrections."""
+    return (view.evidence, view.evidence.cutoff, row["ticker"], row["issuer"], row["close"], row["volume"],
+            row.get("lot_size"), signal, period, terms, capital, levels, retry)
+
+
 @research_arithmetic()
-def replay_sale(view, row, signal, period, terms, capital, levels, *, retry_after_receipt=False) -> dict:
+def replay_sale(view, row, signal, period, terms, capital, levels, *, retry_after_receipt=False, _receipt=None) -> dict:
     """Replay one original WATCH offer on a caller-verified historical evidence vintage."""
     _validate(view, row, signal, period, terms, capital, levels)
-    view = _outcome_view(view, period[-1])
-    return _simulate(view, row, signal, period, terms, capital, levels, retry_after_receipt=retry_after_receipt)
+    if _receipt is not None:
+        request = _sale_request(view, row, signal, period, terms, capital, levels, retry_after_receipt)
+    result = _simulate(_outcome_view(view, period[-1]), row, signal, period, terms, capital, levels,
+                       retry_after_receipt=retry_after_receipt)
+    if _receipt is not None:
+        # Capture the verified sale or actual refusal before returning a mutable report.
+        _receipt.append((request, deepcopy(result)))
+    return result
 
 
 def _simulate(view, row, signal, period, terms, capital, levels, *, interrupt_at=None, retry_after_receipt=False,

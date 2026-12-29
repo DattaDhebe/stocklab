@@ -20,7 +20,14 @@ from .evidence import (
     _unique,
     _validate_structure,
 )
-from .stable_input import file_identity, read_snapshot, staged_bytes, verify_snapshots
+from .stable_input import (
+    file_identity,
+    file_version,
+    read_snapshot,
+    staged_bytes,
+    verify_identities,
+    verify_snapshots,
+)
 
 _LIMIT = 64 * 1024 * 1024
 
@@ -45,24 +52,32 @@ def _check_retry(output, content, sources):
              "Retry output must be an existing regular file")
     different = "Output contains different evidence. Choose a new file."
     changed = "Retry output changed during validation. Try again."
-    try:
+
+    def compare(before, mismatch):
         with output.open("rb") as existing:
             info = os.fstat(existing.fileno())
-            identity = file_identity(info)
-            _require(info.st_size == len(content), different)
+            _require(file_identity(info) == file_identity(before), changed)
+            _require(info.st_size == len(content), mismatch)
             chunk = 64 * 1024
             for start in range(0, len(content), chunk):
                 expected = content[start:start + chunk]
-                _require(existing.read(len(expected)) == expected, different)
-            _require(not existing.read(1), different)
+                _require(existing.read(len(expected)) == expected, mismatch)
+            _require(not existing.read(1), mismatch)
+            _require(file_version(os.fstat(existing.fileno())) == file_version(info), changed)
+        _require(file_version(output.lstat()) == file_version(before), changed)
+
+    try:
+        before = output.lstat()
+        compare(before, different)
     except OSError:
         raise ValueError(changed) from None
     verify_snapshots(sources)
     try:
-        # Recheck the file we compared after the potentially lengthy source reads.
-        _require(file_identity(output.lstat()) == identity, changed)
+        # An in-place rewrite can restore both size and modification time.
+        compare(before, changed)
     except OSError:
         raise ValueError(changed) from None
+    verify_identities(sources)
 
 
 def _publish(output, content, sources):

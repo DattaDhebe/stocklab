@@ -37,6 +37,8 @@ Open **stocklab.html** in your browser. Switch to **Doubled costs** and check wh
 
 **Can a more accurate cash forecast lead to worse picks?** The order dashboard puts forecast error beside the cash earned by the stocks each method kept. Compare 15 and 90 sessions, earlier and later dates, and normal and doubled costs. The [two-stage walkthrough](docs/two_stage_cash.md) separates the chance of buying from the cash earned after buying. The [participation study](docs/participation_cash.md) tests whether a broad market advance changes the result.
 
+**Would a better ranking change the first pick?** [Compare three fictional stocks](docs/two_stage_cash.md#when-a-better-ranking-keeps-the-same-leader). The dashboard shows how often each model had several candidates with positive forecasts at both costs, which winners it missed and how missing results could change the comparison.
+
 These experiments require the **0.3.0.dev0 source checkout**. The v0.2.0 wheel and offline challenge above cover the published release. Keep each existing study with its original installation. From this checkout in a separate Python 3.11+ virtual environment, run the following in PowerShell with a fresh output directory.
 
 ```powershell
@@ -49,6 +51,7 @@ $options = @(
 )
 $brief = stocklab replay-horizons @options --funded-horizons --order-dashboard practice-orders/orders.html --cash-summary | ConvertFrom-Json
 $brief.cases | Format-Table horizon, period, cost, scored, missing_forecast, passed
+$brief.swing.ordering.released | Format-List mature_dates, unscored_dates, mixed_dates
 ```
 
 Open **practice-orders/orders.html**. Expect eight cases and **insufficient evidence**. The six fictional dates demonstrate the cutoff rules. They cannot train a model or establish accuracy. With the same options, start `stocklab serve --horizon-replay @options` through your [MCP client](docs/agents.md#review-cash-forecasts) and ask for `review_cash_forecasts()`.

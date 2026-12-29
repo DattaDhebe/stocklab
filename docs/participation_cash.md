@@ -55,6 +55,8 @@ $brief = stocklab replay-horizons @options --cash-summary | ConvertFrom-Json
 $brief.cases | Format-Table horizon, period, cost, scored, missing_forecast, missing_outcome, passed
 $brief.cases[0].checks
 $brief.cases[0].changes
+$brief.swing.ordering.released.participation
+$brief.swing.ordering.released.difference
 stocklab replay-horizons @options --funded-horizons --order-dashboard practice-cash/orders.html --cash-summary
 ```
 
@@ -62,6 +64,12 @@ Open `practice-cash/orders.html` locally. The participation panel
 compares errors with cash differences. The funded account elsewhere
 on the page still uses its own original orders. Each dashboard needs a
 new filename.
+
+In **Full WATCH pool**, check how often participation changed the
+highest positive forecast. The [worked ranking example](two_stage_cash.md#when-a-better-ranking-keeps-the-same-leader)
+explains how a higher score on winner comparisons can leave the leader
+unchanged. The panel requires positive order sizes under both cost
+schedules and keeps dates with missing forecasts visible.
 
 The read-only MCP tool `review_cash_forecasts()` returns the same
 eight cases as `--cash-summary`. One case covers a holding period,

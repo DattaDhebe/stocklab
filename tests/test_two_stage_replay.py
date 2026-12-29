@@ -73,6 +73,14 @@ class TwoStageReplayTests(unittest.TestCase):
         self.assertTrue(all(o["normal"]["components"] is None for o in cash["swing"]["details"][0]["orders"]))
         summary = cash_summary(replay)
         self.assertEqual(len(summary["cases"]), 8)
+        for horizon in ("swing", "positional"):
+            for period in ("released", "later"):
+                window = cash[horizon][period]
+                ranking = summary[horizon]["ordering"][period]
+                self.assertEqual(ranking, window["ordering"])
+                self.assertEqual(ranking["unscored_dates"], window["scheduled_dates"])
+                self.assertIsNone(ranking["two_stage"]["within_date_auc"])
+            self.assertNotIn("ordering", cash[horizon]["signal_only"])
         self.assertTrue(summary["synthetic"])
         self.assertNotIn("panel_digest", summary)
         self.assertNotIn("panel_dates", summary)
@@ -101,6 +109,9 @@ class TwoStageReplayTests(unittest.TestCase):
             cash = self.case.replay(*self.args)["two_stage_cash"]
         for name in ("swing", "positional"):
             section = cash[name]
+            ranking = section["released"]["ordering"]
+            self.assertGreater(ranking["orders"], 3 * ranking["scored_dates"])
+            self.assertEqual(ranking["scored_dates"], section["released"]["scheduled_dates"])
             for cost in ("normal", "doubled"):
                 orders = section["details"][0]["orders"]
                 self.assertIsNone(orders[0][cost]["components"])

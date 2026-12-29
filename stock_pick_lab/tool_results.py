@@ -1522,6 +1522,50 @@ class CashCase(_Fields):
     passed: bool | None
 
 
+class CashRankScore(_Fields):
+    within_date_auc: float | None
+    bounds: list[float] | None
+
+
+class CashRankModel(CashRankScore):
+    idle_dates: int
+    single_dates: int
+    choice_dates: int
+    missed_winners: int
+
+
+class CashRanking(_Fields):
+    mature_dates: int
+    empty_dates: int
+    unscored_dates: int
+    scored_dates: int
+    mixed_dates: int
+    possible_mixed_dates: int
+    orders: int
+    winners: int
+    nonwinners: int
+    unknown: int
+    changed_leader_dates: int
+    direct: CashRankModel
+    difference: CashRankScore
+
+
+class ParticipationRanking(CashRanking):
+    participation: CashRankModel
+
+
+class TwoStageRanking(CashRanking):
+    two_stage: CashRankModel
+
+
+class ParticipationWindow(CashWindow):
+    ordering: dict[str, ParticipationRanking]
+
+
+class TwoStageWindow(CashWindow):
+    ordering: dict[str, TwoStageRanking]
+
+
 class CashBrief(_Report):
     kind: Literal["historical_cash_summary"]
     study_id: str
@@ -1550,12 +1594,16 @@ class CashBrief(_Report):
 
 class CashSummary(CashBrief):
     method: Literal["participation-cash-v1"]
+    swing: ParticipationWindow
+    positional: ParticipationWindow
     panel_digest: str
     panel_dates: int
 
 
 class TwoStageSummary(CashBrief):
     method: Literal["two-stage-cash-v1"]
+    swing: TwoStageWindow
+    positional: TwoStageWindow
 
 
 class ProfitPeriods(_Fields):

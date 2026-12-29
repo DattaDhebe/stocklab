@@ -194,7 +194,9 @@ affect potential sale rates but cannot produce a correct forecast.
 - With [two-stage](two_stage_cash.md) or [participation](participation_cash.md)
   settings, `cash.cases` reports date-weighted forecast errors and paired
   cash changes. A known refusal earns zero cash in that study. Use
-  `--cash-summary` in a separate run for the complete decision checks.
+  `--cash-summary` in a separate run for the complete decision checks
+  and the [full-pool ranking at both costs](two_stage_cash.md#when-a-better-ranking-keeps-the-same-leader).
+  This comparison includes sized orders outside the original shortlist.
 
 ## Ask an agent
 

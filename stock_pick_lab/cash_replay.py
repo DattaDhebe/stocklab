@@ -9,6 +9,7 @@ from itertools import pairwise
 from .arithmetic import research_arithmetic
 from .cash_fit import CashFit, Inputs
 from .cash_metrics import CashMetrics
+from .cash_ordering import CashOrdering, checked_ordering
 from .data import _valid_ohlc, _valid_volume
 from .economics import _GAP, _bar_at, _decimal, _mature_sessions
 from .evidence import Evidence, _require
@@ -184,7 +185,7 @@ def _settle(projections, first, terminal, day, period, fits, terms, retry, books
             benchmark = model.benchmark_return(terminal, period) if terminal.benchmark else None
             for metrics in books:
                 metrics[cost].add(day, orders[cost], benchmark)
-    return details, _digest(controls)
+    return details, _digest(controls), orders
 
 
 class _Study:
@@ -193,6 +194,7 @@ class _Study:
         self.fits = {cost: CashFit(challenger, opening_from=opening_from[cost] if opening_from else None)
                      for cost in terms}
         self.metrics = {p: {cost: CashMetrics(challenger) for cost in terms} for p in _PERIODS}
+        self.ordering = {p: CashOrdering(challenger) for p in _PERIODS}
         self.sensitivity = {cost: CashMetrics(challenger) for cost in terms} if challenger == "two_stage" else None
         self.counts = {p: Counter() for p in (*_PERIODS, "training", "withheld")}
         self.receipts = []
@@ -219,8 +221,10 @@ class _Study:
             books = [self.metrics[key]] if key in self.metrics else []
             if self.sensitivity and key in ("released", "withheld"):
                 books.append(self.sensitivity)
-            detail["orders"], control = _settle(projected, first if due else None, terminal, day, period,
-                                                 self.fits, terms, retry, books, openings)
+            detail["orders"], control, orders = _settle(projected, first if due else None, terminal, day, period,
+                                                         self.fits, terms, retry, books, openings)
+            if terminal is not None and key in self.ordering:
+                self.ordering[key].add(day, orders["normal"], orders["doubled"])
             self.details.append(detail)
         self.controls.append([i, state, control])
         self.receipts.append(_digest(detail))
@@ -232,7 +236,8 @@ class _Study:
             incomplete = counts.total() != counts["mature"]
             scores = {cost: book.report(incomplete) for cost, book in metrics.items()}
             results.extend(case["passed"] for case in scores.values())
-            periods[period] = {"scheduled_dates": counts.total(), "states": dict(counts), **scores}
+            periods[period] = {"scheduled_dates": counts.total(), "states": dict(counts), **scores,
+                               "ordering": self.ordering[period].report()}
         # Include crossing signals solely to diagnose sensitivity to the cutoff.
         # Never add them to the decision checks or refit on a different clock.
         if self.sensitivity:
@@ -286,6 +291,8 @@ def compare_cash(market, history, terms, panel, start, split, calendar, lengths,
         "limitations": [
             "Historical standalone orders can overlap. Cash totals are not funded account returns or drawdowns.",
             "Only original top-three offers can be selected. Both lists stay fixed under doubled charges.",
+            "Ranking diagnostics use all commonly sized proposals on fully forecast dates. They never change picks.",
+            "Ranking bounds vary unknown win labels at both costs together. They are not confidence intervals.",
             "A known opening refusal earns zero. Unresolved cash stays unknown. Wins require completed net gains.",
             "Observed sales omit missing exits. Unknowns can cancel only on the same order in a paired difference.",
             "Lower forecast error can coincide with worse selections. Overlap can narrow win intervals.",
@@ -364,6 +371,7 @@ def cash_summary(replay):
         section = review[name]
         summary[name] = {key: section[key] for key in ("status", "horizon_sessions", "training_dates",
                                                        "withheld_dates", "recorded_dates")}
+        summary[name]["ordering"] = {p: checked_ordering(section[p], challenger) for p in _PERIODS}
         for period in _PERIODS:
             for cost in ("normal", "doubled"):
                 summary["cases"].append(_summary_case(name, period, cost, section[period], challenger))

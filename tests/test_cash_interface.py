@@ -103,6 +103,9 @@ class ParticipationCashTests(unittest.TestCase):
         self.assertEqual(len(summary["cases"]), 8)
         self.assertEqual(summary["swing"]["status"], "insufficient_evidence")
         self.assertEqual(summary["positional"]["withheld_dates"], 5)
+        self.assertEqual(summary["swing"]["ordering"]["released"],
+                         full["participation_cash"]["swing"]["released"]["ordering"])
+        self.assertEqual(summary["positional"]["ordering"]["released"]["mature_dates"], 1)
         self.assertEqual(summary["cases"][0]["missing_forecast"],
                          full["participation_cash"]["swing"]["released"]["normal"]["top_3"]["missing_forecast"])
         self.assertIn("missing_forecast", summary["cases"][0]["checks"]["missing"])

@@ -1,6 +1,7 @@
 """Shared-capital counterfactuals at the exchange's original decision times."""
 
 from bisect import bisect_left
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import date
 from fractions import Fraction
@@ -107,21 +108,22 @@ def _check_judgments(rows, peer_momentum, recover_sales, rsi_momentum, positive_
                      stop_correction=False, recency=False, breadth_digest=None):
     """Validate the shared shortlist before any account can filter a rank away."""
     previous = 0
-    seen = set()
+    tickers, issuers = set(), set()
+    decisions = ("original", "score", "refit") if recover_sales else ("original", "score")
     for row in rows:
         rank = row.get("rank")
         _require(type(rank) is int and previous < rank <= 3, "Expected ordered original ranks")
+        _require(row["ticker"] not in tickers and row["issuer"] not in issuers,
+                 "Duplicate funded offer for a listing or issuer")
+        tickers.add(row["ticker"])
+        issuers.add(row["issuer"])
+        _require(all(type(row.get(k)) is str and row[k] in _JUDGMENTS for k in decisions),
+                 "Expected explicit funded selection judgments")
         if peer_momentum:
             _require(all(type(row.get(k)) is str and row[k].strip() for k in _MOMENTUM),
                      "Expected explicit market and peer judgments")
-        if recover_sales:
-            _require(all(type(row.get(k)) is str and row[k] in _JUDGMENTS for k in ("original", "score", "refit")),
-                     "Expected explicit original, score and refit judgments")
         if rsi_momentum:
             _require(type(row.get("rsi")) is str and row["rsi"] in _JUDGMENTS, "Expected an explicit RSI judgment")
-        if positive_feedback or forecast_deviation or training_spacing or quantity_model or opening_cap:
-            _require(row["ticker"] not in seen, "Duplicate funded offer")
-            seen.add(row["ticker"])
         if quantity_model:
             check_inputs(row)
         if forecast_deviation:
@@ -176,9 +178,6 @@ def _cohorts(days, schedule, split):
 
 def _released_schedule(days, schedule, lengths, before):
     """Reserve only complete planned windows, irrespective of the observed exit."""
-    _require(all(type(i) is int and 0 <= i < len(days) for i in schedule)
-             and all(a < b for a, b in pairwise(schedule)),
-             "Expected the original ordered schedule inside the release calendar")
     _require(type(before) is date and days[schedule[0]] < before <= days[-1],
              "Choose a release boundary after the first signal and within the original calendar")
     end = bisect_left(days, before) - 1
@@ -480,7 +479,8 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
                      account_dependence=False, stop_correction=False, recency=False, market_filter=False,
                      breadth_gap=False, slot_history=None, release_before: date | None = None):
     """Replay original and confirmed batches with optional alternative accounts."""
-    _require(isinstance(options, FundingOptions) and schedule, "Expected a planned funded comparison")
+    _require(isinstance(options, FundingOptions) and isinstance(schedule, (tuple, list, range)) and schedule,
+             "Expected a planned funded comparison schedule")
     _require(type(peer_momentum) is bool, "Expected an explicit peer momentum flag")
     _require(type(recover_sales) is bool, "Expected an explicit sale recovery flag")
     _require(type(rsi_momentum) is bool, "Expected an explicit RSI momentum flag")
@@ -542,12 +542,19 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
         stress = StressScreen(detail_limit, split_on=options.split_on)
         methods += LISTS[1:]
     days = tuple(market.evidence._source.calendar)
-    if market_filter or breadth_gap:
-        _require(all(type(i) is int and 0 < i < len(days) for i in schedule)
-                 and all(a < b for a, b in pairwise(schedule)),
-                 "Expected a strictly increasing market schedule with a previous session")
+    first_allowed = 1 if market_filter or breadth_gap else 0
+    _require(all(type(i) is int and first_allowed <= i < len(days) for i in schedule)
+             and all(a < b for a, b in pairwise(schedule)),
+             "Expected a strictly increasing market schedule inside the calendar")
     if original_span is not None:
+        _require(type(original_span) is int and schedule[-1] < schedule[0] + original_span <= len(days),
+                 "Expected the schedule inside the original release calendar")
         days = days[:schedule[0] + original_span]
+    # Numeric aliases such as 252.0 otherwise match an integer session on lookup.
+    for name in lengths:
+        batch = offers.get(name)
+        _require(isinstance(batch, Mapping) and all(type(i) is int for i in batch),
+                 "Expected integer schedule indexes for funded offers")
     if release_before is not None:
         end, eligible, counts = _released_schedule(days, schedule, lengths, release_before)
     cohorts = _cohorts(days, schedule, options.split_on)
@@ -598,28 +605,22 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
         breadth_digest = participation.record(view)["digest"] if breadth_gap and i in scheduled else None
         periods = {name: days[i + 1:i + length + 1] for name, length in lengths.items()}
         selections = {}
+        pool = None
         if slots is not None and i in scheduled and i in slot_history._records:
             pool = screen_forecasts(view, slot_history, i)
             _check_signals(view, pool)
-            for name in lengths:
-                if offers[name].get(i) is not None:
-                    selections[name] = slots.freeze(view, pool, name, offers[name][i], terms["normal"], initial,
-                                                    stress=stress)
         for name in lengths:
-            if offers[name].get(i) is not None and i in scheduled:
-                _check_signals(view, offers[name][i])
-                if market_filter:
-                    rows = offers[name][i]
-                    _require(len({r["ticker"] for r in rows}) == len({r["issuer"] for r in rows}) == len(rows)
-                             and all(type(r.get(k)) is str and r[k] in _JUDGMENTS
-                                     for r in rows for k in ("original", "score")),
-                             "Expected unique market offers and original selection judgments")
-                    _check_judgments(rows, False, False, False, False, None, False)
-                if peer_momentum or recover_sales:
-                    _check_judgments(offers[name][i], peer_momentum, recover_sales, rsi_momentum,
-                                     positive_feedback, periods[name] if i + lengths[name] < mature else None,
-                                     quantity_model, opening_cap, forecast_deviation, training_spacing,
-                                     days[i] if gross_correction else None, stop_correction, recency, breadth_digest)
+            rows = offers[name].get(i)
+            if rows is not None and i in scheduled:
+                _require(isinstance(rows, Sequence) and all(isinstance(row, Mapping) for row in rows),
+                         "Expected an ordered sequence of funded offers")
+                _check_signals(view, rows)
+                _check_judgments(rows, peer_momentum, recover_sales, rsi_momentum,
+                                 positive_feedback, periods[name] if i + lengths[name] < mature else None,
+                                 quantity_model, opening_cap, forecast_deviation, training_spacing,
+                                 days[i] if gross_correction else None, stop_correction, recency, breadth_digest)
+                if pool is not None:
+                    selections[name] = slots.freeze(view, pool, name, rows, terms["normal"], initial, stress=stress)
         cache = {}
         # Suppress a partial final close for the release study. Its books never
         # contribute to the original signal cohorts or dependence analysis.

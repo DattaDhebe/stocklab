@@ -37,6 +37,12 @@ cutoffs. If a signal predates the split but its scheduled end reaches or
 crosses it, both evaluation periods exclude it. The extra `signal_only`
 view in the two-stage report illustrates the effect of that exclusion.
 
+Use `swing.ordering` and `positional.ordering` in the cash summary to
+[compare the full pool](two_stage_cash.md#when-a-better-ranking-keeps-the-same-leader)
+on both sides of the split. A date can contain a clear winner but only
+one positive forecast. Check how often the model could choose among
+several positive forecasts before attributing a cash result to ranking.
+
 ## When displayed prices tie
 
 With dated evidence, a split, bonus or dividend can leave earlier prices

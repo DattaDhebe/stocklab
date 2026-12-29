@@ -29,6 +29,20 @@ Use a separate environment and follow the [source installation
 example](../README.md#try-the-development-checkout). For v0.2.0, use
 the release links above.
 
+The [cash ranking comparison](two_stage_cash.md#when-a-better-ranking-keeps-the-same-leader)
+shows when a better ordering could change the leading candidate. Both
+cash studies report missing results, missed winners and dates with a
+choice of positive estimates. Historical summaries reject purchases
+and completed sales dated on or before the signal. Funded comparisons
+check the schedule and original ranks before applying selection rules.
+Keep each archived study with the installation that created it.
+
+On Windows, the same file can report different change times through its
+path and its open handle. StockLab now compares creation times across
+those views and checks each view for changes during reads. Retrying a
+collection also checks the existing output bytes again after validating
+the source files.
+
 The [benchmark charts](benchmarks.md#did-higher-scores-find-winners) now compare
 scores across all sales and within individual signal dates. The CLI and
 agent report how many positive outcomes the model missed or left unscored.

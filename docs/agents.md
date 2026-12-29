@@ -486,7 +486,14 @@ creates a complete set of startup arguments in PowerShell.
 
 Ask for `review_cash_forecasts()` first. It returns the same eight cases
 as `--cash-summary`. Match `review_id` before opening the full report.
-In the two-stage example, try this prompt.
+Each horizon also includes a [ranking comparison](two_stage_cash.md#when-a-better-ranking-keeps-the-same-leader)
+across both costs. Try these prompts in the two-stage example.
+
+> Compare `swing.ordering.released` with `swing.ordering.later`. How
+> many dates had both a known winner and a known nonwinner? How often
+> did each model have more than one positive choice? Could resolving
+> missing outcomes reverse the ranking advantage? If forecasts are
+> missing, show how many dates we could actually compare.
 
 > How many 90-session signals had finished by the cutoff? Explain why
 > the signal-only count differs. For each cost schedule, separate missing

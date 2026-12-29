@@ -19,7 +19,7 @@ from .horizon_funding import FundingOptions, compare_accounts
 from .horizon_metrics import summarize
 from .horizon_model import _measurements
 from .horizon_recovery import Recovery
-from .horizon_sale import replay_sale
+from .horizon_sale import _sale_request, replay_sale
 from .horizon_walk import AdjustedSales, WalkForward, _TrainingWindow
 from .peer_context import peer_context
 from .peer_learning import PeerWalk
@@ -27,6 +27,7 @@ from .peer_metrics import PeerComparison
 from .provenance import implementation_pin
 from .research import protection_levels
 from .rsi_momentum import feature
+from .sale_labels import _same
 from .validation import _digest
 
 _PERIODS = {"swing": 15, "positional": 90}
@@ -335,6 +336,20 @@ def _reader(market):
     return read
 
 
+def _latest_sale(view, row, signal, period, terms, capital, levels, *, retry_after_receipt):
+    # The training check covers only the scheduled decision. The latest view
+    # may legitimately disagree, so bind it to its own execution without replaying it.
+    request = _sale_request(view, row, signal, period, terms, capital, levels, retry_after_receipt)
+    receipt = []
+    sale = replay_sale(view, row, signal, period, terms, capital, levels,
+                       retry_after_receipt=retry_after_receipt, _receipt=receipt)
+    _require(len(receipt) == 1, "Expected one latest execution receipt")
+    source, verified = receipt[0]
+    _require(source == request and _same(verified, sale),
+             "Latest outcome differs from its simulated offer or costs")
+    return verified
+
+
 def _observe(market, i, name, audit, ranked, terms, history, batches, context, indicators=None, orders=None, pools=None,
              *, read=None, calendar=(), exits=None, release=None):
     day = market.sessions[i]
@@ -417,9 +432,10 @@ def _observe(market, i, name, audit, ranked, terms, history, batches, context, i
                  "forecast": dict(prediction.horizons[name])}
         for key, view in views.items():
             audit_summary, gaps = session_coverage(view, row, day, period)
+            simulate = _latest_sale if key == "latest" else replay_sale
             entry[key] = {"coverage": audit_summary, "session_gaps": gaps, "benchmark": benchmarks[key],
-                          **{cost: replay_sale(view, row, day, period, model, capital, levels,
-                                               retry_after_receipt=audit.retry_after_receipt)
+                          **{cost: simulate(view, row, day, period, model, capital, levels,
+                                            retry_after_receipt=audit.retry_after_receipt)
                              for cost, model in terms.items()}}
         if exits is not None:
             exits.include(original, row, period, terms, capital, levels, rank,

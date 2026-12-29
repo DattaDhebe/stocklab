@@ -1661,6 +1661,97 @@ border-bottom:1px solid #c4d4e8;padding:8px 0}
 """
 
 
+_CASH_ORDER_STYLE = """
+.cash-order{border-top:1px solid #d8e2ee;padding-top:16px;margin-top:18px}
+.cash-order h4,.cash-order h5{margin:0;font-size:16px}
+.cash-order h5{font-size:14px;color:#153567}
+.cash-order .period{background:white;border-radius:10px;padding:12px;margin-top:10px;font-size:14px}
+.cash-order .period p{font-size:13px;margin:4px 0 0}
+.cash-order .model{display:grid;grid-template-columns:min(41%,108px) 1fr auto;gap:7px;
+align-items:center;margin-top:10px}
+.cash-order .track{position:relative;margin:0;height:9px}
+.cash-order .track:after{content:"";position:absolute;inset:0 auto 0 50%;border-left:2px solid #14253e;
+box-shadow:-1px 0 white}
+.cash-order .direct i{background:#637692}
+.cash-order .change{border-top:1px solid #d8e2ee;margin-top:10px;padding-top:7px;font-size:13px}
+@media print{.cash-order .period{break-inside:avoid;print-color-adjust:exact;-webkit-print-color-adjust:exact}}
+"""
+
+
+def _cash_order_scores(row, *, difference=False):
+    def display(value):
+        if value is None:
+            return "Unavailable"
+        if 0 < abs(value) < .0005:
+            return f"{value:+.2g}" if difference else f"{value:.2g}"
+        return f"{value:+.3f}" if difference and value else f"{value:.3f}"
+
+    limits = row["bounds"]
+    possible = "Unavailable"
+    if limits:
+        possible = display(limits[0]) if limits[0] == limits[1] else " to ".join(map(display, limits))
+    return display(row["within_date_auc"]), possible
+
+
+def _cash_order_window(title, window, challenger, label):
+    from .cash_ordering import checked_ordering
+
+    row = checked_ordering(window, challenger)
+
+    def count(key, noun):
+        return f'{row[key]:,} {noun}{"s" if row[key] != 1 else ""}'
+
+    scored = row["scored_dates"]
+    support = (f'Mature dates scored {scored:,} of {row["mature_dates"]:,}' if scored else
+               f'No scored dates · {count("mature_dates", "mature date")}')
+    head = f"""<div class="period"><div class="line"><h5>{title}</h5><b>{support}</b></div>
+<p>Empty dates {row["empty_dates"]:,} · Dates missing forecasts {row["unscored_dates"]:,}</p>"""
+    if not scored:
+        return head + '<p>Within-date AUC unavailable</p></div>'
+
+    models = []
+    for name, key in (("Direct", "direct"), (label, challenger)):
+        model = row[key]
+        auc, bounds = _cash_order_scores(model)
+        value = model["within_date_auc"]
+        track = ('<span></span>' if value is None else
+                 f'<span class="track" aria-hidden="true"><i style="width:{100 * value:.5f}%"></i></span>')
+        models.append(f"""<div class="model {key}"><b>{name}</b>{track}<b>AUC {auc}</b></div>
+<p>Possible {bounds} · Missed winners {model["missed_winners"]:,} of {row["winners"]:,}
+<br>Dates with no positive score {model["idle_dates"]:,} · One {model["single_dates"]:,}
+· Several {model["choice_dates"]:,}</p>""")
+    difference, limits = _cash_order_scores(row["difference"], difference=True)
+    return head + f"""<p>{count("orders", "order")} · {count("winners", "winner")} · {count("nonwinners", "non-winner")}
+· {row["unknown"]:,} unknown<br>Mixed dates · {row["mixed_dates"]:,} observed · {row["possible_mixed_dates"]:,} possible</p>
+{''.join(models)}
+<div class="line change"><b>Difference {difference}</b><span>Possible {limits}</span></div>
+<p>Leader changed on {row["changed_leader_dates"]:,} of {count("scored_dates", "scored date")}.</p></div>"""
+
+
+def _cash_order_chart(review, challenger, label):
+    periods = (("Earlier", "released"), ("Later", "later"))
+    horizons = ("swing", "positional")
+    present = ["ordering" in review[name][key] for name in horizons for _, key in periods]
+    if not any(present):
+        return ""
+    if not all(present):
+        raise ValueError("Expected cash ordering for both horizons and both periods")
+    cards = []
+    for name in horizons:
+        windows = "".join(_cash_order_window(title, review[name][key], challenger, label) for title, key in periods)
+        cards.append(f'<div class="stop-card"><h4>{_name(name)}</h4>{windows}</div>')
+    return f"""<div class="cash-order"><h3>Full WATCH pool · Did winners rank higher?</h3>
+<p>Each model ranks all orders sized under both cost schedules by its lower net cash forecast.
+Only dates with complete forecasts enter. Winners earned positive net cash under both schedules.
+A missed winner had a zero or negative score.</p>
+<p>Within-date AUC compares winners with non-winners. Ties earn half credit and 0.5 is neutral.
+Each mixed date with both outcomes counts equally. The difference is {label.lower()} minus direct.</p>
+<div class="stop-grid">{''.join(cards)}</div>
+<p class="hint">Possible ranges vary unknown outcomes and require at least one mixed date.
+The leader changes when the first positive name differs or only one model has a positive score.
+This historical comparison leaves the shortlist, checks and accounts unchanged.</p></div>"""
+
+
 def _cash_row(period, cost, window, challenger):
     case = window[cost]
     top, delta, checks = case["top_3"], case["difference"], case["checks"]
@@ -1749,6 +1840,7 @@ def _cash_chart(report, currency, challenger):
 <thead><tr><th scope="col">Signal dates</th><th scope="col">Date RMSE</th>
 <th scope="col">Paired cash<br>per date</th><th scope="col">Checks</th></tr></thead>
 <tbody>{rows}</tbody></table></div>""")
+    ordering = _cash_order_chart(review, challenger, label)
     html = f"""<section class="{panel}"><div class="line"><h2>{title}</h2>
 <span class="pill">Standalone historical orders · {currency}{' · ' + badge if synthetic else ''}</span></div>
 <p>Signals from {start}. Released windows end before {before}. Later signals start at that boundary.</p>
@@ -1757,8 +1849,8 @@ for the direct model (grey) and {model}
 Paired cash is {label.lower()} minus direct per date after costs.</p>
 <div class="stop-grid">{''.join(cards)}</div>
 <p class="hint">Checks use unrounded values and additional controls. Lower error can coincide with lower cash.
-Orders can overlap. These separate budgets cannot establish funded returns or future accuracy.</p></section>"""
-    return html, _CASH_STYLE.replace(".participation-cash", "." + panel)
+Orders can overlap. These separate budgets cannot establish funded returns or future accuracy.</p>{ordering}</section>"""
+    return html, _CASH_STYLE.replace(".participation-cash", "." + panel) + (_CASH_ORDER_STYLE if ordering else "")
 
 
 _BENCHMARK_STYLE = """

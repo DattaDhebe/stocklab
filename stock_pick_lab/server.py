@@ -386,6 +386,8 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
                 """Compare historical cash forecast error and results of positive selections.
 
                 Inspect both periods at each cost. Read checks.missing before interpreting a pass.
+                Compare each horizon's ordering by period. Check mixed dates, unknowns and how often
+                each model had multiple positive candidates before interpreting a ranking advantage.
                 Compare shared, added and removed orders with the paired cash difference. Observed sales
                 omit missing exits. No funded returns, verified accuracy or current recommendations.
                 """
