@@ -76,6 +76,50 @@ stock-pick-lab collect daily.csv day3.csv --output daily-v2.csv
 
 Shell-expanded file lists also work. The importer sorts by session, exchange and symbol. A duplicate key on the same day, even with identical values, stops the import. Validate the reported row count, skipped rows, venues and date range before screening. The listing count excludes indices.
 
+### Fix a duplicate bar
+
+Save these fictional exports as `early.csv` and `late.csv` in the repository root.
+
+`early.csv`
+
+```csv
+date,exchange,symbol,open,high,low,close,volume
+2025-01-02,XNAS,EXAMPLE,100,104,99,103,125000
+2025-01-03,XNAS,EXAMPLE,103,105,101,102,98000
+```
+
+`late.csv`
+
+```csv
+date,exchange,symbol,open,high,low,close,volume
+2025-01-03,XNAS,EXAMPLE,103,105,101,102,98000
+2025-01-06,XNAS,EXAMPLE,102,107,102,106,112000
+```
+
+Try merging them with a new output filename.
+
+```sh
+python -m stock_pick_lab collect early.csv late.csv --output merged.csv
+```
+
+The import stops before creating `merged.csv`.
+
+```json
+{"error": "duplicate bar for XNAS:EXAMPLE on 2025-01-03"}
+```
+
+Look up `2025-01-03,XNAS,EXAMPLE` in both files. Compare all four prices and the volume. If any values differ, check the original data source to determine which bar to keep.
+
+Here the rows match exactly. Copy `late.csv` to `late-clean.csv`. In the copy, remove only the January 3 row, keeping the header and the January 6 row. Leave both originals intact.
+
+```sh
+python -m stock_pick_lab collect early.csv late-clean.csv --output merged.csv
+```
+
+Check for `"rows": 3` in the summary. The merged file has one bar each for January 2, 3 and 6.
+
+If you repeat the corrected command, choose a fresh output name such as `merged-v2.csv`. StockLab leaves an existing `merged.csv` untouched. Both a duplicate input row and an existing output file return exit code `2`, so check the JSON message on standard error before editing any rows.
+
 ## Working across exchanges
 
 For files with multiple stock venues, run one screen per market. Select the matching benchmark explicitly.
