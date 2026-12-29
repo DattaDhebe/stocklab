@@ -41,8 +41,9 @@ class Inputs:
 class Ridge:
     """One unit of weight per nonempty date. Penalize slopes only."""
 
-    def __init__(self, width):
+    def __init__(self, width, *, intercept=True):
         self.n = width + 1
+        self._constant = _ONE if intercept else _ZERO
         self.matrix = [[Decimal(25 if i == j and i else 0) for j in range(self.n + 1)] for i in range(self.n)]
         self.first = self.last = self._coefficients = None
         self.dates = self.count = 0
@@ -59,7 +60,7 @@ class Ridge:
         self.dates += 1
         self._coefficients = None
         for x, y in rows:
-            values = (_ONE, *x, y)
+            values = (self._constant, *x, y)
             for i, equation in enumerate(self.matrix):
                 weight = values[i] / len(rows)
                 for j in range(i, self.n + 1):
@@ -76,6 +77,8 @@ class Ridge:
         # Keep the accumulating triangle intact across freeze dates.
         a = [[self.matrix[j][i] if j < i else v for j, v in enumerate(row)]
              for i, row in enumerate(self.matrix)]
+        # With no constant the first equation has a zero right-hand side
+        # and no cross terms. Leave the slope system independent of it.
         a[0][0] = Decimal(self.dates)
         for i, pivot in enumerate(a):
             _require(pivot[i] > 0, "Unstable cash fit")

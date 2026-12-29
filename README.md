@@ -58,6 +58,8 @@ Open **openings.html**. In this fictional UK example the median first-session ex
 
 **Which pick gets the cash?** A swing position can leave too little cash for a longer holding. [Compare ten ways to choose between them](docs/cash_reservations.md). Carry positions across a cutoff, pause new offers or start again. See how often picks change, how many orders fill and how returns compare over the same dates.
 
+**Does a repeat appearance change the pick?** [Compare four ways to rank the same stocks](docs/qualification_history.md). Count how often each issuer qualified in the previous 90 market sessions, including stocks that went unselected. See which choices changed, how many outcomes are missing and whether any advantage survives doubled costs.
+
 These experiments require the **0.3.0.dev0 source checkout**. The v0.2.0 wheel and offline challenge above cover the published release. Keep each existing study with its original installation. From this checkout in a separate Python 3.11+ virtual environment, run the following in PowerShell with a fresh output directory.
 
 ```powershell

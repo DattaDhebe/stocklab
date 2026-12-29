@@ -834,8 +834,13 @@ class ForecastSelection(_Fields):
 
 class ForecastWindow(_Fields):
     signal_date: str
+    decision_utc: str
+    complete_before_utc: str
+    recorded_utc: str | None
     entry_date: str
+    entry_utc: str
     matures_on: str
+    matures_at_utc: str
     mature: bool
     disjoint: bool
     registration: Literal["open", "missed", "recorded"]
@@ -873,6 +878,15 @@ class ForecastReview(_Report):
     study_id: str
     evidence_id: str
     reservation_set_id: str
+    horizon_sessions: int
+    planned_dates: int
+    elapsed_dates: int
+    mature_dates: int
+    pending_dates: int
+    recorded_dates: int
+    open_dates: list[str]
+    missed_dates: list[str]
+    reservation_coverage: dict[str, int | float | bool | None]
     window_audit: WindowAudit
     due_date_comparison: ForecastCutoffs
     outcome_revisions: dict[str, dict[str, OutcomeRevisions]]
@@ -2014,6 +2028,153 @@ class CashReservations(_Fields):
     windows: dict[str, ReservationWindow]
     comparison_id: str
     details_id: str
+    limitations: list[str]
+
+
+class QualificationOrder(_Fields):
+    selected: int
+    completed: int
+    unfilled: int
+    unknown: int
+    wins: int
+    repeats: int
+    win_rate_pct: float | None
+    wilson_95_pct: list[float] | None
+    net_on_known: float | None
+
+
+class QualificationPair(_Fields):
+    different: int
+    better: int
+    worse: int
+    tied: int
+    unknown: int
+    net_difference: float | None
+    complete_difference: float | None
+    without_best_date: float | None
+    more_wins_if_unknown_loses: bool | None
+    paired: CashUncertainty | None
+
+
+class QualificationRules(_Fields):
+    largest: QualificationOrder
+    fresh: QualificationOrder
+    relative: QualificationOrder
+    history: QualificationOrder
+
+
+class QualificationComparisons(_Fields):
+    largest: QualificationPair
+    fresh: QualificationPair
+    relative: QualificationPair
+
+
+class QualificationCost(_Fields):
+    rules: QualificationRules
+    comparisons: QualificationComparisons
+
+
+class QualificationPeriod(_Fields):
+    scheduled_dates: int
+    comparison_dates: int
+    competing_dates: int
+    missing_dates: int
+    warmup_dates: int
+    unscored_dates: int
+    outside_calendar_dates: int
+    qualifiers: int
+    repeats: int
+    costs: dict[str, QualificationCost]
+
+
+class QualificationSupport(_Fields):
+    observations: int
+    dates: int
+    span_days: int
+    sufficient: bool
+    ready: bool
+    cutoff: str
+    unresolved_dates: int
+    last_due: str | None
+    fit_id: str | None
+
+
+class QualificationDecision(_Fields):
+    date: str
+    status: Literal["comparison", "warmup", "unscored", "outside_calendar"]
+    support: QualificationSupport
+    chosen: dict[str, str | None]
+    qualifiers: int
+    repeats: int
+    prior_counts: dict[str, int]
+    selection_id: str
+
+
+class QualificationGap(_Fields):
+    date: str
+    status: Literal["missing"]
+    prior_counts: dict[str, int]
+
+
+class QualificationDifference(_Fields):
+    common: int
+    added: int
+    removed: int
+    common_net: float
+    changed_net: float
+    total: float
+
+
+class QualificationMark(_Fields):
+    equity: float
+    completed: int
+    open_positions: int
+    wins: int
+    rises: int
+    realized: float
+    held: float
+    max_drawdown_pct: float
+    vs_largest: QualificationDifference
+
+
+class QualificationHistoryMark(QualificationMark):
+    vs_relative: QualificationDifference
+
+
+class QualificationCommon(_Fields):
+    through: str
+    costs: dict[str, dict[str, QualificationHistoryMark | QualificationMark]]
+    adverse_costs: dict[str, dict[str, QualificationHistoryMark | QualificationMark]]
+
+
+class QualificationWindow(ReservationWindow):
+    last_decisions: list[QualificationDecision | QualificationGap]
+    common: dict[str, QualificationCommon | None]
+
+
+class QualificationHistory(_Report):
+    kind: Literal["qualification_history"]
+    method: Literal["issuer-frequency-v1"]
+    challenger: Literal["two_stage", "participation"]
+    study_id: str
+    cash_review_id: str
+    selection_id: str
+    review_id: str
+    details_id: str
+    notice_mode: str
+    notice_count: int
+    notice_id: str
+    initial_capital: float
+    currency: str
+    cash_from: str
+    release_before: str
+    lookback: Literal[90]
+    synthetic: bool
+    verified_accuracy: Literal[False]
+    automatic_promotion: Literal[False]
+    trading_authority: Literal[False]
+    periods: dict[str, QualificationPeriod]
+    funded: dict[str, QualificationWindow]
     limitations: list[str]
 
 

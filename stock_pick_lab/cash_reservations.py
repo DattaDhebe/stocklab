@@ -150,13 +150,13 @@ def _account_row(book, due, index, chosen, changes, control, initial, opening):
 
 
 class _Path:
-    def __init__(self, first, due, indexes, paused, initial, terms, notices, limit):
+    def __init__(self, first, due, indexes, paused, initial, terms, notices, limit, *, policies=_POLICIES):
         self.first, self.due, self.indexes, self.paused = first, due, indexes, paused
         self.initial = initial
-        self.chosen = {p: Counter() for p in _POLICIES}
+        self.chosen = {p: Counter() for p in policies}
         self.counts = Counter()
         self.cases = {(group, cost): {p: Account(initial, terms[cost], "rank", adverse, notices, "cash", 0)
-                                      for p in _POLICIES}
+                                      for p in policies}
                       for group, adverse in (("costs", False), ("adverse_costs", True)) for cost in _COSTS}
         self.changes = {book: [] for books in self.cases.values() for book in books.values()}
         self.openings = {}
@@ -185,7 +185,8 @@ class _Path:
                 detail = {"date": str(view.as_of), "status": state}
             self.counts[state + "_dates"] += 1
             if state == "comparison":
-                self.counts["competing_dates"] += all(picks[h] is not None for h in _LENGTH)
+                self.counts["competing_dates"] += (detail["qualifiers"] > 1 if "qualifiers" in detail
+                                                  else all(picks[h] is not None for h in _LENGTH))
                 for policy, p in picks.items():
                     if p:
                         self.chosen[policy][p.horizon] += 1

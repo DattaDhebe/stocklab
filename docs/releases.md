@@ -29,6 +29,13 @@ Use a separate environment and follow the [source installation
 example](../README.md#try-the-development-checkout). For v0.2.0, use
 the release links above.
 
+The [issuer history comparison](qualification_history.md) tests whether
+counting previous qualifications changes the first 90-session pick.
+Add `--qualification-history` to either cash replay. Use
+`--qualification-summary` or `review_qualification_history()` to compare
+changed choices, unknown outcomes and four simulated accounts. The
+order dashboard shows how sensitive each comparison is to its best date.
+
 The [shared cash comparison](cash_reservations.md) adds ten rules
 for deciding between swing and positional offers. Use
 `--cash-reservations`, `--reservation-summary` and the read-only

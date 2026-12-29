@@ -349,9 +349,10 @@ class ReservationInterfaceTests(unittest.TestCase):
 
         c = self.case
         expected = c.replay(*self.options, "--reservation-summary")
+        selection = c.replay(*self.options, "--qualification-history", "--qualification-summary")
         server = StdioServerParameters(command=sys.executable, args=[
             "-B", "-m", "stock_pick_lab", "serve", "--horizon-replay", *c.inputs,
-            "--as-of", c.demo["as_of"], *self.options])
+            "--as-of", c.demo["as_of"], *self.options, "--qualification-history"])
 
         async def check():
             async with stdio_client(server) as streams, ClientSession(*streams) as client:
@@ -365,5 +366,13 @@ class ReservationInterfaceTests(unittest.TestCase):
                 result = await client.call_tool(tool.name, {})
                 self.assertFalse(result.isError)
                 self.assertEqual(result.structuredContent, expected)
+                ranked = next(t for t in (await client.list_tools()).tools if t.name == "review_qualification_history")
+                self.assertEqual(ranked.inputSchema["properties"], {})
+                self.assertTrue(ranked.annotations.readOnlyHint)
+                self.assertFalse(ranked.annotations.openWorldHint)
+                self.assertIn("without_best_date", json.dumps(ranked.outputSchema))
+                result = await client.call_tool(ranked.name, {})
+                self.assertFalse(result.isError)
+                self.assertEqual(result.structuredContent, selection)
 
         asyncio.run(check())

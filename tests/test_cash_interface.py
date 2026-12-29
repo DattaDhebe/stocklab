@@ -36,6 +36,42 @@ class ParticipationCashTests(unittest.TestCase):
         cls.options = ("--participation-panel", str(cls.path), "--cash-from", str(cls.start),
                        "--release-before", str(cls.stop))
 
+    def test_frequency_comparison_preserves_participation_receipts_and_labels_short_history(self):
+        original = self.case.replay(*self.options)
+        full = self.case.replay(*self.options, "--qualification-history")
+        row = full["qualification_history"]
+        self.assertEqual(full["participation_cash"], original["participation_cash"])
+        self.assertNotEqual(full["evidence_id"], original["evidence_id"])
+        self.assertTrue(row["synthetic"])
+        self.assertEqual(row["cash_review_id"], original["participation_cash"]["review_id"])
+        self.assertEqual(row["challenger"], "participation")
+        self.assertFalse(row["verified_accuracy"])
+        self.assertEqual(sum(v["scheduled_dates"] for v in row["periods"].values()), 6)
+        self.assertTrue(all(not p["comparison_dates"] for p in row["periods"].values()))
+        self.assertEqual(row, self.case.replay(*self.options, "--qualification-history", "--qualification-summary"))
+        for args, reason in ((("--qualification-history",), "two-stage-cash"),
+                             (("--qualification-summary",), "qualification-history"),
+                             ((*self.options, "--qualification-history", "--qualification-summary", "--cash-summary"),
+                              "one summary")):
+            with self.assertRaisesRegex(ValueError, reason):
+                self.case.replay(*args)
+
+    def test_qualification_chart_uses_the_same_review_as_the_replay(self):
+        from stock_pick_lab.order_dashboard import write_order_dashboard
+
+        c = self.case
+        path = c.root / "qualification.html"
+        full = c.replay(*self.options, "--qualification-history", "--funded-horizons",
+                        "--order-dashboard", str(path))
+        page = path.read_text(encoding="utf8")
+        self.assertIn("Does issuer history change the pick?", page)
+        self.assertNotIn(full["qualification_history"]["review_id"], page)
+        full["participation_cash"]["review_id"] = "0" * 64
+        target = c.root / "mismatched.html"
+        with self.assertRaises(ValueError):
+            write_order_dashboard(full, target)
+        self.assertFalse(target.exists())
+
     def test_reservations_bind_the_participation_report_without_changing_its_original_ledger(self):
         original = self.case.replay(*self.options)
         augmented = self.case.replay(*self.options, "--cash-reservations")

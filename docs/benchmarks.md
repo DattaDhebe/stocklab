@@ -140,6 +140,52 @@ in the later return. The chart uses standard stops. When present, `adverse_costs
 in the JSON gives the separate stop stress results. Historical
 comparisons alone cannot establish forecast accuracy or approve a rule.
 
+## Does issuer history change the pick?
+
+Add `--qualification-history` to the [two-stage](two_stage_cash.md)
+or [participation](participation_cash.md) replay. Keep `--cash-from`,
+`--release-before` and either `--two-stage-cash` or `--participation-panel`.
+Use `--funded-horizons --order-dashboard orders.html` to see the comparison.
+Short examples can have no comparable dates.
+
+The four rules choose from the same eligible positional stocks. A stock
+needs positive projected net cash and a positive order quantity at both
+cost levels to qualify. A repeat means the issuer qualified at least
+once in the preceding 90 market sessions. An earlier qualification counts
+even if no rule chose that stock.
+
+| Rule | How it ranks the same stocks |
+| --- | --- |
+| Largest | Take each stock’s lower cash forecast across the two costs. Pick the highest of these values. |
+| Fresh | Prefer the fewest earlier qualifications, breaking ties by Largest and then ticker. |
+| Relative | Adjust the lower forecast for past errors relative to other stocks on the same date, using the doubled-cost inputs. |
+| History | Add the logarithm of one plus the issuer’s prior qualification count as a predictor in Relative. |
+
+Start with **History vs Relative** to isolate what the extra predictor
+changes. Both models refit each January on the same earlier dates with
+multiple qualifiers and fully resolved outcomes. Compared dates include
+days when all four rules sat out. **Competing** counts dates when
+multiple stocks qualified. **Withheld** covers earlier signals whose
+holding windows reach or cross the cutoff.
+
+Each bar counts dates when the two choices differed. A known refusal
+to fill contributes zero. Pending or unresolved outcomes stay in
+**Unknown**. **Known difference** sums History’s net cash minus the
+other rule’s on dates when both outcomes are known. **Without best
+date** removes the largest paired difference to show how much a single
+date mattered. Open **Orders by rule** for missing outcomes and wins
+among completed sales. The 95% Wilson interval assumes independent
+outcomes and can be too narrow when holding periods overlap.
+
+Standalone orders can overlap and compete for capital. Open **Funded
+accounts** to compare returns, drawdowns and the benchmark under the same
+cost and stop assumptions. **Continuous** carries positions across the
+cutoff. **Restart** begins with fresh capital. An incomplete valuation
+leaves the full return unavailable. When a **Common close** exists,
+compare History’s equity with Relative’s on the last close shared by
+all four accounts. The unrealized amount values History’s open positions
+at that close. Those holdings have yet to sell.
+
 ## Did the filter pick better stocks?
 
 A filter can avoid losses by sitting out entire days, even when it

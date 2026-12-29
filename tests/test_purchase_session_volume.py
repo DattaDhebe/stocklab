@@ -19,6 +19,19 @@ def shortage(receipt, when, volume=15, **changes):
     return history
 
 
+def cancelled(receipt, when, volume=120):
+    decision = {"proposal_id": "retired", "ticker": receipt["ticker"], "issuer": receipt["issuer"], "accepted": True}
+    quote = {"event_at": stamp(when, seconds=-4), "received_at": stamp(when, seconds=-3), "session_volume": volume}
+    history = receipt["entry_history"]
+    for source in ("steps", "decisions"):
+        history[source].extend([
+            dict(decision, kind="approval", id="granted", approval_quote=deepcopy(quote),
+                 observed_at=stamp(when, seconds=-2)),
+            dict(decision, kind="cancellation", id="cancelled", observed_at=when),
+        ])
+    return history
+
+
 class PurchaseSessionVolumeTests(unittest.TestCase):
     def setUp(self):
         fixture = checks.PurchaseChecksTests()
@@ -40,6 +53,41 @@ class PurchaseSessionVolumeTests(unittest.TestCase):
 
     def row(self, code="one"):
         return next(row for row in self.case.audit()["details"] if row["id"] == code)
+
+    def test_cancellation_preserves_the_volume_limit_on_a_replacement_purchase_and_sale(self):
+        cancelled(self.current, stamp(self.bought, seconds=-20))
+        for amount in (None, 118, 119):
+            self.current["session_volume"] = amount
+            self.assertEqual(self.row()["reason"], "purchase_volume")
+            self.assertEqual(self.row()["purchase_volume"]["floor"], 120)
+            self.assertEqual(self.case.audit()["economic"]["completed"], 0)
+            self.assertEqual(self.case.audit(1)["chain"]["conflicted_open_lots"], 1)
+        self.current["session_volume"] = 120
+        self.assertEqual(self.row()["status"], "completed")
+        self.current["approval_id"] = "granted"
+        self.assertEqual(self.row()["reason"], "purchase_unverified")
+
+    def test_cancellation_after_the_new_approval_cannot_rewrite_its_history(self):
+        checks.automatic(self.current, 80)
+        self.current["session_volume"] = 120
+        history = cancelled(self.current, stamp(self.bought, seconds=-10))
+        row = self.row()
+        self.assertEqual(row["reason"], "purchase_volume")
+        self.assertEqual(row["purchase_volume"]["stage"], "approval")
+        for source in ("steps", "decisions"):
+            history[source][-1]["observed_at"] = stamp(self.bought, seconds=-10).replace("+00:00", ".000000001Z")
+        self.assertEqual(self.row()["status"], "completed")
+        self.assertEqual(self.row()["purchase_volume"]["floor"], 120)
+
+    def test_a_cancelled_approval_cannot_be_used_across_sessions_or_without_a_matching_record(self):
+        history = cancelled(self.current, stamp(self.bought, seconds=-86420))
+        self.assertEqual(self.row()["status"], "completed")
+        cancelled(self.current, stamp(self.bought, seconds=-25))
+        for source in ("steps", "decisions"):
+            for item in history[source][-2:]:
+                item["proposal_id"] = "next"
+        history["steps"].pop(-2)
+        self.assertEqual(self.row()["reason"], "purchase_unverified")
 
     def test_manual_approval_needs_a_new_count_after_another_request_was_short(self):
         shortage(self.current, stamp(self.bought, seconds=-20))

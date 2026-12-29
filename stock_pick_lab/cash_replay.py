@@ -203,7 +203,7 @@ class _Study:
         self.details = deque(maxlen=limit)
 
     def process(self, market, calendar, i, mature, start, split, value, state, prepared, first, terms, retry, openings,
-                *, capture_for=None):
+                *, capture_for=None, qualification=None):
         day, end = calendar[i], i + self.length
         due = calendar[end] if end < len(calendar) else None
         key = ("training" if day < start else "later" if day >= split else
@@ -223,6 +223,8 @@ class _Study:
                  forecasts["normal"], forecasts["doubled"])
                 for row, rank, sizes, _, _, forecasts, _ in projected
             ))
+            if qualification is not None:
+                qualification.freeze(i, projected, detail["first_choices"])
             if capture_for is not None:
                 from .cash_reservations import capture
                 name, offers = capture_for
@@ -234,9 +236,13 @@ class _Study:
                 books.append(self.sensitivity)
             detail["orders"], control, orders = _settle(projected, first if due else None, terminal, day, period,
                                                          self.fits, terms, retry, books, openings)
+            if qualification is not None:
+                qualification.settle(i, orders)
             if terminal is not None and key in self.ordering:
                 self.ordering[key].add(day, orders["normal"], orders["doubled"], frozen=detail["first_choices"])
             self.details.append(detail)
+        elif qualification is not None:
+            qualification.missing(i)
         self.controls.append([i, state, control])
         self.receipts.append(_digest(detail))
 
@@ -264,7 +270,7 @@ class _Study:
 
 
 def compare_cash(market, history, terms, panel, start, split, calendar, lengths, limit, retry, pin, *,
-                 challenger="participation", reservations=None):
+                 challenger="participation", reservations=None, qualification=None):
     """Forecast all sized WATCH orders and compare positive subsets of the original three."""
     _require(all(t.bps is not None for t in terms.values()), "Cash comparison requires known trading costs")
     two_stage = challenger == "two_stage"
@@ -292,7 +298,8 @@ def compare_cash(market, history, terms, panel, start, split, calendar, lengths,
         dated = {} if reservations is not None and calendar[i] >= start else None
         for name, study in studies.items():
             study.process(market, calendar, i, mature, start, split, features.get(i), state, prepared, first,
-                          terms, retry, openings, capture_for=(name, dated) if dated is not None else None)
+                          terms, retry, openings, capture_for=(name, dated) if dated is not None else None,
+                          qualification=qualification if name == "positional" else None)
         if dated is not None:
             reservations[i] = None if prepared is None else {} if None in dated.values() else dated
     if not two_stage:

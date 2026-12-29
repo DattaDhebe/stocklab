@@ -476,6 +476,106 @@ class ProposalVolumeTests(unittest.TestCase):
         self.restricted(row, "entry_closed")
         self.assertEqual(row["proposal_volume"]["floor"], 100)
 
+    def test_replacement_keeps_a_cancelled_grants_reading_without_inheriting_its_decision(self):
+        for kind in ("cancellation", "release", "expiry", "supersession", "rejection"):
+            with self.subTest(kind=kind):
+                data = restored(times=(-2, -1, 0))
+                prior = approval(data, 150, proposal_id="old")
+                approval(data, 40, id="replacement", event=-8, observed_at=stamp(-6))
+                closure = record(data, kind, proposal_id="old", id="done", observed_at=stamp(-10))
+                for source in ("steps", "decisions"):
+                    prior[source].append(deepcopy(closure))
+                prior["decisions"].reverse()
+                first, _, third = data["snapshots"]
+                readings(first, 149, 150)
+                readings(third, 150, 150)
+                prefix = self.review({**data, "snapshots": [first]})
+                result = self.review(data, prefix["risk_id"])
+                self.assertTrue(result["prior_verified"])
+                low, missing, fresh = result["reviews"]
+                self.restricted(low, "primary_volume_regressed")
+                self.restricted(missing, "secondary_volume_missing")
+                self.assertEqual(fresh["entry_history"]["terminal"], [])
+                self.assertEqual(fresh["proposal_volume"]["floor"], 150)
+                self.assertEqual(fresh["proposal_volume"]["approvals"], 2)
+                self.assertEqual(fresh["joint_quantity"], 10)
+
+    def test_retired_approval_stays_in_its_exchange_session_despite_a_restored_offset(self):
+        for venue in ("us", "uk", "japan", "india"):
+            with self.subTest(venue=venue):
+                panel = self.path.with_name(venue + "-panel.json")
+                book = self.path.with_name(venue + "-book.json")
+                write_evidence_demo(panel, venue)
+                write_risk_demo(book, venue, sizing=True)
+                data = json.loads(book.read_bytes())
+                self.market = load_evidence(panel, date.fromisoformat(data["session"])).market()
+                first = data["snapshots"][0]
+                trade = datetime.fromisoformat(first["primary"]["quotes"][1]["event_at"])
+                start = trade - timedelta(seconds=30)
+                proposal = data["proposal"]
+                prior = proposal["entry_history"] = {
+                    "proposal_id": "new", "recovered_at": (trade - timedelta(seconds=5)).isoformat(),
+                    "last_consumed_at": None, "steps": [], "decisions": []}
+                for source, offset in (("steps", -12), ("decisions", 14)):
+                    quote = start.astimezone(timezone(timedelta(hours=offset))).isoformat()
+                    prior[source].extend([
+                        record(data, "approval", proposal_id="old", observed_at=quote,
+                               approval_quote={"event_at": quote, "received_at": quote, "session_volume": 300}),
+                        record(data, "cancellation", proposal_id="old", id="done",
+                               observed_at=(start + timedelta(seconds=1)).isoformat()),
+                    ])
+                readings(first, 299, 300)
+                result = self.review(data)["reviews"][0]
+                self.assertIn(proposal["ticker"] + "/primary_volume_regressed", result["proposal_reasons"])
+                self.assertEqual(result["proposal_volume"]["floor"], 300)
+
+    def test_conflicting_or_unrelated_retired_approval_cannot_be_a_new_minimum(self):
+        data = restored()
+        history = approval(data, 100, proposal_id="old")
+        for source in ("steps", "decisions"):
+            history[source].append(record(data, "release", proposal_id="old", id="done", observed_at=stamp(-5)))
+        history["decisions"][0]["approval_quote"]["session_volume"] = 99
+        readings(data["snapshots"][0], 120, 120)
+        self.restricted(self.review(data)["reviews"][0], "approval_unconfirmed")
+        for source in ("steps", "decisions"):
+            history[source][0]["issuer"] = "unrelated"
+        row = self.review(data)["reviews"][0]
+        self.assertIsNone(row["proposal_volume"]["floor"])
+        self.assertEqual(row["joint_quantity"], 10)
+
+    def test_retry_cannot_reuse_the_previous_approval_trade_or_export_its_clock_to_another_session(self):
+        for shift in (0, -86400):
+            with self.subTest(shift=shift):
+                data = restored(times=(-1, 0))
+                history = approval(data, 150, proposal_id="old", event=shift - 1, observed_at=stamp(shift - 1))
+                for source in ("steps", "decisions"):
+                    history[source][0]["approval_quote"]["received_at"] = stamp(shift - 1)
+                    history[source].append(record(data, "cancellation", proposal_id="old", id="done",
+                                                  observed_at=stamp(shift - 1)))
+                readings(data["snapshots"][0], 200, 200)
+                readings(data["snapshots"][1], 150, 150)
+                first, second = self.review(data)["reviews"]
+                self.assertIsNone(first["entry_history"]["last_consumed_at"])
+                if shift:
+                    self.assertEqual(first["joint_quantity"], 10)
+                    self.assertIsNone(first["proposal_volume"]["floor"])
+                else:
+                    self.restricted(first, "primary_volume_stale")
+                    self.assertEqual(second["joint_quantity"], 10)
+
+    def test_retired_approval_requires_a_confirmed_closure_and_valid_saved_times(self):
+        data = restored()
+        history = approval(data, 150, proposal_id="old")
+        closure = record(data, "release", proposal_id="old", id="done", observed_at=stamp(-5))
+        history["steps"].append(closure)
+        readings(data["snapshots"][0], 160, 160)
+        self.restricted(self.review(data)["reviews"][0], "approval_unconfirmed")
+        history["decisions"].append(deepcopy(closure))
+        for invalid in (None, 1, "10:15", "2025-06-02T12:30:00-00:00", "Z" * 65):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                history["decisions"][0]["approval_quote"]["event_at"] = invalid
+                self.review(data)
+
     def test_invalid_volume_and_approval_records_fail_closed(self):
         for amount in (False, True, -1, 1.5, "100", 10**15 + 1):
             for saved in (False, True):

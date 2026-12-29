@@ -16,9 +16,11 @@ class ProposalVolume:
         self.issuer = proposal["issuer"]
         self.requested = proposal["quantity"]
         self.stop = proposal["stop"]
-        self.active = history is not None and history.has_approval_quote
-        volumes = []
-        if self.active:
+        retired, disputed = history.retired_approvals(session) if history else ([], False)
+        self.disputed = disputed and not history.unconfirmed
+        self.active = bool(retired or disputed or history and history.has_approval_quote)
+        volumes = [claim.volume for claim in retired if claim.volume is not None]
+        if history:
             for event, volume in history.approvals:
                 if (session.opening, "") <= event <= (session.close, ""):
                     _require(session.valid_at(event[0]), "Calendar unavailable at approval trade")
@@ -30,9 +32,11 @@ class ProposalVolume:
         refused, self.unconfirmed = history.session_shortages(session) if history else ([], False)
         self.shortages = len(refused)
         self.shortage_floor = max((claim.volume for claim in refused), default=None)
-        self.shortage_through = None
+        consumed = [claim.clocks["event_at"] for claim in retired]
         if refused:
-            self.shortage_through = max(history.recovery, *(t for claim in refused for t in claim.clocks.values()))
+            consumed.append(history.recovery)
+            consumed.extend(t for claim in refused for t in claim.clocks.values())
+        self.retry_through = max(consumed, default=None)
         self.minimum = max((n for n in (self.floor, self.shortage_floor) if n is not None), default=None)
         self.previous = {}
         self.pending = set()
@@ -73,13 +77,15 @@ class ProposalVolume:
             result.update(shortage_floor=self.shortage_floor, shortages=self.shortages)
         if self.unconfirmed:
             reasons.append(f"{self.ticker}/shortage_unconfirmed")
+        if self.disputed:
+            reasons.append(f"{self.ticker}/approval_unconfirmed")
         for side in _SIDES:
             # The paired price can be withheld even when one trade is valid.
             # Use the same independent clocks that prevent trade replay.
             event = events.get((self.ticker, side))
             current = result[side] = readings.get(side) if event is not None else None
             minimum = self.previous.get(side, self.minimum)
-            if event is not None and self.shortage_through and (event, "") <= self.shortage_through:
+            if event is not None and self.retry_through and (event, "") <= self.retry_through:
                 reasons.append(f"{self.ticker}/{side}_volume_stale")
                 result[side] = None
                 usable = False

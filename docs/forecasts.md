@@ -554,6 +554,14 @@ A missed mature window blocks the corresponding
 economic comparison. The audit ID includes the outcome evidence and the
 receipt inventory. Checking the same inputs twice leaves the files unchanged.
 
+The CLI and the MCP server at startup check both the full and disjoint
+counts against the elapsed venue calendar, even when `--window-limit 0`
+hides all dates. Only mature recorded signals can contribute graded picks.
+On displayed dates, `recorded_utc` comes from the original receipt and can
+follow the signal decision. A completed sale's `label_available_at` must
+fall between the fifth decision and the chosen review cutoff. For the
+due-date comparison, both bounds are the fifth decision.
+
 For an optional signed audit install the `witness` extra and add
 `--receipts pilot.receipts.json --witness-key PUBLIC_KEY_HEX`. Use the
 [study receipt format](study.md#receipt-contract) with this forecast plan's

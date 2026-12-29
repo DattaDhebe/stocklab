@@ -652,10 +652,22 @@ must satisfy `event_at <= received_at <= observed_at` by the first
 comparison. Different UTC offsets can represent the same instant.
 A lone automatic approval adds `approval_unconfirmed`. Conflicting
 copies add `entry_history_conflict`. Either blocks sizing. Manual
-approvals omit the quote. Only quotes for this proposal can set the floor.
+approvals omit the quote.
 The trade time must fall between the session opening and close. Receiving
 yesterday's trade today cannot carry yesterday's volume into this session.
 A release keeps the earlier evidence visible and closes the proposal.
+
+When replacing a cancelled proposal, keep the old automatic approval
+and its cancellation in both lists under their original IDs. A release,
+expiry, rejection or supersession has the same effect. The earlier quote
+still sets a minimum for the same ticker, issuer and exchange session.
+For example, if the cancelled approval recorded 150 shares, a replacement
+for 10 shares needs fresh readings of at least 150 on both feeds.
+Reusing the old trade triggers `volume_stale`. One-sided or conflicting
+copies of the approval or closure trigger `approval_unconfirmed`.
+The replacement needs its own approval. The old decision cannot close
+or approve it. An unrelated open request supplies no minimum. StockLab
+cannot reconstruct approvals or closures omitted from both lists.
 
 On current quotes, add `session_volume` only for the proposed listing.
 Use cumulative shares traded this session, an integer from 0 to

@@ -2531,6 +2531,156 @@ return unavailable even when sales closed. No new training, verified accuracy or
 {_after_cutoff(row.get("boundary"))}{cards}</section>"""
 
 
+_QUALIFICATION_STYLE = """
+.qualification-board{margin:18px 0}
+.qualification-board .cohort{border-top:1px solid #d8e2ee;padding-top:16px;margin-top:18px}
+.qualification-board .comparisons{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));
+gap:12px;margin:12px 0}
+.qualification-board details .comparisons{grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr))}
+.qualification-board .comparison{min-width:0;padding:13px;background:#f3f6fb;border-radius:12px}
+.qualification-board h4{margin:0;color:#153567}
+.qualification-board .comparison p{font-size:13px;margin:4px 0}
+.qualification-board .comparison strong{display:block;font-size:14px;margin-top:9px}
+.qualification-board .comparison p+strong{border-top:1px solid #d8e2ee;padding-top:8px}
+.qualification-board .segments{display:flex;overflow:hidden;height:11px;border-radius:4px;margin:6px 0}
+.qualification-board .better{background:#007c70}
+.qualification-board .worse{background:#bc442e}
+.qualification-board .tied{background:#6f82a1}
+.qualification-board .unknown{background:repeating-linear-gradient(120deg,#d5deea 0 4px,#9fb0c6 4px 6px)}
+.qualification-board details{margin-top:10px}
+.qualification-board summary{cursor:pointer;color:#214aab;font-weight:650}
+.qualification-board summary:focus-visible{outline:3px solid #375ee6;outline-offset:2px}
+@media print{.qualification-board .comparison{break-inside:avoid;print-color-adjust:exact}}
+"""
+
+_QUALIFICATION_RULES = ("largest", "fresh", "relative", "history")
+
+
+def _qualification_pair(pair, cost, dates):
+    n = _count(pair["different"], dates)
+    fields = ("better", "worse", "tied", "unknown")
+    counts = {name: _count(pair[name], n) for name in fields}
+    if sum(counts.values()) != n:
+        raise ValueError("Changed choices do not reconcile")
+    header = f"<strong>{_name(cost)}</strong>"
+    if not n:
+        return header + "<p>No changed choices</p>"
+    bar = "".join(f'<i class="{name}" style="width:{value * 100 / n:.6f}%"></i>'
+                  for name, value in counts.items() if value)
+    legend = " · ".join(f"{_name(name)} {value:,}" for name, value in counts.items())
+    delta = _number(pair["net_difference"], signed=True)
+    remaining = _number(pair["without_best_date"], signed=True)
+    return f"""{header}<p>{n:,} different · {legend}</p><div class="segments" aria-hidden="true">{bar}</div>
+<p>Known difference {delta} · Without best date {remaining}</p>"""
+
+
+def _qualification_orders(rules):
+    lines = []
+    for key in _QUALIFICATION_RULES:
+        row = rules[key]
+        chosen = _count(row["selected"])
+        if sum(_count(row[k]) for k in ("completed", "unfilled", "unknown")) != chosen:
+            raise ValueError("Inconsistent qualification outcomes")
+        volume = " · ".join(f"{_count(row[k], chosen):,} {k}" for k in
+                            ("selected", "repeats", "completed", "unfilled", "unknown"))
+        wins = _count(row["wins"], row["completed"])
+        rate = _number(row["win_rate_pct"], suffix="%")
+        net = _number(row["net_on_known"], signed=True)
+        lines.append(f"<strong>{_name(key)}</strong><p>{volume}</p><p>{wins:,} wins · {rate} · Known net {net}</p>")
+        if row.get("wilson_95_pct") is not None:
+            low, high = row["wilson_95_pct"]
+            lines.append(f'<p>95% Wilson interval {_number(low, suffix="%")} to {_number(high, suffix="%")}</p>')
+    return "".join(lines)
+
+
+def _qualification_period(period, name):
+    total = _count(period["scheduled_dates"])
+    n = _count(period["comparison_dates"], total)
+    competing = _count(period["competing_dates"], n)
+    offers = _count(period["qualifiers"])
+    repeats = _count(period["repeats"], offers)
+    summary = f"""<div class="cohort"><h3>{_name(name)}</h3>
+<p>{n:,} of {total:,} dates compared · {competing:,} competing · {offers:,} qualifiers · {repeats:,} repeats</p>"""
+    causes = ("missing", "warmup", "unscored", "outside_calendar")
+    reasons = [f"{_count(period[k + '_dates'], total - n):,} {k.replace('_', ' ')}"
+               for k in causes if period.get(k + "_dates")]
+    if reasons:
+        summary += f'<p>Excluded dates · {" · ".join(reasons)}</p>'
+    if not n:
+        return summary + '<p class="warning">No comparable decisions</p></div>'
+    costs = period["costs"]
+    fees = ("normal", "doubled")
+    cards = []
+    for control in ("relative", "largest", "fresh"):
+        pairs = "".join(_qualification_pair(costs[k]["comparisons"][control], k, n) for k in fees)
+        cards.append(f'<div class="comparison"><h4>History vs {_name(control)}</h4>{pairs}</div>')
+    orders = "".join(f'<div class="comparison"><h4>{_name(k)}</h4>{_qualification_orders(costs[k]["rules"])}</div>'
+                     for k in fees)
+    return (summary + f'<div class="comparisons">{"".join(cards)}</div>'
+            f'<details><summary>{_name(name)} · Orders by rule</summary>'
+            f'<div class="comparisons">{orders}</div></details></div>')
+
+
+def _qualification_accounts(window, label):
+    heading = f"<details><summary>{label} · Funded accounts</summary>"
+    if not _count(window["comparison_dates"]):
+        return heading + '<p class="warning">No comparison dates · Return Unavailable</p></details>'
+    common = window.get("common", {}).get("all")
+    if common:
+        through = date.fromisoformat(common["through"]).isoformat()
+        heading += f"<p>Common close {through} · All four accounts have valuations through this date.</p>"
+    cards = []
+    for group, stop in (("costs", "standard"), ("adverse_costs", "adverse")):
+        for fee in ("normal", "doubled"):
+            scenario = window[group][fee]
+            lines = []
+            for key in _QUALIFICATION_RULES:
+                row = scenario["accounts"][key]
+                result = _number(row["return_pct"] if row["complete"] else None, suffix="%", signed=True)
+                risk = _number(row["max_drawdown_pct"] if row["complete"] else None, suffix="%")
+                lines.append(f"""<strong>{_name(key)}</strong><p>Return {result} · Drawdown {risk}</p>
+<p>{_count(row["sales"]["completed"]):,} sales · {_count(row["unresolved"]):,} unresolved</p>""")
+            if common:
+                mark = common[group][fee]["history"]
+                change = _number(mark["vs_relative"]["total"], signed=True)
+                lines.append(f"""<strong>Common close · History vs Relative {change}</strong>
+<p>History · Realized {_number(mark["realized"], signed=True)} · Unrealized {_number(mark["held"], signed=True)}
+· {_count(mark["open_positions"]):,} open</p>""")
+            benchmark = _number(scenario["benchmark_return_pct"], suffix="%", signed=True)
+            cards.append(f"""<div class="comparison"><h4>{_name(stop)} · {_name(fee)}</h4>
+<p>Benchmark {benchmark}</p>{"".join(lines)}</div>""")
+    return heading + f'<div class="comparisons">{"".join(cards)}</div></details>'
+
+
+def _qualification_chart(report, currency, challengers):
+    from .qualification_history import checked_history
+
+    data = checked_history(report)
+    if (data["kind"] != "qualification_history" or challengers != [data["challenger"]]
+            or data["currency"] != currency or not re.fullmatch("[A-Z]{3}", currency)
+            or data["verified_accuracy"] is not False or type(data["synthetic"]) is not bool):
+        raise ValueError("Incompatible qualification history")
+    model = "Two-stage" if data["challenger"] == "two_stage" else "Participation"
+    source = "Synthetic or mixed" if data["synthetic"] else "Unverified inputs"
+    periods = "".join(_qualification_period(data["periods"][k], k) for k in ("released", "withheld", "later"))
+    accounts = "".join(_qualification_accounts(data["funded"][k], _name(k)) for k in ("continuous", "restart"))
+    return f"""<section class="qualification-board"><div class="line"><h2>Does issuer history change the pick?</h2>
+<span class="pill">{model} · {source} · {currency}</span></div>
+<p>Each rule sees the same eligible stocks. Largest ranks by the lower of each stock’s two cash forecasts.
+Fresh favors fewer qualifications in the previous 90 market sessions. Relative adjusts for past forecast errors.
+History adds the issuer’s qualification count to that same model.</p>
+<p>Start with History vs Relative. Bars show only dates when choices differed. From left to right, History
+did better, worse, tied or had an unknown result. Differences subtract the other rule’s net cash from History’s
+in {currency}, using known pairs only. Unknown includes pending results.</p>
+<p class="hint">Compared dates include days when all rules sat out. Competing dates have multiple qualifiers.
+Withheld signals have holding windows that reach or cross the cutoff. Win rates use completed sales.</p>
+{periods}<div class="cohort"><h3>Check the funded paths</h3>
+<p>Standalone orders can overlap, making Wilson intervals too narrow. Compare returns within each account
+window. A restart begins with fresh capital.
+Incomplete valuations leave full returns unavailable. These historical results cannot verify accuracy.</p>
+{accounts}</div></section>"""
+
+
 def _page(report):
     funded, context = report["funded"], report["context"]
     cases = funded["scenarios"]
@@ -2628,6 +2778,9 @@ def _page(report):
     if "cash_reservations" in report:
         panels += _reservation_chart(report, currency, challengers)
         style += _RESERVATION_STYLE
+    if "qualification_history" in report:
+        panels += _qualification_chart(report, currency, challengers)
+        style += _QUALIFICATION_STYLE
     if challengers or any(report.get(key) is not None for key in ("stop_review", "recency_review", "breadth_review")):
         style += _STOP_STYLE
     if report.get("paired_orders") is not None:

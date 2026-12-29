@@ -230,6 +230,7 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
                 source_free_bytes=source_free_bytes))
 
     if forecast_review is not None:
+        from .forecast_windows import WindowReceipt, check_review_calendar
         from .forecasts import _reservation_set_id
         if history is None:
             raise ValueError("Forecast review requires a configured book")
@@ -240,6 +241,11 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
                 or forecast_review.get("open_dates") != list(history.open_dates)
                 or forecast_review.get("reservation_set_id") != _reservation_set_id(history.study_id, records)):
             raise ValueError("Forecast review and history disagree at startup")
+        window_receipts = {
+            i: WindowReceipt(digest, *history._receipts[i], sum(row.status == "scored" for row in rows.values()))
+            for i, (digest, rows) in history._records.items()
+        }
+        check_review_calendar(market, forecast_review, history.planned_indexes, window_receipts, history.open_dates)
         saved_review = schema.ForecastReview.model_validate(forecast_review).model_copy(deep=True)
 
         @server.tool(annotations=readonly)
@@ -394,6 +400,24 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
                 The frozen comparison cannot change a pick, promote a model or place an order.
                 """
                 return saved_reservations
+
+        if "qualification_history" in horizon_replay:
+            from .qualification_history import checked_history
+            replay_schema = create_model("Qualification" + replay_schema.__name__, __base__=replay_schema,
+                                         qualification_history=(schema.QualificationHistory, ...))
+            saved_qualification = schema.QualificationHistory.model_validate(checked_history(horizon_replay))
+
+            @server.tool(annotations=readonly)
+            def review_qualification_history() -> schema.QualificationHistory:
+                """Compare positional selections using prior issuer qualifications over 90 sessions.
+
+                Compare history with largest, fresh and relative in released, withheld and later periods.
+                Count changed dates and unknown outcomes at both costs before reading paired intervals.
+                Use funded continuous and restart accounts for returns and drawdown. Check the common
+                close for realized sales and open positions. This replay cannot verify future accuracy,
+                change a forecast, promote a model or place an order.
+                """
+                return saved_qualification
 
         saved_replay = replay_schema.model_validate(horizon_replay)
 

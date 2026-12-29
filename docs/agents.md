@@ -561,6 +561,20 @@ across both costs. Try these prompts in the two-stage example.
 > from completed sales and which came from unfilled orders. Did the
 > positive list earn more cash? Treat a missing result as unknown.
 
+For the [issuer history comparison](qualification_history.md), add
+`--qualification-history` to either cash study at server startup.
+`review_qualification_history()` takes no arguments and returns the
+same comparison as `--qualification-summary` on the CLI. Match
+`cash_review_id` with the cash forecast review’s `review_id`.
+
+> How often did History choose a different 90-session stock from Relative?
+> Count competing dates, then show when History did better, worse or
+> tied and how many pairs remain unknown on either side of the cutoff.
+> Keep withheld signals separate. What happens to
+> the cash difference without the best date? Compare continuous and
+> restarted accounts under both fee and stop scenarios. Flag incomplete
+> returns and distinguish open gains from realized sales.
+
 For [competing 15-session and 90-session offers](cash_reservations.md),
 add `--cash-reservations` at startup. Check that `cash_review_id`
 matches the underlying forecast review. Ask the following.

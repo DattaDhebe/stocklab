@@ -274,6 +274,8 @@ def parser():
             sub.add_argument("--two-stage-cash", action="store_true",
                              help="Compare direct cash with purchase probability times net cash on completed sales "
                                   "using --cash-from and --release-before")
+            sub.add_argument("--qualification-history", action="store_true",
+                             help="Compare positional picks using prior qualifications over 90 sessions")
             sub.add_argument("--cash-reservations", action="store_true",
                              help="Compare first choices competing for shared cash across both horizons")
             sub.add_argument("--cash-from", type=_session_date, metavar="YYYY-MM-DD",
@@ -299,6 +301,8 @@ def parser():
             if name == "replay-horizons":
                 sub.add_argument("--benchmark-summary", action="store_true",
                                  help="Compare direction and profit calls with baselines, sales and optional accounts")
+                sub.add_argument("--qualification-summary", action="store_true",
+                                 help="Show only the ranking comparison from --qualification-history")
                 sub.add_argument("--reservation-summary", action="store_true",
                                  help="Show only the funded comparison from --cash-reservations")
                 sub.add_argument("--cash-summary", action="store_true",
@@ -608,11 +612,16 @@ def run(args):
                                              "demo": None, "as_of": args.as_of or _day(demo["last_date"])}))
     if args.command == "dashboard" and args.as_of is None:
         raise ValueError("Specify --as-of for local data")
+    if args.command == "replay-horizons" and args.qualification_summary and not args.qualification_history:
+        raise ValueError("Use --qualification-summary with --qualification-history")
     if args.command == "replay-horizons" and args.reservation_summary and not args.cash_reservations:
         raise ValueError("Use --reservation-summary with --cash-reservations")
     if args.command == "replay-horizons" and sum((args.benchmark_summary, args.cash_summary,
-                                                 args.reservation_summary)) > 1:
+                                                 args.reservation_summary, args.qualification_summary)) > 1:
         raise ValueError("Choose one summary per replay")
+    if (args.command in {"replay-horizons", "serve"} and args.qualification_history
+            and not args.two_stage_cash and args.participation_panel is None):
+        raise ValueError("Use --qualification-history with --two-stage-cash or --participation-panel")
     if (args.command in {"replay-horizons", "serve"} and args.cash_reservations
             and not args.two_stage_cash and args.participation_panel is None):
         raise ValueError("Use --cash-reservations with --two-stage-cash or --participation-panel")
@@ -811,6 +820,7 @@ def run(args):
                                          participation_panel=panel, cash_from=args.cash_from,
                                          participation_pin=args.participation_pin, two_stage_cash=args.two_stage_cash,
                                          cash_reservations=args.cash_reservations,
+                                         qualification_history=args.qualification_history,
                                          forecast_deviation=args.forecast_deviation,
                                          training_spacing=args.training_spacing,
                                          gross_correction=args.gross_correction,
@@ -827,6 +837,9 @@ def run(args):
                 if dashboard is not None:
                     from .order_dashboard import write_order_dashboard
                     write_order_dashboard(comparison, dashboard)
+                if args.qualification_summary:
+                    from .qualification_history import checked_history
+                    return checked_history(comparison)
                 if args.reservation_summary:
                     from .cash_reservations import checked_reservations
                     return checked_reservations(comparison)

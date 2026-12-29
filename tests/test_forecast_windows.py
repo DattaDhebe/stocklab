@@ -2,11 +2,15 @@
 
 import json
 import unittest
+from copy import deepcopy
 from datetime import UTC, timedelta
+from importlib.util import find_spec
 from unittest.mock import patch
 
 from stock_pick_lab.__main__ import parser, run
 from stock_pick_lab.evidence import load_evidence
+from stock_pick_lab.history import load_forecast_history
+from stock_pick_lab.server import serve
 from stock_pick_lab.shortlist import audit_shortlists
 from tests import test_forecasts
 
@@ -16,6 +20,89 @@ class ForecastWindowTests(unittest.TestCase):
         self.c = test_forecasts.ForecastTests()
         self.addCleanup(self.c.doCleanups)
         self.c.setUp()
+
+    def test_pending_and_mature_counts_are_checked_even_for_a_hidden_schedule(self):
+        c = self.c
+        c.reserve(253)
+        c.reserve(258)
+        from stock_pick_lab import shortlist
+
+        original = shortlist._Schedule.report
+
+        def inflate(schedule, *args):
+            summary = original(schedule, *args)
+            summary["coverage"]["mature_sessions"] += 1
+            summary["coverage"]["pending_sessions"] -= 1
+            return summary
+
+        with patch.object(shortlist._Schedule, "report", inflate), self.assertRaises(ValueError):
+            c.review(258, window_limit=0)
+
+    @unittest.skipUnless(find_spec("mcp"), "Install mcp to test server startup")
+    def test_server_keeps_receipt_clock_separate_from_the_outcome_cutoff(self):
+        c = self.c
+        c.reserve(253)
+        c.reserve(258)
+        market = c.view(258)
+        history = load_forecast_history(market, c.book, c.study_id)
+        review = c.review(258)
+        first, current = review["window_audit"]["windows"]
+        self.assertGreater(current["recorded_utc"], first["matures_at_utc"])
+        limited = c.review(258, signal_date=c.days[253])
+        self.assertEqual(limited["window_audit"]["omitted"], 1)
+        with patch("mcp.server.fastmcp.FastMCP.run") as start:
+            serve(market, history=history, forecast_review=limited)
+            start.assert_called_once()
+            start.reset_mock()
+            partial = deepcopy(limited)
+            partial["window_audit"]["windows"][0]["selections"] = []
+            with self.assertRaises(ValueError):
+                serve(market, history=history, forecast_review=partial)
+            for field in ("decision_utc", "recorded_utc", "complete_before_utc", "entry_utc", "matures_at_utc"):
+                changed = deepcopy(limited)
+                changed["window_audit"]["windows"][0][field] = current[field]
+                with self.subTest(field=field), self.assertRaises(ValueError):
+                    serve(market, history=history, forecast_review=changed)
+            for key in ("outcomes", "due_date_outcomes"):
+                for extra in (".000000001", ".000001"):
+                    changed = deepcopy(limited)
+                    sale = changed["window_audit"]["windows"][0]["selections"][0][key]["normal"]
+                    sale["label_available_at"] = first["matures_at_utc"].replace("+00:00", extra + "+00:00")
+                    with self.subTest(key=key, extra=extra), self.assertRaises(ValueError):
+                        serve(market, history=history, forecast_review=changed)
+            early = deepcopy(review)
+            early["window_audit"]["windows"][1]["selections"][0]["outcomes"] = first["selections"][0]["outcomes"]
+            with self.assertRaises(ValueError):
+                serve(market, history=history, forecast_review=early)
+            start.assert_not_called()
+
+    @unittest.skipUnless(find_spec("mcp"), "Install mcp to test server startup")
+    def test_server_binds_hidden_counts_to_the_elapsed_book(self):
+        c = self.c
+        c.prepare("XTKS", "Asia/Tokyo", "JPY", cadence=1)
+        c.reserve(253)
+        c.reserve(254)
+        market = c.view(258)
+        history = load_forecast_history(market, c.book, c.study_id)
+        review = c.review(258, window_limit=0)
+        self.assertEqual((review["mature_dates"], review["pending_dates"]), (1, 1))
+        with patch("mcp.server.fastmcp.FastMCP.run") as start:
+            serve(market, history=history, forecast_review=review)
+            start.assert_called_once()
+            start.reset_mock()
+            for keys in [("mature_dates",), ("pending_dates",), ("recorded_dates",), ("window_audit", "total"),
+                         ("all", "coverage", "pending_sessions"), ("disjoint", "coverage", "mature_sessions"),
+                         ("all", "direction", "normal", "scored", "scored"),
+                         ("due_date_comparison", "all", "offers", "calls", "mature"),
+                         ("all", "execution_counts", "normal", "calls", "completed")]:
+                changed = deepcopy(review)
+                row = changed
+                for k in keys[:-1]:
+                    row = row[k]
+                row[keys[-1]] += 1
+                with self.subTest(keys=keys), self.assertRaises(ValueError):
+                    serve(market, history=history, forecast_review=changed)
+            start.assert_not_called()
 
     def test_late_correction_preserves_fifth_decision_scores_and_fills(self):
         c = self.c

@@ -67,8 +67,8 @@ def _refusal_clocks(row, cutoff, recover):
     return clocks, malformed
 
 
-def _records(rows, proposal, key, cutoff, sizing, *, recover_refusals=False, shortages=None):
-    """Decisions belong to a proposal. Explicit volume refusals also concern its listing."""
+def _records(rows, proposal, key, cutoff, sizing, *, recover_refusals=False, shortages=None, prior=None):
+    """Preserve proposal ownership separately from listing-wide volume evidence."""
     records, seen = {}, set()
     for row in rows:
         _require(isinstance(row, dict) and _COMMON <= row.keys(), "Missing proposal evidence")
@@ -123,9 +123,32 @@ def _records(rows, proposal, key, cutoff, sizing, *, recover_refusals=False, sho
         if owner == key:
             _require(same_listing, "Entry history conflicts with the proposed listing")
             records[event] = claim
+        elif same_listing and prior is not None:
+            prior[owner, event] = claim
         if limited and same_listing and shortages is not None:
             shortages[owner, event] = claim
     return records
+
+
+def _retired_grants(steps, decisions):
+    """A closed, unfilled request can establish volume, never authority for its replacement."""
+    closed, grants = {}, []
+    for key in steps.keys() | decisions.keys():
+        left, right = steps.get(key), decisions.get(key)
+        owner, _ = key
+        for claim in (left,) if left == right else (left, right):
+            if claim is None:
+                continue
+            if claim.automatic:
+                grants.append((owner, claim, left != right))
+            elif claim.accepted and claim.kind in _TERMINAL and claim.kind != "fill":
+                closure = (claim.clocks["observed_at"], left != right)
+                if owner not in closed or closure < closed[owner]:
+                    closed[owner] = closure
+    for owner, claim, unmatched in grants:
+        if owner in closed:
+            end, disputed = closed[owner]
+            yield end, claim, disputed or unmatched or claim.clocks["observed_at"] > end
 
 
 class EntryHistory:
@@ -140,8 +163,10 @@ class EntryHistory:
         self.recovery = _instant(data["recovered_at"], cutoff)
         marker = data["last_consumed_at"]
         refusals = {"steps": {}, "decisions": {}}
+        prior = {"steps": {}, "decisions": {}}
         steps, decisions = (_records(data[k], proposal, key, cutoff, sizing, recover_refusals=recover_refusals,
-                                     shortages=refusals[k]) for k in refusals)
+                                     shortages=refusals[k], prior=prior[k]) for k in refusals)
+        self.retired = list(_retired_grants(**prior))
         self.shortages = [(refusals["steps"].get(k), refusals["decisions"].get(k))
                           for k in refusals["steps"].keys() | refusals["decisions"].keys()]
         self._records = {"steps": steps, "decisions": decisions}
@@ -195,6 +220,21 @@ class EntryHistory:
                     else:
                         matched.append(claim)
                     break
+        return matched, unconfirmed
+
+    def retired_approvals(self, session, *, as_of=None):
+        """Match both records and use only retirements visible at this decision."""
+        matched, unconfirmed = [], False
+        for end, claim, disputed in self.retired:
+            if as_of is not None and max(end, claim.clocks["observed_at"]) > as_of:
+                continue
+            event = claim.clocks["event_at"]
+            if (session.opening, "") <= event <= (session.close, ""):
+                _require(session.valid_at(event[0]), "Calendar unavailable at approval trade")
+                if disputed:
+                    unconfirmed = True
+                else:
+                    matched.append(claim)
         return matched, unconfirmed
 
     def purchase_conflict(self, proposal, bought, copies):

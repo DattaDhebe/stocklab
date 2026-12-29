@@ -498,7 +498,7 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
                     release_before: date | None = None, rank_review: bool = False, paired_orders: bool = False,
                     participation_panel: EvidenceMarket | None = None, cash_from: date | None = None,
                     participation_pin: str | None = None, two_stage_cash: bool = False,
-                    cash_reservations: bool = False) -> dict:
+                    cash_reservations: bool = False, qualification_history: bool = False) -> dict:
     """Check original ranked names on two historical evidence vintages. No change to forward grades."""
     _require(isinstance(market, EvidenceMarket) and isinstance(history, ForecastHistory)
              and history.horizon_models_id, "Supply a dated book with frozen horizon forecasts")
@@ -516,6 +516,9 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
     _require(participation_panel is None or isinstance(participation_panel, EvidenceMarket),
              "Supply dated evidence as the participation panel")
     _participation_options(participation_panel is not None, cash_from, release_before, participation_pin, two_stage_cash)
+    _require(type(qualification_history) is bool and
+             (not qualification_history or two_stage_cash or participation_panel is not None),
+             "Use qualification history with --two-stage-cash or --participation-panel")
     _require(type(cash_reservations) is bool and
              (not cash_reservations or two_stage_cash or participation_panel is not None),
              "Use cash reservations with --two-stage-cash or --participation-panel")
@@ -830,14 +833,25 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
         from .cash_replay import compare_cash
         challenger = "two_stage" if two_stage_cash else "participation"
         reservations = {} if cash_reservations else None
+        qualification = None
+        if qualification_history:
+            from .qualification_history import QualificationStudy
+            qualification = QualificationStudy(challenger, locked, cash_from, release_before, detail_limit)
         cash = compare_cash(market, history, terms, participation_panel, cash_from, release_before, locked,
                             _PERIODS, detail_limit, retry_after_receipt, participation_pin, challenger=challenger,
-                            reservations=reservations)
+                            reservations=reservations, qualification=qualification)
         report[challenger + "_cash"] = cash
         report["evidence_id"] = _digest([report["evidence_id"], cash["method"], cash["review_id"]])
         report["limitations"].append(
             "The cash review compares historical estimates for independent proposals. "
             "The original ranking and funded accounts stay unchanged.")
+        if qualification is not None:
+            ranking = qualification.finish(market, terms, capital, cash["review_id"], history.study_id, funding,
+                                           cash.get("participation", {}).get("synthetic", False))
+            report["qualification_history"] = ranking
+            report["evidence_id"] = _digest([report["evidence_id"], ranking["review_id"]])
+            report["limitations"].append(
+                "Qualification history compares positional picks on shared dates. Missing history limits coverage.")
         if reservations is not None:
             from .cash_reservations import compare_reservations
             compared = compare_reservations(market, locked, reservations, terms, capital, release_before,

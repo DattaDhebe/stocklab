@@ -615,7 +615,7 @@ def review_forecasts(market: EvidenceMarket, book: Path, study_id: str, *,
                      receipts: Path | None = None, witness_key: str | None = None,
                      window_limit: int = 10, signal_date: date | None = None) -> dict:
     """Grade every elapsed signal. Missing files keep their place in the dated schedule."""
-    from .forecast_windows import WindowAudit
+    from .forecast_windows import WindowAudit, WindowReceipt, check_review_calendar
     from .shortlist import audit_shortlists
 
     _require((receipts is None) == (witness_key is None), "Supply witness receipts and public key together")
@@ -628,6 +628,7 @@ def review_forecasts(market: EvidenceMarket, book: Path, study_id: str, *,
         reference = plan.get("profit_reference")
         horizons = HorizonAudit(plan["horizon_policy"]) if "horizon_policy" in plan else None
         history, gaps, unrecorded = [], [], {}
+        window_receipts = {}
         labels = {}
         mature = scheduled_rows = recorded_rows = 0
         for day, i in dates.items():
@@ -657,6 +658,9 @@ def review_forecasts(market: EvidenceMarket, book: Path, study_id: str, *,
                 rows = record["snapshot"]["candidates"]
                 recorded_rows += len(rows)
                 identifier = _digest(marker)
+                window_receipts[i] = WindowReceipt(identifier, marker["completed_utc"],
+                                                   tuple(record["shortlists"]["calls"]),
+                                                   sum(p is not None for p in scores.values()))
             else:
                 rows = market.candidates(i)
                 unrecorded[day] = _cutoff(market, days, i)
@@ -720,7 +724,7 @@ def review_forecasts(market: EvidenceMarket, book: Path, study_id: str, *,
         limits.append("incomplete_decision_coverage")
     if any(case["changed"] for case in results["outcome_revisions"]["all"].values()):
         limits.append("revised_selection_outcomes")
-    return {
+    report = {
         **results, **proof, "kind": "reserved_forecast_audit", "context": market.context(),
         "implementation": plan["implementation"],
         "study_id": study_id, "model_id": plan["model_id"], "cadence": plan["cadence"],
@@ -737,6 +741,8 @@ def review_forecasts(market: EvidenceMarket, book: Path, study_id: str, *,
         "decision_coverage": decision_coverage(len(schedule), gaps, open_dates={d.isoformat() for d in open_dates}),
         "automatic_promotion": False, "probability_available": False,
     }
+    check_review_calendar(market, report, tuple(dates.values()), window_receipts, tuple(map(str, open_dates)))
+    return report
 
 
 def write_forecast_demo(output: Path, venue: str, *, funded=False, joint=False, stops=False, horizons=False,

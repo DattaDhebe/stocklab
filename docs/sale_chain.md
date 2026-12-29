@@ -91,7 +91,7 @@ and repeat `review-sales` on that copy. All five lots become
 | `received_at`, `quantity` | The same instant as `entry.received_at` and the original whole shares in `entry.quantity`, before any split. |
 | `entry_history` | The [retained history](portfolio_risk.md#review-retained-entry-decisions) with `proposal_id`, `recovered_at`, `last_consumed_at`, `steps` and `decisions`. Supply only evidence available by `entry.filled_at`. |
 | `approval_id` | The ID of the latest accepted approval for this proposal by the fill time. Both lists must contain matching copies. An accepted release closes the proposal even if another approval follows. |
-| `session_volume` | Cumulative shares traded in this listing at purchase. Use a whole number from 0 through 10¹⁵ or `null` if unknown and this proposal has no earlier approved total for that session. |
+| `session_volume` | Cumulative shares traded in this listing at purchase. Use a whole number from 0 through 10¹⁵ or `null` if unknown and no earlier approval or shortage requires a reading. |
 
 Match all proposal records across the two lists. Give each approval
 a distinct `observed_at`. The purchase must follow the last consumed
@@ -123,6 +123,15 @@ if volume recovers by the fill. For example, approval readings of
 120 and 119 followed by a purchase reading of 130 still fail.
 A manual approval supplies no reading and cannot erase a prior one.
 The purchase itself must meet the highest earlier approved total.
+
+For a replacement after cancellation, retain both copies of the old
+approval and its closure in the new purchase history. The check applies
+the old quote only once both decisions were visible. A cancellation
+after the replacement approval can therefore raise the purchase minimum
+without changing the earlier approval check. The same rule applies
+after release, expiry, rejection or supersession. The trade must belong
+to the same ticker, issuer and session. The original approval ID cannot
+authorize a replacement purchase.
 
 StockLab checks each reported count against the original issuer's raw
 volume for that session. A later ticker reassignment cannot erase an

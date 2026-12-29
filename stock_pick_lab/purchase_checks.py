@@ -48,6 +48,12 @@ def _volume_review(market, check, history, grants, bought, totals, readings, unr
         previous, shortage = _prior_limits(readings[ticker, check["issuer"], day], event)
         if previous is not None:
             floor = max(floor or 0, previous)
+        retired, disputed = history.retired_approvals(source.calendar[day], as_of=observed)
+        if disputed or any(grant.clocks["event_at"] >= event for grant in retired):
+            return "purchase_unverified", None
+        prior = max((grant.volume for grant in retired if grant.volume is not None), default=None)
+        if prior is not None:
+            floor = max(floor or 0, prior)
         refused, unconfirmed = history.session_shortages(source.calendar[day], as_of=observed)
         # A later replacement can consume a trade before purchase without
         # changing what was known at an earlier approval.
@@ -64,7 +70,7 @@ def _volume_review(market, check, history, grants, bought, totals, readings, unr
         if reading is None:
             # Another lot's reading alone cannot require a new count.
             # An explicit same-session shortage follows the listing.
-            valid = day not in floors and shortage is None
+            valid = day not in floors and shortage is None and prior is None
         else:
             valid = reading >= max(required, floor or 0)
             # A prior approval may lack a completed bar. A visible dispute

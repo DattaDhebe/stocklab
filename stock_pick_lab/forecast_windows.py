@@ -3,17 +3,157 @@
 from collections import Counter, deque
 from datetime import UTC, date
 from hashlib import sha256
+from typing import NamedTuple
 
 from .economics import HORIZON, _check_fill
 from .evidence import _record_clock, _require
 from .forecast_calendar import BUFFER
 from .horizon_coverage import session_coverage
-from .shortlist import _ARMS, _CASES, _check_direction, _direction
+from .shortlist import _ARMS, _CASES, _SLOTS, _check_direction, _direction
 from .validation import _digest, _encode
 
 
 def _utc(instant):
     return instant.astimezone(UTC).isoformat()
+
+
+class WindowReceipt(NamedTuple):
+    identifier: str
+    recorded: str
+    calls: tuple[str, ...]
+    scored: int
+
+
+def _ranks(arms):
+    # Stable first appearance across all four lists. Each selection is graded once.
+    ranks = {}
+    for arm in _ARMS:
+        for rank, ticker in enumerate(arms[arm], 1):
+            ranks.setdefault(ticker, {})[arm] = rank
+    return ranks
+
+
+def _counts(row, **expected):
+    _require(all(type(row[k]) is int and row[k] == n for k, n in expected.items()),
+             "Forecast counts differ from the registered windows")
+
+
+def _check_schedule(report, counts):
+    """A recorded date may have no picks. A pending date cannot contribute a sale."""
+    states = ("mature", "pending", "recorded", "open", "missed", "missed_mature", "missed_pending")
+    _counts(report["coverage"], **{k + "_sessions": counts[k] for k in states},
+            sessions=counts["mature"] + counts["pending"], scored=counts["mature_scored"] + counts["pending_scored"])
+    for case in _CASES:
+        _counts(report["direction"][case]["scored"], scored=counts["mature_scored"])
+    _counts(report["offers"]["calls"], mature=counts["mature_calls"], pending=counts["pending_calls"])
+    for arm in ("rank", "trend"):
+        _counts(report["offers"][arm], mature=counts["mature_ranked"], pending=counts["pending_ranked"])
+    for arm in _ARMS:
+        offered = report["offers"][arm]["mature"]
+        for state in ("mature", "pending"):
+            n = report["offers"][arm][state]
+            _require(type(n) is int and 0 <= n <= counts[state + "_ranked"],
+                     "More forecast offers than recorded slots")
+        for case in _CASES:
+            ledger = report["execution_counts"][case][arm]
+            totals = [ledger[k] for k in ("completed", "unfilled", "skipped", "unresolved")]
+            _require(all(type(n) is int and n >= 0 for n in totals) and sum(totals) == offered,
+                     "Unreconciled mature forecast outcomes")
+            _counts(ledger, offered=offered, idle=_SLOTS * counts["recorded_mature"] - offered)
+            _counts(report["direction"][case][arm], scored=offered)
+            _counts(report["price_outcomes"][case][arm], offered=offered, completed=ledger["completed"])
+            if report["economics"] is not None:
+                _counts(report["economics"][case][arm], **ledger)
+
+
+def _check_window(window, calendar, period, cutoff, receipt, registration, mature, disjoint):
+    day, entry, end = period[0], period[1], period[-1]
+    opening, maturity = calendar[entry].opening, calendar[end].decision
+    expected = {"decision_utc": _utc(calendar[day].decision), "complete_before_utc": _utc(opening - BUFFER),
+                "entry_date": str(entry), "entry_utc": _utc(opening), "matures_on": str(end),
+                "matures_at_utc": _utc(maturity), "registration": registration,
+                "reservation_id": receipt.identifier if receipt else None,
+                "recorded_utc": receipt.recorded if receipt else None}
+    _require(all(window[k] == v for k, v in expected.items())
+             and window["mature"] is mature and window["disjoint"] is disjoint,
+             "Forecast window differs from its calendar or receipt")
+    if receipt is None:
+        _require(window["shortlists"] is None and window["selections"] == [], "Unrecorded forecast selections")
+        return
+    _counts(window, scored=receipt.scored)
+    _require(tuple(window["shortlists"]["calls"]) == receipt.calls, "Changed forecast calls")
+    ranks = _ranks(window["shortlists"])
+    _require(list(ranks) == [row["ticker"] for row in window["selections"]], "Missing or reordered forecast grades")
+    for selection in window["selections"]:
+        _require(selection["ranks"] == ranks[selection["ticker"]], "Changed forecast ranks")
+        for key, limit in (("outcomes", cutoff), ("due_date_outcomes", maturity)):
+            pair = selection[key]
+            if not mature:
+                _require(pair is None, "Pending window cannot have an outcome")
+                continue
+            _require(set(pair) == set(_CASES), "Incomplete forecast outcomes")
+            for outcome in pair.values():
+                label = outcome["label_available_at"]
+                if outcome["status"] == "completed":
+                    _require(maturity <= _record_clock(label) <= limit
+                             and outcome["date"] in {str(d) for d in period[1:]},
+                             "Sale lies outside its forecast window or observation cutoff")
+                else:
+                    _require(label is None, "Unsettled forecast has a sale timestamp")
+
+
+def check_review_calendar(market, report, indexes, receipts, opened):
+    """Reconcile both CLI and agent summaries against the entire elapsed schedule."""
+    calendar = market.evidence._source.calendar
+    days, cutoff = tuple(calendar), market.evidence.cutoff
+    try:
+        audit = report["window_audit"]
+        shown = {row["signal_date"]: row for row in audit["windows"]}
+        _require(list(shown) == sorted(shown) and len(shown) == len(audit["windows"]) <= 100,
+                 "Duplicate or unordered forecast windows")
+        counts = {"all": Counter(), "disjoint": Counter()}
+        missed, next_disjoint = [], 0
+        for index in indexes:
+            day = days[index]
+            if calendar[day].decision > cutoff:
+                break
+            signal = str(day)
+            mature = calendar[days[index + HORIZON]].decision <= cutoff
+            state = "mature" if mature else "pending"
+            receipt = receipts.get(index)
+            registration = "recorded" if receipt else "open" if signal in opened else "missed"
+            if registration == "missed":
+                missed.append(signal)
+            disjoint = index >= next_disjoint
+            if disjoint:
+                next_disjoint = index + HORIZON
+            for book in counts.values() if disjoint else (counts["all"],):
+                book[state] += 1
+                book[registration] += 1
+                book[registration + "_" + state] += 1
+                if receipt:
+                    book[state + "_calls"] += len(receipt.calls)
+                    book[state + "_scored"] += receipt.scored
+                    book[state + "_ranked"] += min(receipt.scored, _SLOTS)
+            if signal in shown:
+                _check_window(shown.pop(signal), calendar, days[index:index + HORIZON + 1], cutoff,
+                              receipt, registration, mature, disjoint)
+        all_dates = counts["all"]
+        elapsed = all_dates["mature"] + all_dates["pending"]
+        _counts(report, planned_dates=len(indexes), elapsed_dates=elapsed, mature_dates=all_dates["mature"],
+                pending_dates=all_dates["pending"], recorded_dates=len(receipts), horizon_sessions=HORIZON)
+        _counts(audit, total=elapsed, omitted=elapsed - len(audit["windows"]))
+        _require(not shown and all_dates["recorded"] == len(receipts) and not all_dates["open_mature"]
+                 and all_dates["open"] == len(opened) and list(opened) == report["open_dates"]
+                 and missed == report["missed_dates"], "Unreconciled forecast registrations")
+        _require(report["reservation_coverage"] == report["all"]["coverage"], "Inconsistent forecast coverage")
+        for group, book in counts.items():
+            _check_schedule(report[group], book)
+            _check_schedule(report["due_date_comparison"][group], book)
+        if not audit["omitted"]:
+            _require(_digest(audit["windows"]) == audit["sha256"], "Changed forecast windows")
+    except (KeyError, TypeError, AttributeError, IndexError, OverflowError):
+        raise ValueError("Invalid forecast chronology or coverage") from None
 
 
 def _outcome(probability, row, grade, maturity, cutoff, *, view, day, period, terms):
@@ -47,12 +187,7 @@ def _selections(watch, reservation, grades, mature, maturity, cutoff, *, market,
         _require(grades is None, "Unexpected grade without a reservation")
         return []
     arms, probabilities = reservation["shortlists"], reservation["probabilities"]
-    # Stable first appearance in the four frozen rankings. A repeated name
-    # gets one receipt and keeps every rank that contributed to the summary.
-    ranks = {}
-    for arm in _ARMS:
-        for rank, ticker in enumerate(arms[arm], 1):
-            ranks.setdefault(ticker, {})[arm] = rank
+    ranks = _ranks(arms)
     if mature:
         _require(isinstance(grades, dict) and grades.keys() == ranks.keys()
                  and all(isinstance(pair, dict) and pair.keys() == set(_CASES) for pair in grades.values()),
