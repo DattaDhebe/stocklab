@@ -300,6 +300,11 @@ class Account:
             for row in offers:
                 self._orders.record(day, row, records[row["rank"]])
 
+    @property
+    def ledger_id(self):
+        """Identify the booked events and valuations through the current mark."""
+        return self._digest.hexdigest()
+
     def order_report(self):
         return self._orders.report(self) if self._orders is not None else None
 
@@ -338,5 +343,5 @@ class Account:
             },
             "mean_exposure_pct": float(100 * self.exposure / self.days) if complete else None,
             "turnover_pct": float(100 * self.turnover / self.initial) if complete else None,
-            "ledger_id": self._digest.hexdigest(), "last_events": list(self.events),
+            "ledger_id": self.ledger_id, "last_events": list(self.events),
         }

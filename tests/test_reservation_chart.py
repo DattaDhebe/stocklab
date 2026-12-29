@@ -59,6 +59,28 @@ def _chart(report):
 
 
 class ReservationChartTests(unittest.TestCase):
+    def test_later_results_separate_changed_feedback_from_carried_positions(self):
+        report = _case()
+        r = report["cash_reservations"]
+        pair = {"score_changes": {"swing": 2, "positional": 0},
+                "rules": {k: {"choice_changes": 1, "reason_changes": 2}
+                          for k in ("veto", "switch", "return_switch")}}
+        r["boundary"] = {"start": "2024-01-02", "observed_dates": 4, "scheduled_dates": 5,
+                         "comparison_dates": 3, "matched_prefix_sessions": 90, "pause": pair, "reset": pair}
+        r["windows"]["continuous"]["costs"]["normal"]["accounts"]["largest"].update(
+            session_sharpe=.12, net_without_best_issuer=-10.,
+            later={"starting_equity": 10100., "positions": 1, "pending": 2, "reservations": 6,
+                   "unfilled": 1, "purchases": 7, "sales": 8, "return_pct": 1.2, "net_change": 121.2})
+        _, summary = _chart(report)
+        for message in ("What changed after the cutoff?", "2024-01-02", "4 of 5", "3 comparable",
+                        "Continuous vs paused", "Paused vs restart", "Risk switch", "1 choice", "2 reason",
+                        "Carried positions 1", "Pending at cutoff 2", "Later purchases 7", "Later sales 8",
+                        "Later return +1.20%", "Session Sharpe +0.12", "Net without best issuer -10.00"):
+            self.assertIn(message, summary)
+        pair["rules"]["switch"]["choice_changes"] = 4
+        with self.assertRaises(ValueError):
+            _chart(report)
+
     def test_paired_changes_use_daily_units_and_distinguish_short_samples(self):
         report = _case()
         window = report["cash_reservations"]["windows"]["continuous"]

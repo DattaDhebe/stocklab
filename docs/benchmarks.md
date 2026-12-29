@@ -130,9 +130,13 @@ sale can appear even when missing evidence prevents a full return.
 A window spent entirely in warmup has no comparison dates.
 
 **Continuous** keeps positions across the cutoff. **Paused** excludes
-earlier proposals whose holding windows cross it. **Restart** begins
-with fresh capital at the cutoff. Each window answers a different
-question. The chart uses standard stops. When present, `adverse_costs`
+earlier proposals whose holding windows cross it, including in the
+accounts that score the two horizons. **Restart** begins with fresh
+capital and the last paused scores. **What changed after the cutoff?**
+counts changes in choices and reasons separately. Open **Account and
+sales** to compare later returns from the same starting date. A sale
+of an earlier purchase counts only the change since the previous close
+in the later return. The chart uses standard stops. When present, `adverse_costs`
 in the JSON gives the separate stop stress results. Historical
 comparisons alone cannot establish forecast accuracy or approve a rule.
 

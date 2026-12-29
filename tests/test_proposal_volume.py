@@ -186,6 +186,74 @@ class ProposalVolumeTests(unittest.TestCase):
         self.assertIsNone(c["proposal_volume"]["floor"])
         self.assertIsNone(d["proposal_volume"]["secondary"])
 
+    def test_shortfall_and_stop_survive_a_volume_only_recovery_and_restart(self):
+        for side in ("primary", "secondary"):
+            with self.subTest(side=side):
+                data = restored(times=(-3, -2, -1, 0))
+                first, stopped, _, last = data["snapshots"]
+                for pair in (first, stopped):
+                    for name in ("primary", "secondary"):
+                        pair[name]["quotes"][1]["price"] = 35 if name == side else 35.1
+                    readings(pair, 10, 10)
+                first[side]["quotes"][1]["session_volume"] = 9
+                readings(last, 10, 10)
+                prefix = self.review({**data, "snapshots": [first, stopped]})
+                full = self.review(data, prefix["risk_id"])
+                self.assertEqual(full["reviews"][:2], prefix["reviews"])
+                first, stopped, absent, cleared = full["reviews"]
+                self.restricted(first, side + "_volume_shortfall")
+                self.assertEqual(first["proposal_reasons"], [
+                    _OTHER["ticker"] + "/" + side + "_volume_shortfall",
+                    _OTHER["ticker"] + "/" + side + "_stop_reached",
+                ])
+                self.assertEqual(stopped[side]["proposal"]["check"], "stop_reached")
+                self.assertEqual(stopped["joint_quantity"], 0)
+                self.restricted(absent, side + "_volume_missing")
+                self.assertEqual(cleared["joint_quantity"], 10)
+
+    def test_disputed_prices_keep_the_warning_and_the_new_feed_high(self):
+        data = restored(times=(-5, -4, -3, -2, -1, 0))
+        del data["proposal"]["entry_history"]
+        first, disputed, _, lower, enough, _ = data["snapshots"]
+        for pair in (first, disputed):
+            pair["secondary"]["quotes"][1]["price"] = 42
+        readings(first, 2, 10)
+        readings(disputed, 15, 10)
+        readings(lower, 14, 10)
+        readings(enough, 15, 10)
+        a, b, c, d, e, f = self.review(data)["reviews"]
+        self.restricted(a, "primary_volume_shortfall")
+        self.restricted(a, "discrepancy")
+        self.restricted(b, "discrepancy")
+        self.restricted(c, "primary_volume_missing")
+        self.restricted(d, "primary_volume_regressed")
+        self.assertEqual(e["joint_quantity"], 10)
+        self.assertEqual(f["joint_quantity"], 10)
+        self.assertNotIn("proposal_volume", f)
+
+    def test_a_stop_on_the_other_feed_preserves_the_warning_in_local_units(self):
+        for venue in ("uk", "japan", "india", "us"):
+            with self.subTest(venue=venue):
+                evidence = self.path.with_name(venue + "-evidence.json")
+                book = self.path.with_name(venue + "-book.json")
+                write_evidence_demo(evidence, venue)
+                write_risk_demo(book, venue, sizing=True)
+                data = json.loads(book.read_bytes())
+                self.market = load_evidence(evidence, date.fromisoformat(data["session"])).market()
+                first, second, _ = data["snapshots"]
+                for pair in (first, second):
+                    pair["primary"]["quotes"][1]["price"] = data["proposal"]["stop"]
+                    pair["secondary"]["quotes"][1]["price"] = 35.5 / pair["secondary"]["unit_scale"]
+                readings(first, 200, 199)
+                readings(second, 200, 200)
+                a, b, c = self.review(data)["reviews"]
+                ticker = data["proposal"]["ticker"]
+                self.assertEqual(a["proposal_reasons"], [ticker + "/secondary_volume_shortfall",
+                                                        ticker + "/primary_stop_reached"])
+                self.assertEqual(b["joint_quantity"], 0)
+                self.assertEqual(c["proposal_reasons"], [ticker + "/secondary_volume_missing"])
+                self.assertIsNone(c["joint_quantity"])
+
     def test_only_the_valid_feed_advances_its_own_minimum(self):
         for valid, damaged in (("primary", "secondary"), ("secondary", "primary")):
             with self.subTest(valid=valid):

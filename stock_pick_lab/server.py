@@ -388,6 +388,7 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
                 """Compare one shared budget across historical swing and positional offers.
 
                 Inspect continuous, paused and restarted paths under both charges and adverse stops.
+                Read boundary for feedback changes and later for the change from carried equity.
                 Check warmup, missing dates, completed sales and drawdown before comparing results.
                 Compare decision_id and cash_review_id, then read paired_daily_pp for uncertainty.
                 The frozen comparison cannot change a pick, promote a model or place an order.

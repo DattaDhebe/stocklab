@@ -710,6 +710,16 @@ shortfall. Without an approval minimum or an outstanding volume
 warning, the count remains optional. Replaying the complete book
 after a restart restores the same checks.
 
+A warning can coincide with a price refusal. Suppose a 10-share
+proposal has a stop of 35. If the primary feed reports nine shares
+at 35 and the two prices agree within tolerance, `proposal_reasons`
+includes both `primary_volume_shortfall` and `primary_stop_reached`.
+Even if the next count rises to 15, a disputed price or a price at
+or below the stop on either feed keeps the warning open. The count
+of 15 still raises that feed's minimum. When both prices are fresh,
+within tolerance and above the stop, the primary feed must report at
+least 15 shares again. Omitting its count leaves sizing unavailable.
+
 ## Verify a restart
 
 StockLab reads the paper account again before returning its review. If a

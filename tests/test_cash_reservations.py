@@ -10,6 +10,7 @@ from fractions import Fraction
 from importlib.util import find_spec
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 from stock_pick_lab.cash_reservations import (
     Offer,
@@ -22,6 +23,7 @@ from stock_pick_lab.cash_reservations import (
 from stock_pick_lab.economics import _terms
 from stock_pick_lab.horizon_funding import FundingOptions
 from stock_pick_lab.paired_replay import _plans
+from stock_pick_lab.reservation_paths import Boundary, session_sharpe
 from tests import test_horizon_replay
 from tests.test_evidence import fixture
 from tests.test_horizon_funding import market, offer
@@ -75,6 +77,12 @@ class DecisionTests(unittest.TestCase):
     def test_fractional_changes_preserve_subcent_ties(self):
         delta = Fraction(1, 10**39)
         self.assertEqual(_feedback([(delta, delta * 2)] + [(0, 0)] * 89), (delta, delta))
+
+    def test_zero_variation_and_nonannualized_returns_include_idle_intervals(self):
+        self.assertIsNone(session_sharpe(100, []))
+        self.assertIsNone(session_sharpe(100, [10, 11]))
+        self.assertAlmostEqual(session_sharpe(100, [10, 0, -11]), 0.)
+        self.assertAlmostEqual(session_sharpe(100, [10, 0, 0]), 1 / 3**.5)
 
 
 class SharedReservationsTests(unittest.TestCase):
@@ -169,8 +177,11 @@ class SharedReservationsTests(unittest.TestCase):
         self.assertEqual(whole["last_decisions"][1]["quality"]["swing"]["protected"], 0.)
         self.assertEqual(whole["last_decisions"][2]["quality"]["swing"]["protected"], 0.)
         self.assertNotEqual(whole["last_decisions"][3]["quality"]["swing"]["protected"], 0.)
-        self.assertEqual(windows["restart"]["last_decisions"][0], whole["last_decisions"][3])
-        self.assertEqual(windows["paused"]["last_decisions"][-1], whole["last_decisions"][3])
+        after = windows["paused"]["last_decisions"][-1]
+        self.assertEqual(windows["restart"]["last_decisions"][0], after)
+        self.assertEqual(after["quality"]["swing"]["protected"], 0.)
+        self.assertEqual(after["offers"], whole["last_decisions"][3]["offers"])
+        self.assertNotEqual(after["quality"], whole["last_decisions"][3]["quality"])
         self.assertTrue(report["synthetic"])
         self.assertEqual(report["context"]["exchange"], "XNAS")
         self.assertFalse(report["verified_accuracy"] or report["automatic_promotion"] or report["trading_authority"])
@@ -190,7 +201,88 @@ class SharedReservationsTests(unittest.TestCase):
             self.assertEqual(result["complete"], not lost)
             self.assertEqual(result["return_pct"] is None, lost)
             self.assertEqual(result["edge_vs_largest_pp"] is None, lost)
-        self.assertIsNone(report["windows"]["restart"]["last_decisions"][0]["quality"]["swing"]["protected"])
+        for name in ("paused", "restart"):
+            self.assertEqual(report["windows"][name]["last_decisions"][-1]["quality"]["swing"]["protected"], 0.)
+        self.assertIsNone(report["windows"]["continuous"]["last_decisions"][-1]["quality"]["swing"]["protected"])
+        changed = report["boundary"]["pause"]["rules"]["switch"]
+        self.assertEqual(changed, {"choice_changes": 0, "reason_changes": 1})
+
+    def test_marked_inventory_is_not_a_new_purchase_or_an_extra_gain_after_cutoff(self):
+        r = self.run_book({252: {}, 342: self.proposals(342), 344: self.proposals(344), 347: self.proposals(347)})
+        self.assertEqual(r["method"], "prior-equity-v2")
+        boundary = r["boundary"]
+        self.assertEqual(boundary["start"], str(self.days[344]))
+        self.assertEqual((boundary["scheduled_dates"], boundary["comparison_dates"]), (2, 2))
+        self.assertEqual(boundary["pause"]["score_changes"], {"swing": 2, "positional": 2})
+        self.assertEqual(boundary["reset"]["score_changes"], {"swing": 0, "positional": 0})
+        self.assertEqual(boundary["matched_prefix_sessions"], 90)
+        for group in ("costs", "adverse_costs"):
+            for fees in ("normal", "doubled"):
+                full, paused, restart = [r["windows"][name][group][fees]["accounts"]["largest"]
+                                         for name in ("continuous", "paused", "restart")]
+                later = full["later"]
+                self.assertEqual((later["positions"], later["pending"], later["purchases"], later["sales"]),
+                                 (1, 0, 0, 1))
+                self.assertLess(later["starting_equity"], 100000)
+                self.assertAlmostEqual(later["starting_equity"] + later["net_change"], full["ending_cash"])
+                self.assertNotEqual(later["net_change"], full["sales"]["net_pnl"])
+                self.assertEqual(full["net_without_best_issuer"], 0.)
+                self.assertIsNotNone(full["session_sharpe"])
+                self.assertEqual(paused["later"], restart["later"])
+                self.assertEqual(restart["later"]["purchases"], 1)
+                self.assertEqual(restart["later"]["return_pct"], restart["return_pct"])
+
+    def test_reset_recovers_after_prior_reference_failure_only_once_90_new_marks_exist(self):
+        raw = fixture(count=530)
+        raw["bars"][2 * 254]["received_at"] = raw["sessions"][255]["open"]
+        self.view = market(raw)
+        self.days = tuple(self.view.evidence._source.calendar)
+        self.terms = {k: _terms(self.view, None, 100000, n) for n, k in enumerate(("normal", "doubled"), 1)}
+        # This first offer fits entirely before the split and therefore reaches all reference books.
+        schedule = {i: self.proposals(i) for i in (252, 343, 348, 432, 433)}
+        r = self.run_book(schedule, split=343)
+        paused = r["windows"]["paused"]["last_decisions"]
+        reset = r["windows"]["restart"]["last_decisions"]
+        self.assertEqual(reset[0], paused[1])
+        self.assertIsNone(reset[-2]["quality"]["swing"]["net"])
+        self.assertEqual(reset[-2]["reasons"]["switch"], "missing_reference")
+        self.assertIsNone(paused[-1]["quality"]["swing"]["net"])
+        self.assertIsNotNone(reset[-1]["quality"]["swing"]["net"])
+        changes = r["boundary"]["reset"]
+        self.assertEqual(changes["score_changes"], {"swing": 1, "positional": 1})
+        self.assertEqual(changes["rules"]["return_switch"]["choice_changes"], 1)
+
+    def test_mismatched_ledger_before_first_skipped_offer_blocks_the_comparison(self):
+        def mismatch(boundary, sessions, whole, paused):
+            books = list(paused)
+            books[-1].stop(self.days[341], "missing_signal")
+            original(boundary, sessions, whole, books)
+
+        original = Boundary.match_prefix
+        with (patch.object(Boundary, "match_prefix", mismatch),
+              self.assertRaisesRegex(ValueError, "before the pause")):
+            self.run_book({252: {}, 342: self.proposals(342), 344: self.proposals(344)})
+
+    def test_pending_order_at_cutoff_counts_the_fill_against_an_earlier_reservation(self):
+        r = self.run_book({252: {}, 343: self.proposals(343), 344: self.proposals(344)})
+        full = r["windows"]["continuous"]["costs"]["normal"]["accounts"]["largest"]
+        after = full["later"]
+        self.assertEqual((after["pending"], after["positions"], after["reservations"]), (1, 0, 0))
+        self.assertEqual((after["purchases"], after["unfilled"], after["sales"]), (1, 0, 1))
+        self.assertEqual(after["net_change"], full["sales"]["net_pnl"])
+
+    def test_post_cutoff_results_wait_for_the_full_window_and_known_opening_balance(self):
+        schedule = {252: {}, 342: self.proposals(342), 344: self.proposals(344)}
+        clipped = self.run_book(schedule, view=market(fixture(count=439), cutoff=343))
+        self.assertIsNone(clipped["windows"]["continuous"]["costs"]["normal"]["accounts"]["largest"]["later"])
+        self.assertEqual(clipped["boundary"]["observed_dates"], 0)
+        missing = self.run_book(schedule, view=market(fixture(count=439), cutoff=345))
+        row = missing["windows"]["continuous"]["costs"]["normal"]["accounts"]["largest"]
+        for k in ("session_sharpe", "net_without_best_issuer"):
+            self.assertIsNone(row[k])
+        self.assertIsNone(row["later"]["net_change"])
+        self.assertIsNone(row["later"]["return_pct"])
+        self.assertEqual(missing["boundary"]["observed_dates"], 1)
 
     def test_a_short_calendar_and_unreleased_tail_cannot_be_reported_as_cash_returns(self):
         signals = {252: {}, 342: self.proposals(342)}
@@ -245,6 +337,10 @@ class ReservationInterfaceTests(unittest.TestCase):
         altered["cash_reservations"]["windows"]["continuous"]["competing_dates"] += 1
         with self.assertRaises(ValueError):
             checked_reservations(altered)
+        altered = deepcopy(full)
+        altered["cash_reservations"]["boundary"]["observed_dates"] += 1
+        with self.assertRaises(ValueError):
+            checked_reservations(altered)
 
     @unittest.skipUnless(find_spec("mcp"), "Install mcp")
     def test_mcp_uses_the_same_fixed_review_without_arguments(self):
@@ -265,6 +361,7 @@ class ReservationInterfaceTests(unittest.TestCase):
                 self.assertTrue(tool.annotations.readOnlyHint)
                 self.assertFalse(tool.annotations.openWorldHint)
                 self.assertIn("comparison_dates", json.dumps(tool.outputSchema))
+                self.assertIn("choice_changes", json.dumps(tool.outputSchema))
                 result = await client.call_tool(tool.name, {})
                 self.assertFalse(result.isError)
                 self.assertEqual(result.structuredContent, expected)

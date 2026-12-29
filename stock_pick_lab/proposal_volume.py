@@ -1,5 +1,7 @@
 """Cross-check cumulative share counts for a single proposed paper position."""
 
+from decimal import Decimal
+
 from .entry_history import _instant, session_volume
 from .evidence import _require
 
@@ -13,6 +15,7 @@ class ProposalVolume:
         self.ticker = proposal["ticker"]
         self.issuer = proposal["issuer"]
         self.requested = proposal["quantity"]
+        self.stop = proposal["stop"]
         self.active = history is not None and history.has_approval_quote
         volumes = []
         if self.active:
@@ -59,10 +62,13 @@ class ProposalVolume:
             plain[side] = {**snapshot[side], "quotes": clean}
         return plain, readings
 
-    def check(self, events, readings, diagnostics, reasons):
+    def check(self, row, events, readings, diagnostics, reasons):
         if not (self.active or readings or self.pending or self.shortages or self.unconfirmed):
             return
         result = diagnostics["proposal_volume"] = {"floor": self.floor, "approvals": self.count}
+        start = len(reasons)
+        usable = row["status"] == "within_tolerance"
+        stopped, recovered = [], []
         if self.shortages or self.unconfirmed:
             result.update(shortage_floor=self.shortage_floor, shortages=self.shortages)
         if self.unconfirmed:
@@ -76,8 +82,13 @@ class ProposalVolume:
             if event is not None and self.shortage_through and (event, "") <= self.shortage_through:
                 reasons.append(f"{self.ticker}/{side}_volume_stale")
                 result[side] = None
+                usable = False
                 continue
             fresh = event is not None and (self.consumed is None or (event, "") > self.consumed)
+            if not fresh:
+                usable = False
+            elif row["status"] == "within_tolerance" and Decimal(row[side]["price"]) <= self.stop:
+                stopped.append(side)
             if current is not None and current < self.requested:
                 issue = "shortfall"
             elif current is None and (self.minimum is not None or side in self.pending):
@@ -87,8 +98,14 @@ class ProposalVolume:
             else:
                 if fresh and current is not None:
                     self.previous[side] = current
-                    self.pending.discard(side)
+                    recovered.append(side)
                 continue
             if fresh and current is not None:
                 self.pending.add(side)
             reasons.append(f"{self.ticker}/{side}_volume_{issue}")
+        # A disputed or stopped quote can raise a feed's minimum, but it
+        # cannot stand in for a fresh reading when the price becomes usable.
+        if usable and not stopped:
+            self.pending.difference_update(recovered)
+        if len(reasons) > start:
+            reasons.extend(f"{self.ticker}/{side}_stop_reached" for side in stopped)

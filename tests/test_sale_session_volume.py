@@ -60,6 +60,32 @@ class SaleSessionVolumeTests(unittest.TestCase):
         self.assertEqual(self.case.audit(), report)
         self.assertEqual(self.case.audit(limit=0)["review_id"], report["review_id"])
 
+    def test_sale_reusing_a_consumed_trade_cannot_raise_another_lots_volume_floor(self):
+        _, fill, _ = self.closed()
+        event = {k: fill[k] for k in ("lot_id", "entry_id", "opened_at", "issuer", "ticker",
+                                      "quantity", "price", "received_at")}
+        event.update(id="review", kind="hold", event_at=fill["print_at"])
+        self.book["holding_events"] = [event]
+        self.assertEqual(self.row("B")["reason"], "holding_clock")
+        self.assertEqual(self.row()["purchase_volume"]["floor"], 80)
+        self.assertEqual(self.case.audit()["price"]["completed"], 1)
+        event["event_at"] = stamp(fill["print_at"], microseconds=-1)
+        self.assertEqual(self.row("B")["status"], "completed")
+        self.assertEqual(self.row()["purchase_volume"]["floor"], 120)
+
+    def test_a_later_check_cannot_use_an_older_trade_and_then_allow_a_new_sale(self):
+        self.case.fill["session_volume"] = 125
+        short = self.hold_short()
+        at = stamp(short["event_at"], microseconds=1)
+        event = self.case.holding_event(event_at=at, received_at=at, price="100")
+        self.case.unavailable("holding_clock")
+        event["event_at"] = stamp(short["event_at"], microseconds=-1)
+        self.assertEqual(self.case.audit()["economic"]["completed"], 1)
+        retry = dict(event, id="again", kind="unfilled_exit", received_at=short["received_at"],
+                     event_at=stamp(event["event_at"], microseconds=-1))
+        self.book["holding_events"].append(retry)
+        self.case.unavailable("holding_clock")
+
     def test_print_volume_is_separate_and_session_counts_remain_optional(self):
         _, fill, _ = self.closed(volume=None)
         fill["volume"] = 175

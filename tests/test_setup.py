@@ -1,8 +1,12 @@
 import json
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
 from pathlib import Path
+from unittest.mock import patch
 
+from stock_pick_lab.__main__ import main
 from stock_pick_lab.setup import _LEGACY_RULE, AGENTS, RULE, setup, setup_skill
 
 # An installed project rule from before the optional paper account review.
@@ -79,7 +83,6 @@ class SetupTests(unittest.TestCase):
     def test_non_regular_file_rejected_without_symlink_privileges(self):
         from stat import FILE_ATTRIBUTE_REPARSE_POINT
         from types import SimpleNamespace
-        from unittest.mock import patch
 
         from stock_pick_lab.setup import _read
         info = SimpleNamespace(st_mode=0o100600, st_file_attributes=FILE_ATTRIBUTE_REPARSE_POINT)
@@ -110,6 +113,42 @@ class SetupTests(unittest.TestCase):
                 setup(self.root, agent, undo=True, apply=True)
                 self.assertFalse(path.exists())
                 self.assertFalse(setup(self.root, agent, undo=True, apply=True)["applied"])
+
+    def test_cli_refuses_unverified_setup_and_keeps_later_edits(self):
+        from stock_pick_lab.setup import _write
+
+        def concurrent_edit(path, before, after):
+            _write(path, before, after)
+            path.write_bytes(b"Edited in another window")
+
+        for install, flags in ((setup, []), (setup_skill, ["--skill"])):
+            for undo in (False, True):
+                with self.subTest(skill=bool(flags), undo=undo):
+                    project = self.root / f"{install.__name__}-{undo}"
+                    project.mkdir()
+                    target = Path(install(project, "claude", apply=undo)["path"])
+                    args = ["stocklab", "setup", "--project", str(project), "--agent", "claude", "--apply", *flags]
+                    if undo:
+                        args.append("--undo")
+                    out, err = StringIO(), StringIO()
+                    with (patch("stock_pick_lab.setup._write", side_effect=concurrent_edit),
+                          patch("sys.argv", args), redirect_stdout(out), redirect_stderr(err)):
+                        status = main()
+                    self.assertEqual(status, 2)
+                    self.assertEqual(out.getvalue(), "")
+                    self.assertIn("Preview again", json.loads(err.getvalue())["error"])
+                    self.assertNotIn("Edited in another window", err.getvalue())
+                    self.assertEqual(target.read_bytes(), b"Edited in another window")
+
+    def test_preview_and_repeat_detect_changed_instructions_on_readback(self):
+        for install in (setup, setup_skill):
+            installed = install(self.root, "codex", apply=True)
+            content = Path(installed["path"]).read_bytes().decode("utf-8")
+            for apply in (False, True):
+                with (self.subTest(install=install.__name__, apply=apply),
+                      patch("stock_pick_lab.setup._read", side_effect=[content, None]),
+                      self.assertRaisesRegex(ValueError, "Preview again")):
+                    install(self.root, "codex", apply=apply)
 
     def test_original_bytes_including_crlf_and_empty_file(self):
         for original in (b"", b"x", b"x\n", b"a\r\nb", b"x\r\n", "मराठी".encode()):

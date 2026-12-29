@@ -1906,6 +1906,18 @@ class ReservationSales(_Fields):
     profit_factor: float | None
 
 
+class LaterAccount(_Fields):
+    starting_equity: float
+    positions: int
+    pending: int
+    reservations: int
+    unfilled: int
+    purchases: int
+    sales: int
+    net_change: float | None
+    return_pct: float | None
+
+
 class ReservationAccount(_Fields):
     complete: bool
     halt: dict | None
@@ -1927,6 +1939,9 @@ class ReservationAccount(_Fields):
     turnover_pct: float | None
     ledger_id: str
     sales: ReservationSales
+    later: LaterAccount | None
+    session_sharpe: float | None
+    net_without_best_issuer: float | None
     chosen: dict[str, int]
     edge_vs_largest_pp: float | None
     paired_daily_pp: CashUncertainty | None
@@ -1956,6 +1971,26 @@ class ReservationWindow(_Fields):
     adverse_costs: dict[str, ReservationScenario]
 
 
+class SelectionChanges(_Fields):
+    choice_changes: int
+    reason_changes: int
+
+
+class FeedbackChanges(_Fields):
+    score_changes: dict[str, int]
+    rules: dict[str, SelectionChanges]
+
+
+class ReservationBoundary(_Fields):
+    start: str | None
+    scheduled_dates: int
+    observed_dates: int
+    comparison_dates: int
+    matched_prefix_sessions: int
+    pause: FeedbackChanges
+    reset: FeedbackChanges
+
+
 class CashReservations(_Fields):
     kind: Literal["cash_reservations"]
     context: Context
@@ -1964,7 +1999,8 @@ class CashReservations(_Fields):
     notice_mode: str
     notice_count: int
     notice_id: str
-    method: Literal["prior-equity-v1"]
+    method: Literal["prior-equity-v2"]
+    boundary: ReservationBoundary
     challenger: Literal["two_stage", "participation"]
     cash_review_id: str
     initial_capital: float

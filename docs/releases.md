@@ -34,6 +34,13 @@ for deciding between swing and positional offers. Use
 `--cash-reservations`, `--reservation-summary` and the read-only
 `review_cash_reservations()` tool. The order dashboard shows how
 capital limits affect each rule under both fee assumptions.
+The `prior-equity-v2` replay pauses reference purchases alongside
+funded orders and distinguishes changes in selection from changes
+in available cash. For earlier comparisons, keep the original build.
+Version 3 [sale reviews](sales.md#check-a-restored-holding) can now
+check retained holds and refused exits. A disputed or stopped price
+cannot clear an earlier shortage. Agent setup checks the saved rule
+or skill again before reporting success.
 [Paper sale checks](sale_chain.md) accept dated holding shortages.
 [Intraday replay](intraday.md) checks the sizing print and completed
 bars through the wait for a delayed purchase.

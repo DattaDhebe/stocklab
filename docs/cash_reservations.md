@@ -109,19 +109,65 @@ score unavailable. Idle cash earns zero.
 
 ## Compare carrying positions with starting over
 
-The three windows use the same forecast and reference history.
+The three windows receive the same frozen forecasts. Each has its
+own simulated accounts for scoring the two horizons. This distinction
+matters when a skipped order would have changed the next decision.
 
 * **Continuous** keeps every eligible signal and carries holdings,
   cash and drawdown limits across `--release-before`.
 * **Paused** withholds pre-cutoff offers whose 90-session window
   reaches or crosses the cutoff. Existing positions continue to be
-  valued and can exit. Cash and protections carry forward.
+  valued and can exit. Cash and protections carry forward. The pause
+  applies to the reference accounts too. Missing offers on deliberately
+  excluded dates cannot spoil their scores.
 * **Restart** opens a fresh account at the first scheduled signal
-  on or after the cutoff. Prior reference history remains available.
+  on or after the cutoff. Its reference accounts inherit the paused
+  path's last 90 changes through the preceding close and then start
+  with fresh capital. Missing changes remain unknown until they roll
+  out of the window. Restarting never repairs an earlier observation.
 
-Compare continuous with paused to examine the cost of stepping aside.
-The restart covers a shorter date range. Its total return cannot
-isolate the effect of resetting capital on its own.
+The method `prior-equity-v2` separates these histories. Earlier
+development builds used `prior-equity-v1` with one continuous history
+for all three paths. Keep the original environment for those results.
+Changing the reference policy can change every later choice.
+
+### What changed after the cutoff?
+
+Use `boundary.start` to find the first common later signal. Compare
+`scheduled_dates`, `observed_dates` and `comparison_dates`. The last
+count includes only dates when the offers could be compared, including
+dates when neither offer was positive. The replay checks that earlier
+funded and reference ledgers agree before the paths diverge. See
+`matched_prefix_sessions` for the length of this shared history.
+
+* `boundary.pause` compares continuous trading with a pause.
+* `boundary.reset` compares a pause with a fresh start.
+
+In each pair, `score_changes` counts dates when a horizon's net or
+protected score changed, including a change in availability. For
+`veto`, `switch` and `return_switch`, check `choice_changes` and
+`reason_changes` separately. Switching from swing to positional keeps
+the reason `selected`. Two abstentions can instead have different
+reasons. A rule can lack a positive offer (`no_offer`), lack a needed
+reference (`missing_reference`) or reject all the scores it checked
+(`nonpositive`). The counts can overlap. Do not add them together.
+
+Compare the same dates using each account's `later` section. A position
+worth 1,100 at the previous close that cost 1,000 and sells for 1,150
+after fees contributes 50 to the later change in equity. Its full sale
+profit is 150. Counting all 150 again would credit the earlier gain
+twice. The calculation includes changes in all other holdings and cash.
+`positions` and `pending` describe the opening inventory. Reservations,
+unfilled orders, purchases and sales count events from the first common
+session onward, so a pending order can fill without a new reservation.
+
+`later.return_pct` divides the change by `starting_equity`. The section
+is `null` if there is no observed common start
+or the account already lost its valuation. An incomplete path can show
+observed events, but its net change and return remain unavailable.
+Return differences reflect the combined effect of cash, positions,
+drawdown limits and feedback. A restart covers fewer dates, so compare
+full-period totals only between continuous and paused accounts.
 
 ## Read coverage before returns
 
@@ -143,6 +189,14 @@ interval, mean net cash, profit factor, turnover, exposure, maximum
 drawdown and excess against the index. Observed sales remain a partial
 sample when marks are missing. Overlapping trades can make a simple
 win interval look too narrow.
+
+For a complete account, `session_sharpe` divides mean session return
+by its sample standard deviation, with zero interest and idle sessions
+included. It uses changes between closes without assuming an annual
+session count. An estimate needs two intervals and nonzero variation.
+`net_without_best_issuer` removes the highest contributing issuer across
+all its listings without reinvesting. It is unavailable without sales.
+If every issuer lost money, this removes the smallest loss.
 
 `edge_vs_largest_pp` compares total returns with Largest in percentage
 points. `paired_daily_pp` compares daily changes divided by initial

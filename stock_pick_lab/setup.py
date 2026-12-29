@@ -117,6 +117,16 @@ def _write(path: Path, before: str | None, after: str | None) -> None:
         temp.unlink(missing_ok=True)
 
 
+def _execute_plan(path: Path, before: str | None, after: str | None, apply: bool) -> bool:
+    """Apply only on request and reject a stale preview or a failed readback."""
+    if apply and before != after:
+        _write(path, before, after)
+    current = _read(path)
+    if current != (after if apply else before):
+        raise ValueError("Instructions changed during setup. Preview again.")
+    return current == after
+
+
 def setup(project: Path, agent: str, apply: bool = False, undo: bool = False) -> dict:
     """Return a JSON-ready plan. Only --apply writes a change."""
     if agent not in AGENTS:
@@ -130,14 +140,13 @@ def setup(project: Path, agent: str, apply: bool = False, undo: bool = False) ->
     action = "unchanged"
     if changed:
         action = "remove" if undo else "update" if _MARKER in (before or "") else "add"
-        if apply:
-            _write(path, before, after)
+    verified = _execute_plan(path, before, after, apply)
     return {
         "agent": agent,
         "path": str(path),
         "action": action,
         "applied": apply and changed,
-        "verified": _read(path) == after,
+        "verified": verified,
         "rule": RULE,
     }
 
@@ -157,8 +166,7 @@ def setup_skill(project: Path, agent: str, apply: bool = False, undo: bool = Fal
         raise ValueError("Skill differs from this package. Review it manually.")
     after = None if undo else content
     changed = before != after
-    if apply and changed:
-        _write(path, before, after)
+    verified = _execute_plan(path, before, after, apply)
     return {"agent": agent, "path": str(path), "action": ("remove" if undo else "add")
             if changed else "unchanged", "applied": apply and changed,
-            "verified": _read(path) == after, "skill": content}
+            "verified": verified, "skill": content}

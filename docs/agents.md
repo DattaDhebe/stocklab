@@ -569,7 +569,10 @@ matches the underlying forecast review. Ask the following.
 > offers? Compare the largest net estimate with the best estimate per
 > session and both single-horizon accounts. Did using only the prior
 > 90 sessions change the choice? Check costs, drawdown, unresolved
-> exits and idle dates. Repeat at doubled fees and under adverse stops.
+> exits and idle dates. Use `boundary` to count how many choices and
+> refusal reasons changed after a pause or restart. Use `later` for
+> returns over the same dates and check for carried positions.
+> Repeat at doubled fees and under adverse stops.
 > If coverage is insufficient, explain what was missing.
 
 For a [cash comparison using market participation](participation_cash.md),
@@ -867,7 +870,9 @@ stock-pick-lab setup --agent codex --skill --apply
 stock-pick-lab setup --agent codex --skill
 ```
 
-After application, expect `verified: true` and an `unchanged` action on the last preview. The installer refuses to overwrite different instructions. For removal, use the same commands with `--undo`. Only apply the removal after reviewing its preview.
+After application, expect `verified: true` and an `unchanged` action on the last preview. Verification checks the project file. Use the [connection check](#3-check-the-connection) to confirm that your agent can call the tools.
+
+Setup checks both rules and skills again before returning. If it detects a change during a preview or the saved file differs from the requested result, the command exits with code 2. Review the file and preview again before retrying. The installer refuses to overwrite a modified skill. For removal, use the same commands with `--undo`. Only apply the removal after reviewing its preview.
 
 ## Remove the integration
 

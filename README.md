@@ -56,7 +56,7 @@ Open **openings.html**. In this fictional UK example the median first-session ex
 
 **Was the top pick too optimistic?** Imagine forecasts of $6 and $2 for two orders that actually earned $0 and $8. The average forecast was exactly right, yet the model overstated its first choice by $6. [Check the first choice against the pool](docs/two_stage_cash.md#did-the-first-choice-beat-the-pool) under both fee schedules. The dashboard keeps refused orders and unresolved sales visible.
 
-**Which pick gets the cash?** A swing position can leave too little cash for a longer holding. [Compare ten ways to choose between them](docs/cash_reservations.md). Carry positions across the research cutoff, pause new offers or start again. The chart puts returns beside drawdown, costs and the number of decisions with usable forecasts.
+**Which pick gets the cash?** A swing position can leave too little cash for a longer holding. [Compare ten ways to choose between them](docs/cash_reservations.md). Carry positions across a cutoff, pause new offers or start again. See how often picks change, how many orders fill and how returns compare over the same dates.
 
 These experiments require the **0.3.0.dev0 source checkout**. The v0.2.0 wheel and offline challenge above cover the published release. Keep each existing study with its original installation. From this checkout in a separate Python 3.11+ virtual environment, run the following in PowerShell with a fresh output directory.
 

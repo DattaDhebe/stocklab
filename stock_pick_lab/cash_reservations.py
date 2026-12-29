@@ -11,6 +11,7 @@ from .evidence import _require
 from .horizon_account import Account
 from .horizon_account_metrics import _value
 from .horizon_funding import _check_signals, _notices
+from .reservation_paths import Boundary, Opening, feedback_reasons, session_sharpe
 from .validation import _digest, paired_uncertainty
 
 _LENGTH = {"swing": 15, "positional": 90}
@@ -125,7 +126,7 @@ class _History:
             self.changes[h].append(tuple(changes) if len(changes) == 2 else None)
 
 
-def _account_row(book, due, index, chosen, changes, control, initial):
+def _account_row(book, due, index, chosen, changes, control, initial, opening):
     result = book.report(due, index)
     fields = ("complete", "halt", "last_valued", "considered", "reserved", "reasons", "unfilled",
               "open_positions", "pending_orders", "unresolved", "drawdown_suspension", "ending_cash",
@@ -135,6 +136,9 @@ def _account_row(book, due, index, chosen, changes, control, initial):
                    "mean_net_pnl", "profit_factor")
     row = {k: result[k] for k in fields}
     row["sales"] = {k: result["sales"][k] for k in sale_fields}
+    row["net_without_best_issuer"] = result["sales"]["net_without_best_issuer"] if result["complete"] else None
+    row["session_sharpe"] = session_sharpe(initial, changes) if result["complete"] else None
+    row["later"] = opening.report(book, result["complete"]) if opening else None
     row["chosen"] = {h: chosen[h] for h in _LENGTH}
     row["edge_vs_largest_pp"] = row["paired_daily_pp"] = None
     if result["complete"] and control is not None:
@@ -155,12 +159,13 @@ class _Path:
                                       for p in _POLICIES}
                       for group, adverse in (("costs", False), ("adverse_costs", True)) for cost in _COSTS}
         self.changes = {book: [] for books in self.cases.values() for book in books.values()}
+        self.openings = {}
         self.bench = {k: replace(v, benchmark_gross=initial) if v.charges else v for k, v in terms.items()}
         self.opening = self.last = self.through = None
         self.gap = False
         self.decisions, self.details = [], deque(maxlen=limit)
 
-    def step(self, i, view, period, decision, cache):
+    def step(self, i, view, period, decision, cache, boundary):
         if self.first is None or i < self.first:
             return
         self.through = view.as_of
@@ -188,6 +193,8 @@ class _Path:
             self.details.append(detail)
         for (_, cost), books in self.cases.items():
             for name, book in books.items():
+                if i == boundary and not book.halt:
+                    self.openings[book] = Opening.capture(book)
                 previous = Fraction(book.equity)
                 book.close(view)
                 if i > self.first and not book.halt:
@@ -216,7 +223,8 @@ class _Path:
             result[group][cost] = {
                 "benchmark_return_pct": benchmark, "cash_return_pct": 0. if due and self.through == due else None,
                 "accounts": {p: _account_row(book, due, benchmark, self.chosen[p], self.changes[book],
-                                             control, Fraction(self.initial)) for p, book in books.items()}}
+                                             control, Fraction(self.initial), self.openings.get(book))
+                             for p, book in books.items()}}
         return result
 
 
@@ -233,6 +241,7 @@ def _decision(i, start, days, offers, quality):
         state = "comparison"
     picks = _policies(offers, quality) if state == "comparison" else {}
     detail = {"date": str(days[i]), "status": state, "through": str(days[i - 1]) if i > start else None,
+              "reasons": feedback_reasons(picks, offers, quality) if picks else {},
               "quality": {h: {k: _value(v) if v is not None else None
                               for k, v in zip(("net", "protected"), pair, strict=True)}
                           for h, pair in quality.items()},
@@ -267,7 +276,16 @@ def compare_reservations(market, days, schedule, terms, capital, split, challeng
                          initial, terms, notices, limit)
              for name, group, skipped in (("continuous", indexes, ()), ("paused", indexes, withheld),
                                           ("restart", later, ()))}
-    reference = _History(initial, terms, notices)
+    references = {k: _History(initial, terms, notices) for k in ("continuous", "paused")}
+    first_later = min(later, default=None)
+    divergence = min(withheld | later, default=None)
+    boundary = Boundary(days[first_later] if first_later is not None else None, len(later), _LENGTH)
+
+    def books(name):
+        yield from paths[name].changes
+        for group in references[name].books.values():
+            yield from group.values()
+
     if start is not None:
         for i in range(start, min(end + 1, len(_mature_sessions(market)), len(days))):
             view = market.at(i).market(market.min_turnover, selector=market.selector)
@@ -280,28 +298,45 @@ def compare_reservations(market, days, schedule, terms, capital, split, challeng
                     for p in methods.values():
                         _require(p.horizon == h and p.floor > 0, "Invalid first-choice offer")
                         _check_signals(view, [p.row])
-            decision = _decision(i, start, days, offers, reference.quality()) if i in indexes else None
-            # Score before any book is allowed to mark this session.
-            reference.mark(view, offers if i + _LOOKBACK < len(days) else {}, period, cache)
-            for path in paths.values():
-                path.step(i, view, period, decision, cache)
+            if i == divergence:
+                boundary.match_prefix(i - start, books("continuous"), books("paused"))
+            if i == first_later:
+                # Restart with the paused path's prior information, but no cash claims or holdings.
+                fresh = references["restart"] = _History(initial, terms, notices)
+                for h, history in references["paused"].changes.items():
+                    fresh.changes[h].extend(history)
+            decisions = {}
+            if i in indexes:
+                quality = {name: ref.quality() for name, ref in references.items()}
+                decisions = {name: _decision(i, start, days, offers, scores) for name, scores in quality.items()}
+                if i in later:
+                    boundary.record(decisions, quality)
+            # Freeze every decision before any book marks this session. A pause still permits exits.
+            for name, ref in references.items():
+                allow = i + _LOOKBACK < len(days) and i not in paths[name].paused
+                ref.mark(view, offers if allow else {}, period, cache)
+                paths[name].step(i, view, period, decisions.get(name), cache, first_later)
     for model in terms.values():
         model.check(market, None, capital)
     if notice_path:
         _require(_notices(market, notice_path) == (notice_rows, active), "Changed cash reservation notices")
     context = market.context()
-    result = {"kind": "cash_reservations", "method": "prior-equity-v1", "challenger": challenger,
+    result = {"kind": "cash_reservations", "method": "prior-equity-v2", "challenger": challenger,
               "context": context, "study_id": study_id, "notice_mode": notice_mode,
               "notice_count": len(notice_rows), "notice_id": _digest(notice_rows),
               "synthetic": context["data_kind"] == "synthetic_or_mixed" or panel_synthetic,
               "cash_review_id": review_id, "initial_capital": float(initial), "currency": market.evidence.currency,
               "split": str(split), "lookback": _LOOKBACK, "verified_accuracy": False, "automatic_promotion": False,
               "trading_authority": False, "shared_capital": True,
+              "boundary": boundary.row,
               "windows": {k: path.report(days) for k, path in paths.items()},
               "limitations": [
                   "Historical counterfactuals share dates. They cannot establish independent accuracy.",
                   "After 90 sessions the same frozen offers face separate capital, cost and stop scenarios.",
                   "Reference equity includes unsold holdings. Only prior marks affect the next decision.",
+                  "Restart inherits paused changes through the preceding close, then marks a fresh balance.",
+                  "Later net change uses starting equity, including any positions still held at the cutoff.",
+                  "Session Sharpe uses zero interest and is not annualized.",
                   "No forecast for a resized order. Failed funding never causes a replacement.",
                   "Each account uses the original decision vintage and rank allocation. No deferred exit retries.",
                   "Observed sales can omit exits. Missing signal dates withhold full account comparisons.",
@@ -315,7 +350,8 @@ def compare_reservations(market, days, schedule, terms, capital, split, challeng
 def checked_reservations(report):
     """Check the startup snapshot and its connection to the original forecast review."""
     row = report["cash_reservations"]
-    _require(isinstance(row, dict) and row.get("challenger") in ("two_stage", "participation")
+    _require(isinstance(row, dict) and row.get("method") == "prior-equity-v2"
+             and row.get("challenger") in ("two_stage", "participation")
              and row.get("cash_review_id") == report.get(row["challenger"] + "_cash", {}).get("review_id")
              and row.get("context") == report.get("context") and row.get("study_id") == report.get("study_id")
              and set(row.get("windows", {})) == {"continuous", "paused", "restart"}

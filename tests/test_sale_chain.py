@@ -133,6 +133,102 @@ class SaleChainTests(unittest.TestCase):
         del self.data["bars"][4]
         self.unavailable()
 
+    def holding_event(self, **changes):
+        row = {k: self.hold[k] for k in ("lot_id", "entry_id", "ticker", "issuer", "opened_at", "quantity")}
+        row.update(id="held-1", kind="hold", event_at=self.hold["bar_at"], price=self.hold["mark_price"],
+                   received_at=self.hold["received_at"])
+        row.update(changes)
+        self.book.setdefault("holding_events", []).append(row)
+        return row
+
+    def test_independent_hold_or_refusal_survives_both_restored_clocks(self):
+        sold = self.exit["filled_at"]
+        event = self.holding_event(price="101", received_at=stamp(sold, seconds=10))
+        for kind in ("hold", "unfilled_exit"):
+            event["kind"] = kind
+            for offset in (1, 0):
+                with self.subTest(kind=kind, offset=offset):
+                    event["event_at"] = stamp(sold, microseconds=offset)
+                    self.unavailable("holding_clock")
+            event["event_at"] = stamp(sold, microseconds=-1)
+            report = self.audit()
+            self.assertEqual(report["economic"]["wins"], 1)
+            self.assertEqual(report["chain"]["holding_events"], 1)
+            self.assertEqual(report["details"][0]["holding_events"], {"hold": int(kind == "hold"),
+                                                                    "unfilled_exit": int(kind == "unfilled_exit")})
+            self.assertNotIn(event["id"], str(report))
+            self.assertEqual(report["review_id"], self.audit(limit=0)["review_id"])
+        self.fill["received_at"] = stamp(event["received_at"], microseconds=-1)
+        self.unavailable("holding_clock")
+
+    def test_consumed_print_cannot_conflict_with_the_mark_or_be_used_for_a_shortage(self):
+        at = stamp(self.days[2]["close"], minutes=-1)
+        self.hold["bar_at"] = self.fill["previous_event_at"] = at
+        event = self.holding_event(price="105.00")
+        self.assertEqual(self.audit()["price"]["wins"], 1)
+        event["price"] = "104.9999999999999999999999"
+        self.unavailable("holding_mark")
+        event["price"] = "105"
+        self.hold["marked_at"] = stamp(event["received_at"], microseconds=-1)
+        self.unavailable("holding_mark")
+        self.hold["marked_at"] = event["received_at"]
+        shortage = {k: v for k, v in event.items() if k not in ("price", "kind")}
+        self.book["holding_shortages"] = [dict(shortage, id="short-1", session_volume=1)]
+        self.unavailable("holding_clock")
+        self.book["holding_shortages"][0]["event_at"] = stamp(at, seconds=1)
+        self.assertEqual(self.audit()["price"]["wins"], 1)
+
+    def test_retained_events_respect_receipt_cutoffs_and_do_not_close_open_lots(self):
+        self.book["holding_events"] = []
+        before, final = self.audit(2), self.audit()
+        event = self.holding_event(event_at=self.exit["filled_at"], price="101",
+                                   received_at=stamp(self.exit["received_at"], microseconds=1))
+        self.assertEqual(before, self.audit(2))
+        self.assertEqual(final, self.audit())
+        event.update(recovered_at=event["received_at"], received_at=self.exit["filled_at"])
+        self.assertEqual(final, self.audit())
+        event["recovered_at"] = self.exit["received_at"]
+        self.unavailable("holding_clock")
+        self.lot["exit"] = None
+        self.book["executions"] = []
+        self.unavailable("holding_mark")
+        self.hold.update(bar_at=event["event_at"], marked_at=event["received_at"],
+                         received_at=event["received_at"], mark_price=event["price"])
+        self.assertEqual(self.audit()["states"], {"open": 1})
+        self.hold["quantity"] = 3
+        self.unavailable("holding_mark")
+        self.hold["quantity"] = 2
+        self.hold["entry_id"] = "other"
+        self.unavailable("holding_unverified")
+        self.book["positions"] = []
+        self.assertEqual(self.audit()["states"], {"open": 1})
+        self.assertIsNone(self.audit()["economic"]["win_rate_pct"])
+
+    def test_hold_uses_original_listing_and_session_evidence(self):
+        event = self.holding_event()
+        for key, value in (("ticker", "XLON:007.A"), ("issuer", "another"), ("entry_id", "other"),
+                           ("opened_at", self.entry["filled_at"]), ("quantity", True), ("quantity", 1),
+                           ("event_at", self.entry["received_at"]), ("kind", "filled"), ("price", "104"),
+                           ("recovered_at", stamp(event["received_at"], seconds=-1)),
+                           ("event_at", stamp(event["received_at"], microseconds=1))):
+            with self.subTest(key=key, value=value):
+                self.book["holding_events"] = [dict(event, **{key: value})]
+                self.unavailable("holding_unverified")
+        self.book["holding_events"] = [event, dict(event, id="repeat")]
+        self.unavailable("holding_unverified")
+        self.book["holding_events"] = [event]
+        other = self.holding_event(id="earlier", event_at=self.days[1]["close"], received_at=self.days[1]["close"])
+        result = self.audit()
+        self.book["holding_events"].reverse()
+        self.assertEqual(self.audit(), result)
+        other["id"] = event["id"]
+        self.unavailable("holding_unverified")
+        other.update(id="unused", lot_id="unmatched")
+        self.assertEqual(self.audit()["chain"]["unmatched_holding_events"], 1)
+        self.book["holding_events"] = {}
+        with self.assertRaises(ValueError):
+            self.audit()
+
     def test_repeated_and_missing_records_cannot_be_replaced_by_a_summary(self):
         for group in ("executions", "positions"):
             saved = self.book[group]
@@ -257,6 +353,11 @@ class SaleChainTests(unittest.TestCase):
         self.fill.update(quantity=4, price="50.5")
         self.hold.update(quantity=4, mark_price="52.5")
         self.assertEqual(self.audit()["price"]["wins"], 1)
+        retained = self.holding_event()
+        self.assertEqual(self.audit()["price"]["wins"], 1)
+        retained["quantity"] = 2
+        self.unavailable("holding_unverified")
+        retained["quantity"] = 4
         self.hold["quantity"] = 2
         self.unavailable()
         self.hold.update(mark_price="105", bar_at=self.days[1]["close"])
@@ -362,6 +463,15 @@ class SaleChainTests(unittest.TestCase):
             book = json.loads(path.read_bytes())
             self.assertNotIn("purchase_checks", book)
             self.assertTrue(any("volume" not in x for x in book["executions"]))
+            position, execution = book["positions"][0], book["executions"][0]
+            held = {k: position[k] for k in ("lot_id", "entry_id", "ticker", "issuer", "opened_at", "quantity")}
+            held.update(id="retained", kind="unfilled_exit", event_at=execution["print_at"],
+                        received_at=execution["received_at"], price=execution["price"])
+            book["holding_events"] = [held]
+            path.write_text(json.dumps(book), encoding="utf-8")
+            report = review_sales(load_evidence(panel, date.fromisoformat(meta["as_of"])).market(), path)
+            self.assertEqual(report["chain"]["matched_sales"], 2)
+            self.assertEqual(report["reasons"]["holding_clock"], 1)
             with self.assertRaises(FileExistsError):
                 write_chain_demo(path, venue)
 

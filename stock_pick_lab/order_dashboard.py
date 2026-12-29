@@ -2392,6 +2392,51 @@ def _paired_changes(paired):
     return rows
 
 
+def _after_cutoff(data):
+    if not data:
+        return ""
+    total = _count(data["scheduled_dates"])
+    observed = _count(data["observed_dates"], total)
+    paired = _count(data["comparison_dates"], observed)
+    day = date.fromisoformat(data["start"]).isoformat() if data["start"] else "No later signal"
+    title = f"<h3>What changed after the cutoff?</h3><p>{day} · {observed} of {total} dates reviewed · {paired} comparable</p>"
+    if not paired:
+        return title + "<p>No paired choices available yet.</p>"
+    groups = []
+    for key, label in (("pause", "Continuous vs paused"), ("reset", "Paused vs restart")):
+        pair = data[key]
+        scores = pair["score_changes"]
+        rows = []
+        for rule, name in _RESERVATION_RULES:
+            if rule not in ("veto", "switch", "return_switch"):
+                continue
+            changes = pair["rules"][rule]
+            choices = _count(changes["choice_changes"], paired)
+            reasons = _count(changes["reason_changes"], paired)
+            text = (f'{choices} choice{"s" if choices != 1 else ""} · '
+                    f'{reasons} reason{"s" if reasons != 1 else ""}')
+            rows.append((name, text))
+        groups.append(f'<div class="rule"><h4>{label}</h4>'
+                      f'<p>Scores changed on {_count(scores["swing"], paired)} swing and '
+                      f'{_count(scores["positional"], paired)} positional dates.</p>{_facts(rows)}</div>')
+    return (title + '<p>Each count shows dates when a choice or its reason changed. A refusal can change '
+            'reason while both accounts stay in cash.</p><div class="policies">' + "".join(groups) + "</div>")
+
+
+def _later_metrics(row):
+    later = row.get("later")
+    if not later:
+        return []
+    return [
+        ("Starting equity", _number(later["starting_equity"])),
+        ("Carried positions", _count(later["positions"])), ("Pending at cutoff", _count(later["pending"])),
+        ("Later reservations", _count(later["reservations"])), ("Later unfilled", _count(later["unfilled"])),
+        ("Later purchases", _count(later["purchases"])), ("Later sales", _count(later["sales"])),
+        ("Later net change", _number(later["net_change"], signed=True)),
+        ("Later return", _number(later["return_pct"], signed=True, suffix="%")),
+    ]
+
+
 def _reservation_cost(row, cost, scale, context):
     value = row["return_pct"] if row["complete"] else None
     amount = _number(value, signed=True, suffix="%")
@@ -2419,6 +2464,9 @@ def _reservation_cost(row, cost, scale, context):
         ("Win rate", _number(sales["net_win_rate_pct"], suffix="%")),
         ("Mean net cash", _number(sales["mean_net_pnl"], signed=True)),
         ("Profit factor", _number(sales["profit_factor"])),
+        ("Session Sharpe", _number(row.get("session_sharpe"), signed=True)),
+        ("Net without best issuer", _number(row.get("net_without_best_issuer"), signed=True)),
+        *_later_metrics(row),
     ])
     return f"""<div><b>{_name(cost)} · {state}</b><div class="amount">Return {amount}</div>{bar}
 <p>Drawdown {_number(row["max_drawdown_pct"], suffix="%")}</p>
@@ -2465,8 +2513,8 @@ def _reservation_chart(report, currency, challengers):
     windows = row["windows"]
     cards = "".join(_reservation_window(windows[key], title, policy) for key, title, policy in (
         ("continuous", "Continuous", "Carry positions across the cutoff and keep cross-boundary proposals."),
-        ("paused", "Paused", "Withhold earlier proposals whose horizons cross the cutoff."),
-        ("restart", "Restart", "Start at the cutoff with fresh capital and no earlier holdings.")))
+        ("paused", "Paused", "Withhold crossing offers in the funded and reference accounts. Keep marking holdings."),
+        ("restart", "Restart", "Start from the paused scores with fresh capital and no earlier holdings.")))
     adverse = (" See adverse_costs in the JSON for a separate adverse stop replay."
                if any("adverse_costs" in window for window in windows.values()) else "")
     return f"""<section class="reservation-board"><div class="line"><h2>Who gets the cash?</h2>
@@ -2480,7 +2528,7 @@ Veto can decline that choice. Risk switch penalizes drawdowns when comparing ear
 The paired columns show standard stops at normal and doubled costs.{adverse}</p>
 <p class="hint">Completed sales describe observed outcomes only. Missing evidence can leave the account
 return unavailable even when sales closed. No new training, verified accuracy or automatic promotion.</p>
-{cards}</section>"""
+{_after_cutoff(row.get("boundary"))}{cards}</section>"""
 
 
 def _page(report):

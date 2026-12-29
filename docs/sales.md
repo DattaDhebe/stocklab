@@ -116,6 +116,54 @@ visible then, so the lot is open and both win rates are `null`.
 Limit the book to 10,000 lots and 16,000,000 bytes. Use the fields shown
 above. Malformed fields or duplicate identifiers can invalidate the file.
 
+## Check a restored holding
+
+When you have separate records of a decision to hold or an unsuccessful
+exit, add an optional `holding_events` array to a [version 3 sales
+book](sale_chain.md). Keep up to 20,000 records. A restored position
+and an execution can agree on an old trade even though a later decision
+already used the sale print.
+
+Here is one fictional record using the UK purchase above.
+
+```json
+{
+  "id": "hold-1",
+  "lot_id": "lot-1",
+  "entry_id": "fill-1",
+  "ticker": "XLON:ALPHA",
+  "issuer": "demo-uk-ALPHA",
+  "opened_at": "2025-12-29T10:01:00+00:00",
+  "kind": "hold",
+  "event_at": "2025-12-30T14:59:59+00:00",
+  "received_at": "2025-12-30T15:00:04+00:00",
+  "price": "270.25",
+  "quantity": 100
+}
+```
+
+Use `hold` or `unfilled_exit` for `kind`. Match the purchase receipt
+time in `opened_at`. Record the raw price in local quote units and
+the shares held at that trade, including any effective split. For a
+restored event, add `recovered_at` at or after receipt. The record must
+be available by the review cutoff and by the final sale receipt.
+
+The example uses a trade one second before the sale. Its receipt can
+arrive after the sale print if it arrives by the execution receipt.
+A sale at 14:59:59 would reuse that trade and lose both grades.
+Each decision needs its own ID and a new trade after the opening
+receipt. In receipt order the trades must advance across holds,
+unfilled exits and recorded [volume shortages](sale_chain.md#a-holding-check-found-too-few-shares).
+Break ties between simultaneous receipts by exchange time.
+
+Check `chain.holding_events` and `chain.unmatched_holding_events` for
+coverage. Details show counts by kind for matched records.
+`holding_clock` flags a replayed trade or inconsistent timing.
+`holding_mark` flags a conflicting price, quantity or mark time on the
+same trade, or an open position's stale mark. `holding_unverified`
+flags unsupported receipts. A separate hold cannot supply a missing
+position, prove a sale or establish that the history is complete.
+
 ## Read a sale label
 
 In each graded row, inspect `sale_labels`. Monetary amounts are exact

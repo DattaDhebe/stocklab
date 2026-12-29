@@ -6,6 +6,7 @@ from collections import Counter, defaultdict
 from datetime import timedelta
 from decimal import Decimal, localcontext
 from fractions import Fraction
+from itertools import pairwise
 from pathlib import Path
 
 from .arithmetic import research_arithmetic
@@ -22,13 +23,16 @@ _COMMON = {"id", "lot_id", "entry_id", "ticker", "issuer", "opened_at", "quantit
 _POSITION = _COMMON | {"entry_at", "entry_price", "entry_quantity", "entry_fee", "bar_at", "marked_at", "mark_price"}
 _EXECUTION = _COMMON | {"position_id", "exit_id", "previous_event_at", "print_at", "price", "fee"}
 _SHORTAGE = _COMMON | {"event_at", "session_volume"}
+_EVENT = _COMMON | {"event_at", "kind", "price"}
 
 
-def _holding_inventory(source, opened, cutoff):
+def _holding_inventory(source, name, opened, cutoff):
     """Replay each lot's observations only through its sale receipt, if visible."""
     records = defaultdict(list)
     visible = []
-    for row in source["holding_shortages"]:
+    if name not in source:
+        return records
+    for row in source[name]:
         _require(type(row) is dict, "Invalid holding check")
         received = _clock(row.get("received_at"))
         if received > cutoff:
@@ -43,8 +47,60 @@ def _holding_inventory(source, opened, cutoff):
             continue
         records[code].append(row)
         visible.append(_digest(row))
-    source["holding_shortages"] = sorted(visible)
+    source[name] = sorted(visible)
     return records
+
+
+def _holding_events(market, lot, first, checks, shortages, position, execution):
+    """A retained hold or unfilled exit consumes a trade even after restoring an older position."""
+    ticker, entry, sale = lot["ticker"], lot["entry"], lot["exit"]
+    opened = _clock(entry["received_at"])
+    bar_at = _clock(position["bar_at"]) if position else None
+    if position and not sale:
+        _require(position.keys() == _POSITION and position["entry_id"] == entry["id"]
+                 and position["ticker"] == ticker and position["issuer"] == lot["issuer"]
+                 and _clock(position["entry_at"]) == _clock(entry["filled_at"])
+                 and _clock(position["opened_at"]) == opened
+                 and bar_at <= _clock(position["marked_at"]) <= _clock(position["received_at"]),
+                 "Inconsistent open holding")
+    order = [(_clock(item["received_at"]), _clock(item["event_at"])) for item in shortages]
+    ids, trades = set(), set()
+    counts = {"hold": 0, "unfilled_exit": 0}
+    for row in sorted(checks, key=_digest):
+        _require(_EVENT <= row.keys() <= _EVENT | {"recovered_at"} and row["kind"] in counts
+                 and row["entry_id"] == entry["id"] and row["ticker"] == ticker
+                 and row["issuer"] == lot["issuer"] and _clock(row["opened_at"]) == opened
+                 and _label(row["id"]) not in ids, "Invalid holding event")
+        ids.add(row["id"])
+        when, received = _clock(row["event_at"]), _clock(row["received_at"])
+        _require(opened < when <= received <= _clock(row.get("recovered_at", row["received_at"]))
+                 and when not in trades, "Invalid holding event clock")
+        trades.add(when)
+        order.append((received, when))
+        if sale and (when >= _clock(sale["filled_at"]) or received > _clock(execution["received_at"])):
+            return "holding_clock", None
+        day = when.astimezone(market.evidence._source.zone).date()
+        view = market._outcome_market(day)
+        price = _amount(row["price"], price=True)
+        scale = Decimal(str(view.evidence.unit_scale))
+        quantity, _, reason = _income(view, ticker, first, day, entry["quantity"], scale)
+        _require(not reason and view.evidence.issuers.get(ticker) == lot["issuer"] and _bar(view, ticker, when, price)
+                 and type(row["quantity"]) is int and row["quantity"] == quantity, "Invalid retained price or shares")
+        # A later sale can establish a new price. An open position cannot
+        # continue to use a mark displaced by a retained observation.
+        if bar_at == when and (type(position["quantity"]) is not int or position["quantity"] != quantity
+                               or _amount(position["mark_price"], price=True) != price
+                               or _clock(position["marked_at"]) < received):
+            return "holding_mark", None
+        if not sale and bar_at and (bar_at < when or _clock(position["marked_at"]) < received):
+            return "holding_mark", None
+        counts[row["kind"]] += 1
+    # A repeated trigger must advance the exchange clock. Break ties
+    # between simultaneous receipts by the original trade time.
+    order.sort()
+    if any(left[1] >= right[1] for left, right in pairwise(order)):
+        return "holding_clock", None
+    return None, counts
 
 
 def _holding_volume(market, lot, first, last, checks, totals):
@@ -236,12 +292,24 @@ def reconcile_chain(market, source, lots, *, settled):
     }
     holds, repeated_holds, extra_holds, _ = _inventory(source, "positions", cutoff, opened)
     counts = Counter(key for _, _, lot in lots for key in _lot_keys(lot))
-    monitored = _holding_inventory(source, opened, cutoff) if "holding_shortages" in source else {}
+    monitored = _holding_inventory(source, "holding_shortages", opened, cutoff)
+    events = _holding_inventory(source, "holding_events", opened, cutoff)
     totals = _fill_totals(lots) if monitored else None
     reviews = {}
 
     def check_holding(first, last, lot):
         code = lot["id"]
+        if code in events:
+            if code in repeated_holds:
+                return "ambiguous_chain"
+            try:
+                reason, counts = _holding_events(market, lot, first, events[code], monitored.get(code, ()),
+                                                 holds.get(code), fills.get(code))
+            except (ValueError, KeyError, TypeError, OverflowError):
+                return "holding_unverified"
+            if reason:
+                return reason
+            reviews.setdefault(code, {})["holding_events"] = counts
         if code not in monitored:
             return None
         try:
@@ -250,7 +318,7 @@ def reconcile_chain(market, source, lots, *, settled):
             return "holding_unverified"
         if reason:
             return reason
-        reviews[code] = review
+        reviews.setdefault(code, {})["holding_volume"] = review
         if review["sale_session_checks"] and fills[code].get("session_volume") is None:
             return "sale_volume"
         return None
@@ -284,10 +352,13 @@ def reconcile_chain(market, source, lots, *, settled):
         elif issue := check_holding(first, last, lot):
             conflicts[code] = issue
     for code, review in reviews.items():
-        details.setdefault(code, {})["holding_volume"] = review
+        details.setdefault(code, {}).update(review)
     disputes = Counter(item["purchase_conflict"] for item in details.values() if "purchase_conflict" in item)
     return issues | conflicts, details, {
         **({"purchase_conflicts": dict(disputes)} if disputes else {}),
+        **({"holding_events": len(source["holding_events"]),
+            "unmatched_holding_events": sum(len(v) for k, v in events.items() if k not in opened)}
+           if "holding_events" in source else {}),
         **({"holding_shortages": len(source["holding_shortages"]),
             "unmatched_shortages": sum(len(v) for k, v in monitored.items() if k not in opened)}
            if "holding_shortages" in source else {}),
