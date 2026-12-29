@@ -78,9 +78,9 @@ def _measure(source, day, rows):
     for ticker, issuer, known, start, end, eligible, *_ in source.listings:
         if known <= decision and start <= day <= end:
             listings[ticker].append((issuer, known.isoformat(), str(start), str(end), eligible))
-    for received, revision, (bar, issuer, _, withdrawn) in rows:
+    for received, revision, (bar, issuer, _, withdrawn, *dispute) in rows:
         quotes[bar.key].append((issuer, received.isoformat(), revision, withdrawn,
-                                bar.open, bar.high, bar.low, bar.close, bar.volume))
+                                bar.open, bar.high, bar.low, bar.close, bar.volume, *dispute))
     excluded = Counter()
     symbols = sorted(quotes.keys() | listings.keys())
     above = active = 0
@@ -93,8 +93,8 @@ def _measure(source, day, rows):
         elif not reports:
             excluded["missing_observation"] += 1
         else:
-            issuer, _, revision, withdrawn, opening, _, _, close, shares = reports[0]
-            if issuer != owners[0][0] or revision or withdrawn:
+            issuer, _, revision, withdrawn, opening, _, _, close, shares, *dispute = reports[0]
+            if issuer != owners[0][0] or revision or withdrawn or dispute:
                 excluded["unresolved_observation"] += 1
             elif not shares:
                 excluded["inactive_session"] += 1

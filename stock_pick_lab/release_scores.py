@@ -8,6 +8,7 @@ from .horizon_walk import _Decision
 
 _COSTS = ("normal", "doubled")
 _TARGETS = ("sale_rise", "profit")
+_PAIRED = ("sale_rise_brier_change", "profit_brier_change", "sale_rise_brier_bounds", "profit_brier_bounds")
 
 
 def _compact(comparison):
@@ -15,11 +16,10 @@ def _compact(comparison):
     report = comparison.report()
     change = report["score_minus_original"]
     dates = report["by_date"]
-    result = {k: change[k] for k in ("paired", "gross_mse_change_pp2", "sale_rise_brier_change",
-                                     "profit_brier_change", "sale_rise_brier_bounds", "profit_brier_bounds")}
+    result = {k: change[k] for k in ("paired", "gross_mse_change_pp2", *_PAIRED)}
     result["dispositions"] = report["dispositions"]
     result["by_date"] = {k: dates[k] for k in ("dates", "scored_dates", "incomplete")}
-    result["by_date"].update(dates["score_minus_original"])
+    result["by_date"].update({k: dates["score_minus_original"][k] for k in _PAIRED})
     for source, label in (("original", "reference"), ("score", "score")):
         result[label] = {k + "_brier": report["models"][source][k]["brier"] for k in _TARGETS}
         result["by_date"][label] = {k + "_brier": dates[source][k + "_brier"] for k in _TARGETS}

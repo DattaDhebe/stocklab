@@ -214,6 +214,45 @@ class RiskEntryReviewTests(unittest.TestCase):
               self.assertRaisesRegex(ValueError, "changed during risk review")):
             self.review(data)
 
+    def test_final_book_read_cannot_outlive_issuer_sector_or_holding_evidence(self):
+        data = _book(_pair(-60))
+        data["proposal"]["require_holding_reviews"] = True
+        row = self.coverage(data)
+        held = data["positions"][0]
+        holding = dict(row, ticker=held["ticker"], issuer=held["issuer"])
+        self.source["entry_reviews"].append(holding)
+        self.source["sector_reviews"] = [dict(_OTHER, sector="services", received_at=stamp(-90),
+                                              reviewed_at=stamp(-80), expires_at=stamp(3600))]
+        # The holding update falls after comparison and exactly at the requested recheck.
+        update = dict(holding, received_at=stamp(-40), reviewed_at=stamp(-30), complete=False)
+        later = _Manifest({**self.source, "entry_reviews": [row, holding, update]})
+        raw = json.dumps(data).encode()
+        reformatted = json.dumps(data, indent=2).encode()
+
+        def review_during_change(field, values):
+            source = _Manifest(self.source)
+            market = Evidence(source, SESSION, None).market()
+
+            def read(path):
+                if reader.call_count == 1:
+                    return raw
+                if field:
+                    setattr(source, field, values)
+                return reformatted
+
+            with patch("stock_pick_lab.portfolio_risk._book_bytes", side_effect=read) as reader:
+                return review_risk(market, self.path, risk_at=stamp(-30))
+
+        baseline = review_during_change(None, None)
+        self.assertEqual(baseline["reviews"][0]["proposal_window"]["quantity"], 10)
+        for field, values, message in (
+            ("entry_reviews", later.entry_reviews[1:2], "Entry evidence changed during risk review"),
+            ("sector_reviews", (), "Market evidence changed during risk review"),
+            ("entry_reviews", later.entry_reviews, "Entry evidence changed during risk recheck"),
+        ):
+            with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
+                review_during_change(field, values)
+
     def test_explicit_current_calendar_is_required_only_for_the_new_entry(self):
         data = _book(_pair(-60))
         data["proposal"]["require_entry_review"] = True

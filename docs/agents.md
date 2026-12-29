@@ -455,6 +455,12 @@ Check `scored`, `abstained` and `positive_calls` before using a percentage.
 If the model made no positive calls, its precision is undefined. Keep
 the original and corrected views separate.
 
+> Could unresolved forecasts reverse the accuracy difference against
+> the prior? Give the range in percentage points and count the shared
+> outcomes where the two calls disagreed. Report precision and recall
+> ranges separately. Compare observed wins with `coverage_stress` and
+> explain how this differs from the Wilson interval.
+
 ### Review cash forecasts
 
 The development checkout offers two historical comparisons. Pick one at

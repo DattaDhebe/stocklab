@@ -527,7 +527,12 @@ error improves.
    models. A range across zero leaves the direction of the difference
    uncertain. A missing comparison returns `null`.
 3. **Give each date equal weight.** In `by_date`, each date with scored
-   sales contributes one average error. A date with an unresolved offer
+   sales contributes one average error. Read `score_minus_original` inside
+   `by_date` for the change and its `profit_brier_bounds` and
+   `sale_rise_brier_bounds`. Unresolved sales may change a date's average.
+   A date with only unresolved sales gets one vote if any sale resolves.
+   Otherwise it contributes no error. This can give different limits
+   from weighting each sale equally. A date with an unresolved offer
    or excluded path remains `incomplete` for counting winning opportunities,
    even if a winner is visible. Its known sales still enter error measures.
    On the remaining dates, compare `no_sales`, `no_net_wins` and

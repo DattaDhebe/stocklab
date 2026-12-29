@@ -27,6 +27,7 @@ $sample = $b.cases[0].original
 $sample.included
 $sample.profit
 $sample.sales
+$sample.coverage_stress
 $b.accounts.cases | Format-Table horizon, costs, complete, completed, wins, return_pct, max_drawdown_pct, benchmark_return_pct
 ```
 
@@ -88,6 +89,49 @@ Each case covers one horizon (15 or 90 sessions) and one cost schedule
 `coverage_gained` and `coverage_lost` before attributing any change to
 the model. `first_per_issuer` omits repeated offers through each original
 holding window. Overlap can make conventional win intervals too narrow.
+
+## Could missing sales change the conclusion?
+
+Consider a second fictional example. One of three completed sales was
+profitable, two more offers have unresolved outcomes and two potential
+sales lack complete price paths. Assume there are no other offers.
+
+| Question | Where to look | Example |
+| --- | --- | --- |
+| How often did a completed sale earn money? | `sales.net_win_rate_pct` | 1 of 3, or 33.3% |
+| How much of the complete-path sample settled? | `sales.conditional_coverage_pct` | 3 of 5, or 60% |
+| What if both unresolved offers lost or both won? | `sales.net_win_rate_bounds_pct` | 1 of 5 to 3 of 5, or 20% to 60% |
+| What if the two excluded sales could also go either way? | `coverage_stress.net_win_rate_bounds_pct` | 1 of 7 to 5 of 7, or 14.3% to 71.4% |
+
+The dashboard shows the wider range in gold when there are ungraded
+offers. `coverage_stress.ungraded` counts unresolved offers on either
+kind of path plus completed sales on excluded paths. Even when an exit
+preceded the gap, this scenario withholds its label. Both ranges omit
+confirmed refusals, skips, pending windows and offers outside the calendar.
+For price direction use `sale_rise_rate_pct` and `sale_rise_rate_bounds_pct`.
+
+Each ungraded offer may supply a positive outcome, a negative outcome
+or no sale. Only defined rates enter the range. With only unresolved
+offers the observed rate stays null and a possible rate can span 0–100%.
+With no possible sales even the range is null. These scenarios describe
+missing evidence. The Wilson interval uses only observed sales and
+addresses sampling uncertainty. Neither measures future performance.
+
+### Could the prior forecast win instead?
+
+Read `profit` and `direction` separately. `advantage_over_prior_pp` is
+forecast accuracy minus prior accuracy in percentage points.
+`advantage_over_prior_bounds_pp` gives each unresolved prediction the
+same outcome for both rules. Only `unresolved_prior_disagreements`
+can change the difference in correct counts. Agreements can still dilute
+the percentage difference. A range spanning zero leaves the ordering
+uncertain. These comparisons stay on complete paths.
+
+Use `precision_bounds` for the possible fraction of positive calls that
+were correct and `recall_bounds` for the possible fraction of positives
+identified among scored calls. Both run from zero to one. Unknown
+outcomes without a forecast count as `unresolved_abstentions`. They
+affect potential sale rates but cannot produce a correct forecast.
 
 ## Understand the controls
 

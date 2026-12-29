@@ -157,8 +157,23 @@ class DisputeTests(unittest.TestCase):
         data["bars"][-1]["received_at"] = at(data, 5)
         self.assertEqual(self.review(data, pair)["selection"]["status"], "withheld")
 
+    def test_selection_distinguishes_same_numbers_with_a_disputed_receipt(self):
+        data, pair = case()
+        correction = dict(data["bars"][20], revision=1, received_at=at(data, -60))
+        data["bars"].append(correction)
+        clear = self.review(data, pair)["selection"]
+        correction["disputed"] = True
+        flagged = self.review(data, pair)["selection"]
+        self.assertEqual(clear["checks"]["decision"], flagged["checks"]["decision"])
+        self.assertNotEqual(clear["checks"]["admission"]["digest"], flagged["checks"]["admission"]["digest"])
+        self.assertIn("price_conflict", flagged["reasons"])
+        self.assertEqual(flagged["first_changed"], "admission")
+        correction["received_at"] = at(data, 6)
+        self.assertEqual(self.review(data, pair)["selection"]["status"], "unchanged")
+
     def test_existing_unresolved_variants_are_not_a_price_review(self):
-        for change in ({"volume": 5}, {"issuer": "OTHER"}, {"revision": 2}, {"revision": 1, "withdrawn": True}):
+        for change in ({"volume": 5}, {"issuer": "OTHER"}, {"revision": 2}, {"revision": 1, "withdrawn": True},
+                       {"revision": 1, "disputed": True}):
             with self.subTest(change=change):
                 data, pair = case()
                 prior = data["sessions"][-2]

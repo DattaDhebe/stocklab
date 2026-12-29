@@ -87,6 +87,35 @@ class ReceiptTests(unittest.TestCase):
         self.data["bars"].insert(-3, self.data["bars"].pop())
         self.assertEqual(self.audit(), latest)
 
+    def test_provider_dispute_with_unchanged_numbers_withholds_both_grades(self):
+        fifth = self.bar(5)
+        self.data["bars"].append(dict(fifth))
+        self.assertTrue(self.audit()["complete"])
+        fifth["disputed"] = True
+        audit = self.audit()
+        self.assertFalse(audit["complete"])
+        last = audit["picks"][0]["sessions"][-1]
+        self.assertEqual((last["status"], last["reasons"], last["received_at"]),
+                         ("conflict", ["price_conflict"], None))
+        self.assertTrue(audit["picks"][1]["complete"])
+        market = load_evidence(self.file, date.fromisoformat(self.days[-1])).market()
+        report = evaluate(market, self.record)
+        self.assertEqual(report["session_audit"], audit)
+        for cost in ("normal", "doubled"):
+            stats = report[cost]["picks"]
+            self.assertEqual((stats["completed"], stats["unresolved"]), (1, 1))
+            self.assertIsNone(report[cost]["vs_benchmark"]["mean_excess_pp"])
+
+    def test_disputed_benchmark_and_invalid_metadata_are_never_repaired(self):
+        self.bar(1, self.data["benchmark"])["disputed"] = True
+        audit = self.audit()
+        self.assertEqual(audit["benchmark"]["counts"], {"observed": 4, "conflict": 1})
+        self.assertEqual(audit["counts"], {"observed": 10})
+        for value in (0, 1, None, "true"):
+            self.bar(2).update(disputed=value, volume=-1)
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "dispute"):
+                self.audit()
+
     def test_valid_correction_withdrawal_and_wrong_issuer(self):
         self.data["bars"].append(dict(self.bar(1), revision=1, high=230, received_at=self.bar(2)["received_at"]))
         self.data["bars"].append(dict(self.bar(2), revision=1, withdrawn=True, received_at=self.bar(3)["received_at"]))

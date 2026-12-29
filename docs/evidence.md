@@ -264,6 +264,15 @@ after the requested date.
   receipt to restore the observation. Keep the source's original review
   evidence separately. Competing claims for one revision remain unresolved
   even if another revision is present.
+* **Provider disputes.** When the source explicitly contests a daily bar,
+  append the reported values with `"disputed": true` and the actual
+  `received_at`. An omitted flag and `false` are equivalent. Use a JSON
+  boolean and keep withdrawals separate. A visible dispute blocks that
+  listing or index on that session as a price conflict even if all
+  numbers agree. Neither an identical retry nor a later numeric correction
+  resolves the dispute. Preserve the original study and record any
+  independently reconciled history as a separate evidence set. Earlier
+  cutoffs still show what was known at that time.
 
 ## Record instrument assignment changes
 

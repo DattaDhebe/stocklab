@@ -144,13 +144,26 @@ def _revisions(records):
     return versions
 
 
+def _price_flags(row):
+    """Preserve ordinary and withdrawn claim identities. Disputes add one marker."""
+    withdrawn = row.get("withdrawn", False)
+    disputed = row.get("disputed", False)
+    _require(type(withdrawn) is bool, "Invalid withdrawal flag")
+    _require(type(disputed) is bool and not (withdrawn and disputed), "Invalid price dispute flag")
+    return (withdrawn, True) if disputed else (withdrawn,)
+
+
 def _latest_price(records):
     """Return receipt, terms and distinct revision count, or no defensible price."""
     if len(records) == 1:
-        # A lone original has no competing receipts. A correction in
-        # isolation is still missing the earlier revisions.
+        # A lone original still needs an undisputed receipt. A correction
+        # in isolation is missing the earlier revisions.
         when, revision, terms = records[0]
-        return (when, terms, 1) if revision == 0 else None
+        return (when, terms, 1) if revision == 0 and len(terms) == 4 else None
+    # A provider may dispute the receipt even when all numeric values
+    # agree. A later numeric revision cannot certify the disputed source.
+    if any(len(terms) != 4 for _, _, terms in records):
+        return None
     versions = _revisions(records)
     if not versions:
         return None
@@ -348,7 +361,7 @@ _FIELDS = {
     "sector_reviews": "ticker issuer sector sector_index received_at reviewed_at expires_at",
     "entry_reviews": ("ticker issuer from through received_at reviewed_at expires_at "
                       "source_expires_at basis_expires_at complete"),
-    "bars": "ticker issuer date open high low close volume received_at revision limit_down limit_up withdrawn",
+    "bars": "ticker issuer date open high low close volume received_at revision limit_down limit_up withdrawn disputed",
     "actions": ("ticker issuer kind ex_date known_at numerator denominator amount pay_date settled_at "
                 "settlement_reviewed_at"),
     "filing_documents": "document_id sha256 received_at",
@@ -487,9 +500,7 @@ class _Manifest:
                 low, high = (_number(row[key], 1e-8, 1e12) for key in ("limit_down", "limit_up"))
                 _require(low <= bar.low and high >= bar.high, "Bar outside price limits")
                 limits = (low, high)
-            withdrawn = row.get("withdrawn", False)
-            _require(type(withdrawn) is bool, "Invalid withdrawal flag")
-            self.observations.append((received, _revision(row), (bar, issuer, limits, withdrawn)))
+            self.observations.append((received, _revision(row), (bar, issuer, limits, *_price_flags(row))))
         for row in data.get("actions", []):
             self.actions.append((*self._key(row), _action(row, self.calendar, self.zone)))
         from .disclosure_sources import DisclosureSources
@@ -734,7 +745,7 @@ class Evidence:
         for row in self._source.observations:
             if row[0] > self.cutoff:
                 continue
-            bar, issuer, _, _ = row[2]
+            bar, issuer = row[2][:2]
             if bar.date > self.as_of:
                 continue
             key = bar.key
@@ -882,8 +893,8 @@ class Evidence:
                 review = ("pending", None)
             calendar.append((day, s.opening, s.close, s.decision, self._inventory.get(day), *review,
                              *s.review_terms(self.cutoff)))
-        # Preserve version 1 digests for claims that were never withdrawn.
-        claims = [(when, version, terms if terms[3] else terms[:3])
+        # Preserve version 1 digests for ordinary prices and withdrawals.
+        claims = [(when, version, terms if terms[3] or len(terms) > 4 else terms[:3])
                   for when, version, terms in self._observations]
         fields = [1, self._source.profile, self.as_of, self.cutoff, calendar, self._listings,
                   claims, self.actions, self._events, dict(self.blocked)]

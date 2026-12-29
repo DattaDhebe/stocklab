@@ -398,7 +398,9 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
         def review_benchmarks() -> schema.BenchmarkSummary:
             """Compare the frozen direction and profit calls with simple controls at both costs.
 
-            Separate forecast accuracy from after-cost wins. Show missed positives, abstentions,
+            Separate forecast accuracy from after-cost wins. Compare advantage_over_prior_pp with
+            its paired bounds. Show sales and wider coverage_stress ranges apart from Wilson intervals.
+            Check precision_bounds and recall_bounds. Show missed positives, abstentions,
             unresolved entries and exits, excluded paths, sample sizes and uncertainty. Check
             original and corrected results separately. Report funded drawdown only if available.
             Historical simulations cannot establish forward accuracy or change the picks.
@@ -419,7 +421,7 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
             Inspect walk_forward for prior error corrections, training dates and matched sales.
             Use annual_updates to separate changes in ranked inputs from changes in the correction.
             Show added and removed offers even if the kept rate stays flat. These are proposed trades.
-            Compare profit_brier_change with its unresolved bounds and the equal-date change in by_date.
+            Check profit_brier_change and profit_brier_bounds both per sale and by_date.
             Report calibration_gap_pp on each model's kept sales separately, including the first-offer subset.
             If peer_momentum is present, compare adjusted subsets with their original forecasts.
             If rsi_momentum is present, compare matched profit and direction errors with the score correction.

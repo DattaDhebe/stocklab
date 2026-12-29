@@ -15,6 +15,7 @@ from .evidence import (
     _day,
     _latest_price,
     _Manifest,
+    _price_flags,
     _require,
     _revision,
     _unique,
@@ -68,7 +69,7 @@ def _inspect(data, as_of, snapshot, selector, min_turnover):
         when = _clock(row["received_at"])
         _require(when >= source.calendar[day].close, "Bar received before session close")
         _revision(row)
-        _require(type(row.get("withdrawn", False)) is bool, "Invalid withdrawal flag")
+        _price_flags(row)
         if when <= market.evidence.cutoff:
             _require(day > signal, "Invalid observation in original history")
             problems[key, day].update(reasons)

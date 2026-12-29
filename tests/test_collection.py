@@ -214,6 +214,23 @@ class CollectionTests(unittest.TestCase):
         self.assertEqual(self.batch.read_bytes(), unchanged_batch)
         self.assertEqual(set(self.root.iterdir()), {self.base, self.batch})
 
+    def test_dispute_flag_keeps_clean_retries_and_cannot_rewrite_a_prior_decision(self):
+        data = fixture(count=3)
+        self.prepare(data)
+        data["bars"][0]["disputed"] = False
+        report = self.append(data)
+        self.assertEqual(report["groups"]["bars"], {"received": 6, "new": 2, "repeated": 4})
+        for flag, reason in ((True, "earlier decision"), (0, "price dispute")):
+            self.dest = self.root / "reject.json"
+            data["bars"][0]["disputed"] = flag
+            with self.subTest(flag=flag), self.assertRaisesRegex(ValueError, reason):
+                self.append(data)
+            self.assertFalse(self.dest.exists())
+        data["bars"][0].update(disputed=True, received_at=data["sessions"][-1]["open"])
+        report = self.append(data)
+        self.assertEqual(report["health"]["rows"]["unresolved"], 2)
+        self.assertEqual(report["groups"]["bars"]["new"], 3)
+
     def test_late_correction_conflicting_revision_and_missing_coverage(self):
         source = fixture(count=6)
         self.prepare(source, skip=(0, 1, 2, 6))

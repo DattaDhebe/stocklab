@@ -92,7 +92,7 @@ def _check(prefix, row, prior, first, window):
     # alone can hide competing claims discarded by ordinary evidence loading.
     if any(r[1] == owner and r[0] not in (old, new) and r[4] >= window[0] for r in prefix._listings):
         return "competing_listing"
-    for _, _, (bar, issuer, _, _) in prefix._observations:
+    for _, _, (bar, issuer, *_) in prefix._observations:
         if (bar.date >= window[0] and (issuer == owner or bar.key in (old, new))
                 and (issuer != owner or bar.key != (old if bar.date < first else new))):
             return "competing_observation"

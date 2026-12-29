@@ -51,6 +51,7 @@ class ReleaseScoresTests(unittest.TestCase):
         january = report["normal"]["score_minus_year_start"]
         self.assertEqual(january["profit_brier_change"], -.2)
         self.assertEqual(january["by_date"]["profit_brier_change"], 0)
+        self.assertEqual(january["by_date"]["profit_brier_bounds"], [0, 0])
         self.assertEqual(january["profit_brier_bounds"], [-.2, -.2])
         self.assertEqual(january["gross_mse_change_pp2"], 0)
         json.dumps(report, allow_nan=False)
@@ -74,6 +75,29 @@ class ReleaseScoresTests(unittest.TestCase):
                                                   "unfilled": 0, "excluded": 1})
         self.assertEqual(stress["profit_brier_bounds"], [.6, .6])
         self.assertEqual(stress["by_date"]["scored_dates"], 1)
+
+    def test_date_ranges_follow_each_reference_and_cost_sample(self):
+        scores = ReleaseScores()
+        unknown, refused = {"status": "unresolved"}, {"status": "unfilled"}
+        scores.observe(decision(), outcomes(WIN, refused))
+        scores.observe(decision(), outcomes(unknown, refused))
+        later = replace(decision(DAY + timedelta(days=1)), year_start=None)
+        scores.observe(later, outcomes(unknown, refused))
+        report = scores.report()
+        original = report["normal"]["score_minus_original"]
+        self.assertEqual(original["by_date"]["scored_dates"], 1)
+        self.assertEqual(original["by_date"]["profit_brier_change"], -.32)
+        self.assertEqual(original["by_date"]["profit_brier_bounds"], [-.32, .28])
+        self.assertEqual(original["by_date"]["sale_rise_brier_bounds"], [-.1875, .1875])
+        self.assertNotEqual(original["by_date"]["profit_brier_bounds"], original["profit_brier_bounds"])
+        january = report["normal"]["score_minus_year_start"]["by_date"]
+        self.assertEqual(january["dates"], 1)
+        self.assertEqual(january["profit_brier_bounds"], [-.6, 0])
+        self.assertEqual(january["sale_rise_brier_bounds"], [-.5, 0])
+        for ref in ("score_minus_original", "score_minus_year_start"):
+            doubled = report["doubled"][ref]["by_date"]
+            self.assertIsNone(doubled["profit_brier_bounds"])
+            self.assertIsNone(doubled["sale_rise_brier_bounds"])
 
     def test_january_support_is_distinct_from_later_rolling_support(self):
         scores = ReleaseScores()

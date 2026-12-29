@@ -16,10 +16,10 @@ def _window(ticker, issuer, days, claims):
     groups = defaultdict(list)
     receipts = []
     for (version, terms), received in claims.items():
-        bar, owner, limits, withdrawn = terms
+        bar, owner, limits, *flags = terms
         groups[bar.date].append((received, version, terms))
         receipts.append([str(bar.date), owner, version, received.isoformat(), bar.open, bar.high,
-                         bar.low, bar.close, bar.volume, limits, withdrawn])
+                         bar.low, bar.close, bar.volume, limits, *flags])
     conflicts = revised = withdrawn = 0
     for records in groups.values():
         latest = _latest_price(records)

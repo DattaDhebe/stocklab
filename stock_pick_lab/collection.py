@@ -97,6 +97,8 @@ def _publish(output, content, sources):
 def _claim(group, row):
     """Compare equal instants across offsets while preserving the original record on disk."""
     normalized = dict(row)
+    if group == "bars" and row.get("disputed") is False:
+        del normalized["disputed"]
     for key, value in row.items():
         if group == "sessions" and key == "calendar_received_at":
             normalized[key] = canonical(parse_receipt(value))

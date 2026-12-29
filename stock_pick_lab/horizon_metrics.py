@@ -146,11 +146,37 @@ def _prediction(forecast, target):
     return probability, _probability(prior)
 
 
+def _advantage_bounds(margin, scored, unresolved, disagreements):
+    """Both rules receive the same label, or neither receives a grade."""
+    if not scored and not unresolved:
+        return None
+    # For an extreme, every disagreement can move the margin by one in
+    # the desired direction. Agreements can only dilute it towards zero.
+    values = [_ratio(100 * (margin + swing), n)
+              for swing in (-disagreements, disagreements)
+              for n in (scored + disagreements, scored + unresolved) if n]
+    return [min(values), max(values)]
+
+
+def _positive_bounds(hits, calls, actual, positive, negative):
+    """Bound ratios only over resolutions where their denominator exists."""
+    precision = recall = None
+    if calls + positive:
+        precision = [_ratio(hits, calls + positive), _ratio(hits + positive, calls + positive)]
+    if actual + positive + negative:
+        # With no known positive outcomes, if only positive calls remain
+        # then any possible positive is a hit. Only negative calls implies zero.
+        recall = [_ratio(hits, actual + negative) if actual + negative else 1.,
+                  _ratio(hits + positive, actual + positive) if actual + positive else 0.]
+    return precision, recall
+
+
 @dataclass
 class _Forecast:
     scored: int = 0
     unresolved: int = 0
     unresolved_calls: int = 0
+    unresolved_disagreements: int = 0
     correct: int = 0
     positives: int = 0
     calls: int = 0
@@ -167,6 +193,7 @@ class _Forecast:
         if actual is None:
             self.unresolved += 1
             self.unresolved_calls += call
+            self.unresolved_disagreements += call != (prior >= _HALF)
             return
         self.scored += 1
         self.correct += call == actual
@@ -181,16 +208,9 @@ class _Forecast:
         total = self.scored + self.unresolved
         negative = self.scored - self.positives
         margin = self.correct - negative
-
-        # Both forecasts get the same outcome. Only a positive call can
-        # change the margin. For either extreme settle those calls together
-        # and try both including and omitting all remaining agreements.
-        paired = None
-        if total:
-            changes = [_ratio(100 * (margin + swing), count)
-                       for swing in (-self.unresolved_calls, self.unresolved_calls)
-                       for count in (self.scored + self.unresolved_calls, total) if count]
-            paired = [min(changes), max(changes)]
+        prior_margin = self.correct - self.prior_correct
+        precision, recall = _positive_bounds(self.hits, self.calls, self.positives, self.unresolved_calls,
+                                              self.unresolved - self.unresolved_calls)
 
         def bounds(correct):
             # Worst and best cases if all unresolved predictions were settled.
@@ -206,6 +226,7 @@ class _Forecast:
             "accuracy_bounds_pct": bounds(self.correct),
             "actual_positives": self.positives, "positive_calls": self.calls, "correct_positive_calls": self.hits,
             "precision": _ratio(self.hits, self.calls), "recall": _ratio(self.hits, self.positives),
+            "precision_bounds": precision, "recall_bounds": recall,
             "brier": _ratio(self.error, self.scored), "prior_brier": _ratio(self.prior_error, self.scored),
             "prior_correct": self.prior_correct, "prior_accuracy_pct": _ratio(100 * self.prior_correct, self.scored),
             "prior_accuracy_bounds_pct": bounds(self.prior_correct),
@@ -214,7 +235,11 @@ class _Forecast:
             "always_negative_brier": _ratio(self.positives, self.scored),
             "unresolved_positive_calls": self.unresolved_calls,
             "paired_advantage_pp": _ratio(100 * margin, self.scored),
-            "paired_advantage_bounds_pp": paired,
+            "paired_advantage_bounds_pp": _advantage_bounds(margin, self.scored, self.unresolved, self.unresolved_calls),
+            "unresolved_prior_disagreements": self.unresolved_disagreements,
+            "advantage_over_prior_pp": _ratio(100 * prior_margin, self.scored),
+            "advantage_over_prior_bounds_pp": _advantage_bounds(prior_margin, self.scored, self.unresolved,
+                                                                  self.unresolved_disagreements),
         }
 
 

@@ -6,6 +6,7 @@ from decimal import Decimal, localcontext
 from fractions import Fraction
 from itertools import pairwise
 
+from .arithmetic import research_arithmetic
 from .cash_fit import CashFit, Inputs
 from .cash_metrics import CashMetrics
 from .data import _valid_ohlc, _valid_volume
@@ -17,6 +18,7 @@ from .horizon_sale import _Position
 from .paired_replay import _plans, _sale
 from .participation import participation
 from .provenance import implementation_pin
+from .research import _signal_price
 from .screen_forecasts import _screen_at
 from .validation import _digest
 
@@ -28,6 +30,7 @@ def _valid_raw(bar):
     return bar is not None and _valid_ohlc(bar) and _valid_volume(bar.volume) and 0 < bar.volume < 2**53
 
 
+@research_arithmetic()
 def _features(view, signals, row, ordinary):
     ticker = row["ticker"]
     days = view.sessions[-21:]
@@ -36,18 +39,22 @@ def _features(view, signals, row, ordinary):
              and all(_valid_raw(_bar_at(view.series[ticker], ticker, d)) for d in days),
              "Invalid cash order history")
     price = measured[1][1:]
-    # Compare adjusted prices across splits, but validate volumes on raw receipts.
+    # A rounded split or distribution factor can move a quote across a band
+    # or turn a small gap into an apparent tie. Keep the original price ratios.
     bars = [_bar_at(signals[ticker], ticker, d) for d in days]
     _require(all(b is not None for b in bars), "Missing opening history")
     inside = equal = 0
     distance = Decimal(0)
+    band = Fraction(_GAP)
+    multiplier = 1 + Fraction(ordinary.slip)
     for prior, current in pairwise(bars):
-        close, opening = _decimal(prior.close), _decimal(current.open)
+        close, opening = _signal_price(prior, "close"), _signal_price(current, "open")
         _require(close > 0 and opening > 0, "Invalid prior close or opening")
-        band = close * _GAP
-        inside += abs(opening - close) <= band and abs(opening * (1 + ordinary.slip) - close) <= band
-        equal += opening == close
-        distance += abs(opening - close) / close
+        ratio = opening / close
+        gap = abs(ratio - 1)
+        inside += gap <= band and abs(ratio * multiplier - 1) <= band
+        equal += ratio == 1
+        distance += Decimal(gap.numerator) / gap.denominator
     turnover = _decimal(row["features"]["mean_traded_value_20_proxy"]) * ordinary.scale
     _require(turnover > 0, "Missing turnover for cash proposal")
     opening = (Decimal(inside - 10) / 5, Decimal(equal) / 5, distance * 5, price[3],

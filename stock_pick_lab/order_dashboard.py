@@ -1774,6 +1774,10 @@ align-items:center;font-size:13px;margin:4px 0}
 .benchmark-grid .track{background:#dfe7f3;height:8px;border-radius:3px;overflow:hidden}
 .benchmark-grid .track i{display:block;height:100%;background:#637692}
 .benchmark-grid .prediction i{background:#2454d5}
+.benchmark-grid .possible{margin:10px 0;padding:9px 12px;border-left:3px solid #b47913;
+background:#fff6e4;color:#593800;font-size:13px}
+.benchmark-grid .possible .track{position:relative;background:#eadbbb;margin:7px 0}
+.benchmark-grid .possible .track i{position:absolute;background:#96600a}
 .benchmark-grid .entry-audit{border-top:1px solid #cfd9e8;padding-top:10px;margin-top:14px}
 @media(max-width:800px){.benchmark-grid{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:420px){.benchmark-grid article{padding:12px}
@@ -1786,8 +1790,14 @@ align-items:center;font-size:13px;margin:4px 0}
 def _benchmark_bars(label, data):
     calls, hits, n = data["positive_calls"], data["correct_positive_calls"], data["scored"]
     parts = [f'<h4>{label} · {n} scored</h4>']
+    gaps = data["unresolved_predictions"]
+    bounds = data["advantage_over_prior_bounds_pp"]
+    extra = ""
+    if gaps:
+        limits = " to ".join(_number(x, signed=True) for x in bounds)
+        extra = f'<p>Unresolved forecasts {gaps} · Possible difference vs prior {limits} pp</p>'
     if not n:
-        return parts[0] + '<p>No scored forecasts</p>'
+        return parts[0] + '<p>No scored forecasts</p>' + extra
     for key, title in (("accuracy_pct", "Forecast"), ("prior_accuracy_pct", "Prior"),
                        ("always_negative_accuracy_pct", "Always negative")):
         value = data[key]
@@ -1798,7 +1808,18 @@ def _benchmark_bars(label, data):
                      f'<i style="width:{value:.6f}%"></i></span><b>{_number(value, suffix="%")}</b></div>')
     parts.append(f'<p>Positive calls {calls} · Correct {hits} · Missed positives {data["missed_positives"]}'
                  f' · Abstentions {data["abstained"]}</p>')
+    parts.append(f'<p>Accuracy vs prior {_number(data["advantage_over_prior_pp"], signed=True)} pp</p>' + extra)
     return "".join(parts)
+
+
+def _possible_rates(stress):
+    if not stress["ungraded"]:
+        return ""
+    low, high = stress["net_win_rate_bounds_pct"]
+    rises = " to ".join(_number(x, suffix="%") for x in stress["sale_rise_rate_bounds_pct"])
+    return f"""<div class="possible"><b>Possible win rate · {_number(low, suffix="%")} to {_number(high, suffix="%")}</b>
+<div class="track" aria-hidden="true"><i style="left:{low:.6f}%;width:{high-low:.6f}%"></i></div>
+Price rises · {rises}<br>Coverage stress · {stress["ungraded"]} ungraded</div>"""
 
 
 def _benchmark_card(case):
@@ -1815,6 +1836,7 @@ def _benchmark_card(case):
     return f"""<article><h3>{_name(case["horizon"])} · {_name(case["cost"])}</h3>
 <p><b>{sales["wins"]} of {sales["completed"]} sales profitable</b> · {_number(sales["net_win_rate_pct"], suffix="%")}
 <br>95% Wilson interval · {confidence}</p>
+{_possible_rates(sample["coverage_stress"])}
 {_benchmark_bars("Price direction", sample["direction"])}
 {_benchmark_bars("Profit after costs", sample["profit"])}
 <div class="entry-audit"><b>{case["mature"]} mature offers · {sample["excluded_paths"]} excluded paths</b>
@@ -1832,7 +1854,10 @@ def _benchmark_chart(report):
 <p>Bars show correct predictions from 0 to 100% on the same scored sales. The prior uses the frozen baseline.
 Always negative predicts no rise or no profit every time. Check how many positive outcomes each forecast missed.</p>
 <div class="benchmark-grid">{cards}</div>
-<p class="hint">Sales rates require complete paths. Entry and exit counts include excluded paths.
+<p class="hint">Observed rates and forecast comparisons require complete paths. Coverage stress shows possible
+win rates on a 0 to 100% scale if unresolved offers and excluded sales could go either way.
+These ranges describe missing outcomes. Wilson intervals describe sampling uncertainty.
+Entry and exit counts include excluded paths.
 Missing opening sessions are a subset of unknown entries. Overlapping orders can narrow the intervals.
 These results cover the original offers regardless of the account selected above.</p></section>"""
 

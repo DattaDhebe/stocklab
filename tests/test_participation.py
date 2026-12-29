@@ -98,6 +98,17 @@ class ParticipationTests(unittest.TestCase):
         source.observations[-1] = when, revision, (replace(bar, volume=2**53 - 1), *other)
         self.assertEqual(measure(self.market, panel)[1]["observations"][0]["measured"], 100)
 
+    def test_provider_dispute_excludes_an_otherwise_valid_singleton(self):
+        data = panel_for(self.market, 101)
+        before = measure(self.market, market_for(data))
+        data["bars"][0]["disputed"] = False
+        self.assertEqual(measure(self.market, market_for(data)), before)
+        data["bars"][0]["disputed"] = True
+        changed = measure(self.market, market_for(data))[1]["observations"][0]
+        self.assertEqual(changed["measured"], 100)
+        self.assertEqual(changed["excluded"]["unresolved_observation"], 1)
+        self.assertNotEqual(changed["observations_digest"], before[1]["observations"][0]["observations_digest"])
+
     def test_changed_counts_and_identical_direction_substitution_both_change_identity(self):
         first = measure(self.market, market_for(self.data))
         self.data["bars"][0]["close"] = 102

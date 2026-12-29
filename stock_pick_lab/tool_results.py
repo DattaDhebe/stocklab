@@ -969,6 +969,10 @@ class HorizonReplay(_Report):
 class BenchmarkForecast(_Fields):
     scored: int
     abstained: int
+    unresolved_predictions: int
+    unresolved_positive_calls: int
+    unresolved_abstentions: int
+    unresolved_prior_disagreements: int
     correct: int
     positive_calls: int
     missed_positives: int
@@ -980,8 +984,32 @@ class BenchmarkForecast(_Fields):
     always_positive_accuracy_pct: float | None
     balanced_accuracy_pct: float | None
     paired_advantage_pp: float | None
+    advantage_over_prior_pp: float | None
+    advantage_over_prior_bounds_pp: list[float] | None
+    precision: float | None
+    precision_bounds: list[float] | None
+    recall: float | None
+    recall_bounds: list[float] | None
     brier: float | None
     prior_brier: float | None
+
+
+class BenchmarkSales(_Fields):
+    completed: int
+    wins: int
+    sale_rises: int
+    net_win_rate_pct: float | None
+    sale_rise_rate_pct: float | None
+    conditional_coverage_pct: float | None
+    net_win_rate_bounds_pct: list[float] | None
+    sale_rise_rate_bounds_pct: list[float] | None
+    wilson_95_pct: list[float] | None
+
+
+class BenchmarkStress(_Fields):
+    ungraded: int
+    net_win_rate_bounds_pct: list[float] | None
+    sale_rise_rate_bounds_pct: list[float] | None
 
 
 class BenchmarkOutcomes(_Fields):
@@ -1002,7 +1030,8 @@ class BenchmarkVintage(_Fields):
     excluded_paths: int
     included: BenchmarkOutcomes
     excluded: BenchmarkOutcomes
-    sales: dict
+    sales: BenchmarkSales
+    coverage_stress: BenchmarkStress
     benchmark: dict
     direction: BenchmarkForecast
     profit: BenchmarkForecast

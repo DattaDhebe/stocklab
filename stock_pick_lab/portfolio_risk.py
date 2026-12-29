@@ -651,6 +651,9 @@ def review_risk(market: EvidenceMarket, path: Path, *, prior_risk_id: str | None
             _require(shared, "Supply a proposal with require_holding_reviews to use --risk-at")
             last = result["reviews"][-1]
             recheck = _recheck(frozen.evidence, proposal, holdings, last, risk_at)
+        # The final book read can overlap a change to the loaded evidence.
+        # Check the market and each review clock after that read finishes.
+        _check_book(path, raw, data)
         final = frozen.reproject().evidence
         _require(final.input_id == original, "Market evidence changed during risk review")
         # Prospective reviews deliberately sit outside the market evidence ID.
@@ -663,7 +666,6 @@ def review_risk(market: EvidenceMarket, path: Path, *, prior_risk_id: str | None
             _require(recheck == _recheck(final, proposal, holdings, last, risk_at),
                      "Entry evidence changed during risk recheck")
             last["proposal_window"] = recheck
-        _check_book(path, raw, data)
         return result
     except (AttributeError, Inexact, InvalidOperation, KeyError, OverflowError, RecursionError, TypeError):
         raise ValueError("Malformed paper account or quote reports") from None

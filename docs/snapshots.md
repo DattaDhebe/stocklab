@@ -44,13 +44,18 @@ slots for each selection. The benchmark has its own counts.
 | `unscheduled` | The supplied calendar ends before this slot. No date is guessed. |
 | `invalid` | A visible original or correction has invalid prices, volume or both. Check `reasons`. |
 | `withdrawn` | The latest valid revision withdrew the observation. |
-| `conflict` | The revisions, issuer or listing could not be reconciled. |
+| `conflict` | The revisions, issuer or listing could not be reconciled, or the source explicitly disputed a receipt. |
 
 Only `observed` has a receipt timestamp. One corrupt correction prevents
 falling back to an earlier price on the same date. Every other session
 remains visible. An audit never emits a partial price history, outcome or
 accuracy estimate. The `complete` flag covers selected receipts and any
 configured benchmark. An empty selection cannot establish coverage.
+
+An explicit [provider dispute](evidence.md) counts as a price conflict
+even if the numbers match another receipt. The audit withholds the price
+from the time the dispute became visible. A simulated sale requiring
+that price stays unresolved at both cost levels.
 
 Use the original selector and turnover floor. The audit checks the saved
 decision and its calendar first. Changed original history, malformed clocks,

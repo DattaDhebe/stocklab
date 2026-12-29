@@ -47,6 +47,41 @@ def fixture(exchange="XNAS", zone="America/New_York", currency="USD", unit_scale
 
 
 class EvidenceTests(unittest.TestCase):
+    def test_benchmark_dispute_changes_the_input_identity_without_a_listing_block(self):
+        data = fixture(count=3)
+        clean = self.load(data)
+        index = next(row for row in data["bars"] if row["ticker"] == data["benchmark"])
+        index["disputed"] = True
+        disputed = self.load(data)
+        self.assertNotEqual(clean.input_id, disputed.input_id)
+        self.assertEqual(clean.blocked, disputed.blocked)
+        self.assertEqual(disputed.counts["unresolved"], 1)
+        self.assertNotIn(date.fromisoformat(index["date"]), disputed.market().series[data["benchmark"]])
+
+    def test_visible_dispute_survives_identical_retries_and_later_numeric_revisions(self):
+        for profile in (("XNAS", "America/New_York", "USD"), ("XLON", "Europe/London", "GBP"),
+                        ("XTKS", "Asia/Tokyo", "JPY"), ("NSE", "Asia/Kolkata", "INR")):
+            with self.subTest(profile=profile):
+                data = fixture(*profile)
+                original = data["bars"][404]
+                key = original["ticker"]
+                before = self.load(data, 202)
+                clean = self.load(data).input_id
+                original["disputed"] = False
+                self.assertEqual(self.load(data).input_id, clean)
+                # A later revision can change a quote but cannot certify a disputed history.
+                dispute = dict(original, disputed=True, revision=1, received_at=data["sessions"][203]["open"])
+                correction = dict(original, revision=2, received_at=data["sessions"][204]["open"])
+                data["bars"].extend([correction, dispute, dict(dispute)])
+                self.assertEqual(self.load(data, 202).input_id, before.input_id)
+                for index in (203, 204):
+                    gap = self.load(data, index)
+                    self.assertIn("price_conflict", gap.blocked[key])
+                    self.assertNotIn(before.as_of, gap.market().series[key])
+                data["bars"][-1]["withdrawn"] = True
+                with self.assertRaisesRegex(ValueError, "dispute"):
+                    self.load(data)
+
     def test_full_history_health_uses_all_reviews_and_active_prices(self):
         data = fixture(count=254)
         del data["sessions"][2]["actions_reviewed_at"]

@@ -11,27 +11,32 @@ from .horizon_metrics import _check_exit, _net_pnl, _number, _ratio
 from .sale_integrity import check_incomplete
 
 _MODELS = ("prior", "original", "offset", "score")
+_TARGETS = ("sale_rise", "profit")
 _HALF = Decimal(".5")
 _ZERO = Decimal(0)
 
 
-def _sensitivity(total, n, unknown):
-    """Each uncertain sale can add no grade, a negative grade or a positive grade.
+def _endpoint(total, n, candidates, upper):
+    """Return the numerator and count for the most extreme nonempty mean.
 
-    For exactly k more sales, the k smallest individual minima attain the
-    lower endpoint. Use the k largest maxima for the upper endpoint. Search
-    all k with a nonempty denominator, including zero for an observed sample.
+    For exactly k additions, the k smallest minima attain the lower endpoint.
+    Use the k largest maxima for the upper endpoint. Check every prefix,
+    including zero additions when there are already observations.
     """
+    numerator = best = total
+    count = n
+    for size, change in enumerate(sorted(candidates, reverse=upper), n + 1):
+        numerator += change
+        difference = numerator * count - best * size
+        if not count or (difference > 0 if upper else difference < 0):
+            best, count = numerator, size
+    return best, count
+
+
+def _sensitivity(total, n, unknown):
+    """Each uncertain sale can add no grade, a negative grade or a positive grade."""
     def endpoint(upper):
-        numerator = best = total
-        count = n
-        values = sorted((row[int(upper)] for row in unknown), reverse=upper)
-        for size, change in enumerate(values, n + 1):
-            numerator += change
-            difference = numerator * count - best * size
-            if not count or (difference > 0 if upper else difference < 0):
-                best, count = numerator, size
-        return _ratio(best, count)
+        return _ratio(*_endpoint(total, n, (row[int(upper)] for row in unknown), upper))
 
     return {"observed": _ratio(total, n), "lower": endpoint(False), "upper": endpoint(True)}
 
@@ -138,6 +143,7 @@ class _Date:
     winner: bool = False
     selected: set = field(default_factory=set)
     errors: dict = field(default_factory=lambda: {key: [_ZERO, _ZERO] for key in ("original", "score")})
+    uncertain: list = field(default_factory=list)
 
     def add(self, estimates, rise, profit):
         self.sales += 1
@@ -148,6 +154,32 @@ class _Date:
             errors[1] += (q - int(profit)) ** 2
             if profit and kept:
                 self.selected.add(key)
+
+
+def _date_bounds(days, index, scored_dates):
+    """A date with any observed sale always contributes one vote.
+
+    First bound the mean within each date. A date with only unresolved
+    observations can contribute its extreme mean or stay absent. Search
+    those optional dates together before converting either limit to float.
+    """
+    def endpoint(upper):
+        total = _ZERO
+        optional = []
+        for day in days:
+            change = day.errors["score"][index] - day.errors["original"][index]
+            if day.uncertain:
+                candidates = (pair[index][int(upper)] for pair in day.uncertain)
+                best, count = _endpoint(change, day.sales, candidates, upper)
+                if not day.sales:
+                    optional.append(best / count)
+                    continue
+                total += best / count
+            elif day.sales:
+                total += change / day.sales
+        return _ratio(*_endpoint(total, scored_dates, optional, upper))
+
+    return [endpoint(False), endpoint(True)]
 
 
 def _by_date(days):
@@ -165,12 +197,18 @@ def _by_date(days):
     for key in ("original", "score"):
         selected = sum(key in d.selected for d in winners)
         report[key] = {"selected_winner_dates": selected, "missed_winner_dates": len(winners) - selected}
-    for i, target in enumerate(("sale_rise", "profit")):
+    uncertain = any(d.uncertain for d in days)
+    for i, target in enumerate(_TARGETS):
         for key in ("original", "score"):
             total = sum(d.errors[key][i] / d.sales for d in scored)
             report[key][target + "_brier"] = _ratio(total, len(scored))
         delta = sum((d.errors["score"][i] - d.errors["original"][i]) / d.sales for d in scored)
-        report["score_minus_original"][target + "_brier_change"] = _ratio(delta, len(scored))
+        observed = _ratio(delta, len(scored))
+        bounds = [observed, observed] if scored else None
+        if uncertain:
+            bounds = _date_bounds(days, i, len(scored))
+        report["score_minus_original"][target + "_brier_change"] = observed
+        report["score_minus_original"][target + "_brier_bounds"] = bounds
     return report
 
 
@@ -183,7 +221,6 @@ class Comparison:
         self._groups = {key: _Economics() for key in ("added", "removed", "shared", "none")}
         self._difference = _ZERO
         self._missing = dict.fromkeys(("skipped", "unfilled", "unresolved", "excluded"), 0)
-        self._uncertain = {"sale_rise": [], "profit": []}
         self._days = {}
 
     @research_arithmetic()
@@ -199,16 +236,19 @@ class Comparison:
         if status == "completed":
             return self.add(predictions, sale, signal=signal)
         check_incomplete(sale)
+        ranges = []
         if status == "unresolved":
             prior = _prediction(predictions["original"])
             revised = _prediction(predictions["score"])
             with localcontext(prec=3300):
-                for i, target in enumerate(self._uncertain, 1):
-                    a, b = prior[i], revised[i]
+                for a, b in zip(prior[1:3], revised[1:3], strict=True):
                     losses = [(b - label) ** 2 - (a - label) ** 2 for label in (0, 1)]
-                    self._uncertain[target].append((min(losses), max(losses)))
+                    ranges.append((min(losses), max(losses)))
         self._missing[status] += 1
-        self._days.setdefault(signal, _Date()).incomplete |= status == "unresolved"
+        day = self._days.setdefault(signal, _Date())
+        if status == "unresolved":
+            day.incomplete = True
+            day.uncertain.append(ranges)
 
     @research_arithmetic()
     def add(self, predictions, sale, *, signal=None):
@@ -249,7 +289,8 @@ class Comparison:
         changes = {}
         with localcontext(prec=3300):
             dated = _by_date(self._days.values()) if None not in self._days else None
-            for target, unknown in self._uncertain.items():
+            for i, target in enumerate(_TARGETS):
+                unknown = [pair[i] for day in self._days.values() for pair in day.uncertain]
                 before = getattr(self._models["original"], target)
                 after = getattr(self._models["score"], target)
                 delta = _sensitivity(after.squared - before.squared, n, unknown)

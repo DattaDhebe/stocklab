@@ -2,7 +2,9 @@
 
 import json
 import unittest
+from datetime import date
 from decimal import Decimal, Inexact, localcontext
+from fractions import Fraction
 from itertools import product
 
 from stock_pick_lab.horizon_comparison import Comparison
@@ -91,6 +93,61 @@ class HorizonComparisonTests(unittest.TestCase):
                 self.assertEqual(result["paired"], count)
                 self.assertEqual(result["profit_brier_change"], -.27 if count else None)
                 self.assertEqual(result["profit_brier_bounds"], [min(possible), max(possible)] if possible else None)
+
+    def test_date_bounds_allow_missing_sales_and_whole_optional_dates(self):
+        # Each unknown can stay absent or supply one common label to the pair.
+        # Check both endpoints against enumeration, including dates with no
+        # sales, a partially observed date and several optional dates.
+        unresolved = {"status": "unresolved"}
+        pending = [(1, ".8"), (1, ".6"), (2, ".2"), (2, ".7"), (3, ".49")]
+        for n in (0, 1):
+            audit = Comparison()
+            for status in (None, {"status": "skipped"}, {"status": "unfilled"}):
+                audit.observe(forecasts(), status, signal=date(2025, 2, 4))
+            fixed = []
+            if n:
+                pair = dict(forecasts(), original=prediction(profit=".5"), score=prediction(profit=".6"))
+                audit.add(pair, sale(.02, .01, 1), signal=date(2025, 2, 1))
+                fixed.append((1, ".6", 1))
+            for size in range(len(pending) + 1):
+                if size:
+                    day, p = pending[size - 1]
+                    pair = dict(forecasts(), original=prediction(profit=".5"), score=prediction(profit=p))
+                    audit.observe(pair, unresolved, signal=date(2025, 2, day))
+                possible = []
+                for labels in product((None, 0, 1), repeat=size):
+                    days = {}
+                    extra = [(day, p, y) for (day, p), y in zip(pending[:size], labels, strict=True) if y is not None]
+                    for day, p, y in fixed + extra:
+                        difference = (Fraction(p) - y) ** 2 - (Fraction(".5") - y) ** 2
+                        days.setdefault(day, []).append(difference)
+                    if days:
+                        possible.append(sum(sum(v) / len(v) for v in days.values()) / len(days))
+                daily = audit.report()["by_date"]
+                self.assertEqual(daily["scored_dates"], n)
+                change = daily["score_minus_original"]
+                self.assertEqual(change["profit_brier_change"], -.09 if n else None)
+                expected = [float(min(possible)), float(max(possible))] if possible else None
+                self.assertEqual(change["profit_brier_bounds"], expected)
+                self.assertEqual(change["sale_rise_brier_bounds"], [0, 0] if possible else None)
+
+    def test_date_endpoints_preserve_cancellation_before_rounding(self):
+        audit = Comparison()
+        base = prediction(profit=".5")
+        high = prediction(rise=".8", profit=".8")
+        close = prediction(rise=".4" + "9" * 118, profit=".5" + "0" * 117 + "1")
+        with localcontext() as context:
+            context.prec = 2
+            context.traps[Inexact] = True
+            for day, prior, score in ((1, base, high), (2, high, close)):
+                audit.add(dict(forecasts(), original=prior, score=score), sale(0, 0, 0), signal=date(2025, 2, day))
+            audit.observe(forecasts(), {"status": "unresolved"}, signal=date(2025, 2, 3))
+            change = audit.report()["by_date"]["score_minus_original"]
+        diluted = float(Fraction("1e-119") / 3)
+        self.assertEqual(change["profit_brier_bounds"], [diluted, 5e-120])
+        self.assertEqual(change["sale_rise_brier_bounds"], [-5e-120, -diluted])
+        self.assertEqual(change["profit_brier_change"], 5e-120)
+        self.assertEqual(change["sale_rise_brier_change"], -5e-120)
 
     def test_matched_probabilities_signed_bias_and_gross_loss_units(self):
         audit = Comparison()

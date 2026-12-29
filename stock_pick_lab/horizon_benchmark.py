@@ -3,7 +3,9 @@
 from collections import Counter
 from copy import deepcopy
 
+from .arithmetic import research_arithmetic
 from .evidence import _require
+from .horizon_metrics import _advantage_bounds, _positive_bounds
 
 _STATES = ("completed", "unfilled", "skipped", "unresolved")
 
@@ -46,22 +48,36 @@ def _counts(row, keys):
     return sum(numbers)
 
 
-def _classification(row, completed, unresolved):
+def _classification(row, completed, unresolved, *, positives=None):
     """Reconstruct the paired confusion matrix from the existing forecast grades."""
     n = row["scored"]
     actual, calls, hits = row["actual_positives"], row["positive_calls"], row["correct_positive_calls"]
     misses, wrong = actual - hits, calls - hits
     negatives = n - actual - wrong
     _counts(row, ("actual_positives", "positive_calls", "correct_positive_calls", "correct",
-                  "always_negative_correct", "prior_correct", "unresolved_positive_calls"))
+                  "always_negative_correct", "prior_correct", "unresolved_positive_calls",
+                  "unresolved_prior_disagreements"))
+    pending = row["unresolved_predictions"]
+    positive = row["unresolved_positive_calls"]
+    disagreements = row["unresolved_prior_disagreements"]
     _require(_counts(row, ("scored", "abstained")) == completed
              and _counts(row, ("unresolved_predictions", "unresolved_abstentions")) == unresolved
-             and row["unresolved_positive_calls"] <= row["unresolved_predictions"]
+             and max(positive, disagreements) <= pending
+             and (positives is None or actual <= positives <= actual + row["abstained"])
              and row["always_negative_correct"] == n - actual and row["prior_correct"] <= n
              and min(misses, wrong, negatives) >= 0 and hits + negatives == row["correct"],
              "Inconsistent paired forecast totals")
+    margin = row["correct"] - row["prior_correct"]
+    _require(row["advantage_over_prior_pp"] == (100 * margin / n if n else None)
+             and row["advantage_over_prior_bounds_pp"] == _advantage_bounds(margin, n, pending, disagreements)
+             and (row["precision_bounds"], row["recall_bounds"]) == _positive_bounds(
+                 hits, calls, actual, positive, pending - positive),
+             "Inconsistent forecast sensitivity")
     return {
         **{key: row[key] for key in ("scored", "abstained", "unresolved_predictions", "actual_positives",
+                                    "unresolved_positive_calls", "unresolved_abstentions",
+                                    "unresolved_prior_disagreements", "advantage_over_prior_pp",
+                                    "advantage_over_prior_bounds_pp", "precision_bounds", "recall_bounds",
                                     "positive_calls", "correct_positive_calls", "correct", "accuracy_pct",
                                     "accuracy_bounds_pct", "prior_accuracy_pct", "always_negative_accuracy_pct",
                                     "paired_advantage_pp", "paired_advantage_bounds_pp", "precision", "recall",
@@ -83,6 +99,17 @@ def _coverage(row, states, total):
         _require(_counts(reasons, reasons) == row["unresolved_" + stage], "Inconsistent unresolved sale counts")
 
 
+def _sale_bounds(sales, unknown):
+    """Give each ungraded offer at most one additional binary outcome."""
+    total = sales["completed"] + unknown
+
+    def limits(count):
+        return [100 * count / total, 100 * (count + unknown) / total] if total else None
+
+    return {"net_win_rate_bounds_pct": limits(sales["wins"]),
+            "sale_rise_rate_bounds_pct": limits(sales["sale_rises"])}
+
+
 def _results(section, cost, vintage):
     window = section[vintage]
     sample = window[cost]
@@ -95,17 +122,24 @@ def _results(section, cost, vintage):
     completed = sales["completed"]
     reference = sales["benchmark"]
     _require(_counts(sales, ("wins", "losses", "breakeven")) == completed == counts["included"]["completed"]
+             and _counts(sales, ("sale_rises",)) <= completed
              and _counts(reference, ("matched", "unmatched")) == completed
              and _counts(reference, ("outperformed",)) <= reference["matched"], "Inconsistent benchmark sample")
     unknown = counts["included"]["unresolved"]
+    # An exit before a data gap stays excluded, even if the simulator recorded
+    # a label. A wider stress case drops that label and varies it both ways.
+    ungraded = unknown + counts["excluded"]["unresolved"] + counts["excluded"]["completed"]
+    observed = {k: sales[k] for k in ("completed", "wins", "losses", "breakeven", "sale_rises",
+                                       "net_win_rate_pct", "wilson_95_pct", "mean_net_return_pct",
+                                       "mean_net_pnl", "profit_factor", "conditional_coverage_pct")}
     return {
         "complete_paths": window["complete_paths"], "excluded_paths": window["excluded_paths"], **counts,
-        "sales": {k: sales[k] for k in ("completed", "wins", "losses", "breakeven", "sale_rises",
-                                        "net_win_rate_pct", "wilson_95_pct", "mean_net_return_pct",
-                                        "mean_net_pnl", "profit_factor")},
+        "sales": {**observed, **_sale_bounds(sales, unknown),
+                  "sale_rise_rate_pct": 100 * sales["sale_rises"] / completed if completed else None},
+        "coverage_stress": {"ungraded": ungraded, **_sale_bounds(sales, ungraded)},
         "benchmark": reference,
-        "direction": _classification(sales["sale_rise_forecast"], completed, unknown),
-        "profit": _classification(sales["profit_forecast"], completed, unknown),
+        "direction": _classification(sales["sale_rise_forecast"], completed, unknown, positives=sales["sale_rises"]),
+        "profit": _classification(sales["profit_forecast"], completed, unknown, positives=sales["wins"]),
     }
 
 
@@ -131,7 +165,8 @@ def _cases(report):
                 "first_per_issuer": {
                     **{k: first[k] for k in ("reservations", "overlapping", "issuers", "mature",
                                               "pending", "outside_calendar")},
-                    **{k: isolated[k] for k in ("complete_paths", "excluded_paths", "sales", "benchmark")},
+                    **{k: isolated[k] for k in ("complete_paths", "excluded_paths", "sales", "benchmark",
+                                               "coverage_stress")},
                 },
             }
 
@@ -154,6 +189,7 @@ def _accounts(funded):
             "split_on": funded["split_on"], "policy": "original", "cases": cases}
 
 
+@research_arithmetic()
 def benchmark_summary(replay):
     """Return a detached view with no individual positions or variable-length event histories."""
     flags = ("verified_accuracy", "verified_forward", "automatic_promotion", "trading_authority", "grading_enabled")
@@ -171,6 +207,9 @@ def benchmark_summary(replay):
         "limitations": [
             "Original outcomes use evidence at the scheduled close. Later corrections remain separate.",
             "Only completed sales on complete paths enter observed rates. Pending and excluded offers stay outside.",
+            ("Sales bounds vary unresolved outcomes on complete paths. Coverage stress also varies excluded "
+             "completed and unresolved offers. Both omit confirmed refusals and skips."),
+            "Bounds describe possible outcomes with defined rates. They are separate from confidence intervals.",
             "Price rises, positive after-cost returns and correct forecasts measure different events.",
             "Always negative predicts no rise or no profit for each scored sale. It never simulates an order.",
             "The index uses matched windows. Independent offers can overlap and narrow win intervals.",

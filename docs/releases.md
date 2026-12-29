@@ -33,7 +33,14 @@ the release links above.
   horizons and costs. Separate missing opening evidence from unfilled
   orders and unsettled exits. Check [purchase-day actions](sales.md)
   and exact stop and target comparisons through later adjustments.
-
+- [Check the effect of missing outcomes](benchmarks.md#could-missing-sales-change-the-conclusion)
+  on sale rates and forecast accuracy. Compare paired probability errors
+  by sale and by date. Opening features now use exact adjusted price
+  ratios. This can change historical cash forecasts near an opening
+  limit. Retain the original installation for existing studies.
+- [Flag disputed daily prices](evidence.md) even when two reports contain
+  identical numbers. The forward audit shows the conflict. Portfolio risk
+  reviews recheck market and entry evidence after the final book read.
 - [Replay forecast changes](release_review.md) against the estimates
   available at the start of the year. Inspect dates held out at the split.
 - [Compare order rankings](paired_orders.md) and check what happened to

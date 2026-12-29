@@ -94,6 +94,12 @@ zero to one. Both horizons share this fit for each cost schedule. A first
 session must fall strictly before the first day of the signal month to
 supply an opening label.
 
+The two-stage and participation studies use the original adjusted
+price ratios for each opening gap, including the check after slippage.
+A split or cash distribution can put the opening exactly on the permitted
+boundary even when the displayed price appears just outside it. Original
+volumes still come from unadjusted sessions.
+
 The annual regressions use only orders whose scheduled holding period
 ended before January 1 of the signal year, even if a sale occurred early.
 Each holding period and cost schedule has its own cash fit. The direct
