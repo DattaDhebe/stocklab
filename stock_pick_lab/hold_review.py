@@ -257,7 +257,7 @@ class _Scores:
 
 
 class HoldStudy:
-    def __init__(self, market, days, terms, start, split, limit, capital):
+    def __init__(self, market, days, terms, start, split, limit, capital, *, exit_windows=False):
         self.capital = capital
         self.market, self.days, self.terms = market, days, terms
         self.start, self.split, self.limit = start, split, limit
@@ -265,6 +265,10 @@ class HoldStudy:
         self.periods = {k: {h: {c: _Scores() for c in terms} for h in _LENGTH}
                         for k in ("released", "withheld", "later")}
         self.receipts = []
+        self.windows = None
+        if exit_windows:
+            from .exit_windows import WindowStudy
+            self.windows = WindowStudy(self)
         indexes = {d: i for i, d in enumerate(_mature_sessions(market))}
 
         @lru_cache(maxsize=91)
@@ -291,6 +295,8 @@ class HoldStudy:
                     evidence.append([row["ticker"], list(map(str, p.features)), str(p.hold), str(p.early)])
             _require(skipped.total() + len(pairs) == len(projections), "Unreconciled review coverage")
             fit.stage(day, period[-1], pairs)
+            if self.windows is not None:
+                self.windows.record(i, horizon, cost, pairs)
             self.receipts.append(_digest([str(day), horizon, cost, snapshot.support, evidence]))
             if day >= self.start:
                 section = "later" if day >= self.split else "released" if period[-1] < self.split else "withheld"

@@ -1,0 +1,341 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>StockLab · Market replay</title>
+<style>
+:root{color-scheme:dark;--paper:#08141c;--panel:#0e202b;--edge:#243b47;--ink:#eef7fa;--soft:#a0b8c5;--mint:#56ebc8;--pool:#b2b3ff;--gold:#f8bd73;--down:#ff968e}
+*{box-sizing:border-box}
+body{margin:0;background:radial-gradient(ellipse at 22% -12%,#123b43 0,transparent 48%),var(--paper);color:var(--ink);font:15px/1.5 system-ui,sans-serif;min-height:100vh;font-variant-numeric:tabular-nums}
+main{width:min(1176px,94%);margin:auto;padding:24px 0 38px}
+button,input,select{font:inherit;color:inherit;accent-color:var(--mint)}
+button,select{cursor:pointer;background:transparent;border:1px solid transparent;border-radius:9px;font-size:14px;font-weight:600;padding:9px 13px}
+button:hover,select:hover{background:#213845}
+*:focus-visible{outline:3px solid var(--gold);outline-offset:3px}
+h1,h2,p{margin:0}
+h1{font-size:clamp(28px,3.2vw,44px);font-weight:650;line-height:1.13;letter-spacing:-.044em}
+h2{font-size:18px;letter-spacing:-.02em;font-weight:630}
+p,small{color:var(--soft)}
+header,.row,.tools,.player,.legend,.mkt,.toggle,.step,.foot,.brand{display:flex;align-items:center}
+header,.row,.tools,.foot{justify-content:space-between;gap:14px;flex-wrap:wrap}
+header{margin-bottom:32px}
+.brand{gap:12px;font-size:21px;font-weight:720;letter-spacing:-.04em}
+.mark{display:flex;align-items:flex-end;gap:4px;width:30px;height:24px;transform:skew(-10deg)}
+.mark i{height:65%;width:6px;background:var(--mint);border-radius:2px}
+.mark i:nth-child(2){height:40%}.mark i:last-child{height:100%}
+.tag,.kicker,.date{font:600 12px/1.4 ui-monospace,Consolas,monospace;letter-spacing:.09em;text-transform:uppercase}
+.tag{color:var(--gold);letter-spacing:.06em;border:1px solid #745338;border-radius:40px;padding:6px 12px}
+.kicker{color:var(--mint);margin-bottom:8px}
+.tools{margin:24px 0 14px}
+.toggle{padding:4px;background:#091a23;border:1px solid var(--edge);border-radius:13px;gap:2px}
+.toggle button{color:var(--soft);white-space:nowrap}
+.toggle [aria-pressed=true]{background:#21424a;color:var(--ink)}
+.fees{display:flex;gap:12px;align-items:center;color:var(--soft);font-size:14px}
+.fees [aria-pressed=true]{background:#493629;color:#ffdaac}
+.desk{display:grid;grid-template-columns:minmax(0,2.1fr) minmax(288px,1fr);gap:14px}
+section{background:var(--panel);border:1px solid var(--edge);border-radius:20px;min-width:0;padding:23px}
+.title{font-size:14px;color:var(--soft)}
+.date{letter-spacing:.035em;color:var(--ink);font-size:13px}
+.legend{gap:clamp(14px,4vw,58px);margin:21px 0 6px}
+.legend span{display:block;color:var(--soft);font-size:13px}
+.legend strong{display:block;font-size:clamp(19px,2.4vw,31px);letter-spacing:-.045em;line-height:1.35;font-weight:600}
+.legend i{display:inline-block;vertical-align:middle;margin-right:6px;width:16px;border-top:3px solid currentColor}
+.legend div:first-child,.legend div:first-child i{color:var(--mint)}
+.legend div:nth-child(2),.legend div:nth-child(2) i{color:var(--pool)}
+.legend div:nth-child(2) i{border-top-style:dashed}
+.legend div:last-child,.legend div:last-child i{color:var(--gold)}
+.legend div:last-child i{border-top-style:dotted}
+canvas{display:block;width:100%;height:clamp(216px,29vh,355px);touch-action:pan-y;cursor:crosshair}
+.player{gap:12px;padding-top:12px}
+.player button{line-height:1;height:42px;min-width:42px;display:flex;align-items:center;justify-content:center;padding:0}
+#play{border-radius:50%;background:var(--mint);color:var(--paper)}
+#play:hover{background:#acf7e6}
+#play i{width:13px;height:15px;border-inline:4px solid currentColor}
+#play[data-mode=play] i{width:0;height:0;border:8px solid transparent;border-left:13px solid currentColor;margin-right:-11px}
+#play[data-mode=again] i{border:none;height:auto;width:auto;font-size:24px}
+#seek{width:100%;min-width:48px;cursor:ew-resize;height:38px;margin:0}
+#count{color:var(--soft);font-size:13px;white-space:nowrap}
+#speed{border-color:var(--edge);padding:7px 6px;background:var(--panel)}
+.hint{font-size:13px;margin-top:9px}
+.sidebar{display:flex;flex-direction:column;gap:14px}
+#edge{display:block;letter-spacing:-.05em;font-size:38px;line-height:1.25;font-weight:650}
+#market-list{display:grid;gap:5px}
+.mkt{position:relative;width:100%;text-align:left;justify-content:space-between;gap:8px;padding:10px 9px;display:grid;grid-template-columns:4.7em 1fr 3.9em}
+.mkt[aria-pressed=true]{background:#17333c;border-color:#366168}
+.mkt strong{font-weight:600;text-align:right}
+.track{height:8px;background:#213b48;border-radius:4px;position:relative}
+.track::before{position:absolute;top:-4px;bottom:-4px;left:50%;width:1px;content:"";background:#74929f}
+.track i{height:100%;display:block;position:absolute;border-radius:3px}
+.callout{margin-top:auto;border-top:1px solid var(--edge);padding-top:15px;font-size:14px}
+.callout p{margin-top:4px}
+.steps{margin:16px 0;display:grid;grid-template-columns:repeat(4,1fr);gap:10px;padding:17px 5px}
+.step{align-items:flex-start;gap:10px}
+.step p{font-size:13px;line-height:1.5;margin:4px 0}
+.step b{font-weight:600}
+.step em{margin-top:1px;padding:2px 6px;font:600 13px/1.4 monospace;color:var(--mint);border:1px solid #33535b;border-radius:6px}
+.foot{border-top:1px solid var(--edge);padding-top:15px;font-size:13px;color:var(--soft)}
+summary{cursor:pointer;color:var(--ink)}
+details p{max-width:60ch;margin:8px 0}
+@media(max-width:900px){
+.desk{grid-template-columns:1fr}.steps{grid-template-columns:1fr 1fr}.sidebar{display:grid;grid-template-columns:1fr 1.4fr;align-items:center}
+#market-list{grid-column:2;grid-row:1/3}.callout{margin:0}
+}
+@media(max-width:600px){
+main{width:auto;padding:16px 12px 24px}.brand{font-size:19px;gap:6px}.tag{font-size:10px;padding:5px 8px}
+header{margin-bottom:24px;gap:6px}.mark{gap:3px;height:20px;width:25px}.mark i{width:5px}
+section{padding:15px 12px;border-radius:15px}.tools{margin:17px 0 12px;gap:10px}
+.toggle{width:100%;justify-content:space-between}.toggle button{flex:1;padding:9px 5px;font-size:13px}
+.fees{justify-content:space-between;width:100%;gap:5px;font-size:13px}.fees .toggle{width:auto}
+.fees button{padding:7px 10px}.row{gap:4px}.date{font-size:12px}
+.legend{gap:6px;justify-content:space-between;margin:14px 0 4px}.legend strong{font-size:clamp(16px,5.5vw,25px)}
+.legend span{font-size:12px}.legend i{width:12px;margin-right:4px}
+.sidebar{display:flex;align-items:stretch}.steps{grid-template-columns:1fr;gap:12px;margin:4px 0 12px}.step p{margin:1px 0}
+.player{gap:8px;padding-top:6px}#count{font-size:12px}#speed{font-size:13px}#edge{font-size:32px}
+canvas{height:218px}.title{font-size:13px}.hint{font-size:12px}
+}
+</style>
+</head>
+<body>
+<main>
+<header><div class="brand"><span class="mark" aria-hidden="true"><i></i><i></i><i></i></span>StockLab</div>
+<span class="tag">Fictional prices</span></header>
+<div class="kicker" id="period">Market replay</div>
+<h1>Did the top three beat the pool?</h1>
+<div class="tools">
+  <div class="toggle" role="group" aria-label="Market" id="markets">
+    <button data-region="us" aria-pressed="true">US</button><button data-region="uk" aria-pressed="false">UK</button>
+    <button data-region="japan" aria-pressed="false">Japan</button><button data-region="india" aria-pressed="false">India</button>
+  </div>
+  <div class="fees">Round-trip cost
+    <div class="toggle" role="group" aria-label="Round-trip cost">
+      <button data-cost="normal" aria-pressed="true">0.20%</button><button data-cost="doubled" aria-pressed="false">0.40%</button>
+    </div>
+  </div>
+</div>
+<noscript>Open this file in a browser with JavaScript enabled or use the results table in the README.</noscript>
+<div class="desk">
+  <section aria-labelledby="chart-title">
+    <div class="row"><h2 id="chart-title">Cumulative return</h2><time id="date" class="date"></time></div>
+    <div class="legend">
+      <div><span><i></i>Top three</span><strong id="top"></strong></div>
+      <div><span><i></i>Eligible pool</span><strong id="pool"></strong></div>
+      <div><span><i></i>Index</span><strong id="index"></strong></div>
+    </div>
+    <canvas id="plot" role="img" aria-label="Cumulative return after costs" aria-describedby="date top pool index"></canvas>
+    <div class="player">
+      <button id="play" aria-label="Pause" data-mode="pause"><i aria-hidden="true"></i></button>
+      <input type="range" min="0" value="0" step="1" id="seek" aria-label="Completed five-session windows">
+      <span id="count"></span>
+      <select id="speed" aria-label="Playback speed">
+        <option value="0.5">0.5×</option><option selected value="1">1×</option>
+        <option value="2">2×</option><option value="4">4×</option>
+      </select>
+    </div>
+    <p class="hint">Drag the timeline or tap the chart to inspect a five-session window.</p>
+  </section>
+  <section class="sidebar" aria-labelledby="delta-title">
+    <div>
+      <h2 id="delta-title">Top three minus the pool</h2>
+      <output id="edge" aria-live="off"></output>
+      <p class="title" id="caption"></p>
+    </div>
+    <div id="market-list" role="group" aria-label="Compare markets in percentage points"></div>
+    <div class="callout">
+      <b id="takeaway">At the final close</b>
+      <p id="summary"></p>
+    </div>
+  </section>
+</div>
+<div class="steps" aria-label="How the replay works">
+  <div class="step"><em>01</em><div><b>Screen</b><p>Check prices and liquidity at the signal date.</p></div></div>
+  <div class="step"><em>02</em><div><b>Rank</b><p>Freeze up to three picks. Empty slots stay in cash.</p></div></div>
+  <div class="step"><em>03</em><div><b>Replay</b><p>Follow five sessions and subtract round-trip costs.</p></div></div>
+  <div class="step"><em>04</em><div><b>Compare</b><p>Use the same dates for picks, the pool and the index.</p></div></div>
+</div>
+<div class="foot">
+  <details><summary>How to read these figures</summary>
+    <p>The pool includes every eligible stock. A positive gap means ranking added to the pool return. One percentage point (pp) is the difference between 3% and 2%.</p>
+    <p>The moving lines connect consecutive observations. Values update at each completed window. The bar scale stays fixed across all four markets and both fee settings.</p>
+    <p>Each market has its own benchmark. The four examples are separate simulations. No currency conversion or combined portfolio is implied.</p>
+  </details>
+  <span>Simulated returns only. Real-world accuracy remains unverified.</span>
+</div>
+</main>
+<script id="replay-data" type="application/json">{"dates":["2025-01-15","2025-01-22","2025-01-29","2025-02-05","2025-02-12","2025-02-19","2025-02-26","2025-03-05","2025-03-12","2025-03-19","2025-03-26","2025-04-02","2025-04-09","2025-04-16","2025-04-23","2025-04-30","2025-05-07","2025-05-14","2025-05-21","2025-05-28","2025-06-04","2025-06-11","2025-06-18","2025-06-25","2025-07-02","2025-07-09","2025-07-16","2025-07-23","2025-07-30","2025-08-06","2025-08-13","2025-08-20","2025-08-27","2025-09-03","2025-09-10","2025-09-17","2025-09-24","2025-10-01","2025-10-08","2025-10-15","2025-10-22","2025-10-29","2025-11-05","2025-11-12","2025-11-19","2025-11-26","2025-12-03","2025-12-10","2025-12-17","2025-12-24","2025-12-31"],"markets":{"us":{"name":"United States","normal":{"top":[0.0,0.24037,-1.656462,-1.615818,-2.663057,-3.37286,-3.37286,-3.37286,-3.522731,-3.691185,-3.743353,-3.748804,-4.458648,-4.944657,-4.944657,-4.425263,-4.925997,-3.105023,-3.056114,-1.604609,0.069289,0.966203,2.613936,3.822886,4.032012,5.321939,6.71669,8.447977,9.062152,10.299715,10.314832,9.683227,9.871856,9.701916,8.399397,7.741079,7.741079,7.741079,8.115214,9.431447,9.135827,9.17032,7.9166,8.445479,7.142346,7.142346,7.764203,8.57654,9.477706,11.786901,13.968761],"pool":[0.0,0.24037,-1.656462,-1.615818,-2.663057,-3.37286,-3.37286,-3.37286,-3.522731,-3.691185,-3.743353,-3.748804,-4.458648,-4.944657,-4.944657,-4.425263,-4.925997,-3.105023,-2.794984,-1.008229,0.591447,1.964372,3.704564,5.513907,5.949565,6.109737,7.214591,7.511044,8.119912,9.346784,9.36177,8.735621,8.922622,8.754149,7.462883,6.810253,6.810253,6.810253,7.181156,8.486017,8.192951,8.227146,6.984258,7.508567,6.216693,6.216693,6.833177,7.638496,8.295963,10.27021,11.69388],"index":[0.0,-1.283341,-2.358801,-1.620646,-2.832129,-3.753403,-4.598514,-4.771284,-5.443267,-7.065352,-6.60265,-7.939376,-8.527276,-6.905785,-5.770798,-6.265333,-6.575562,-5.788365,-6.164802,-5.227597,-3.194497,-2.4982,-1.538307,0.310747,0.056198,-0.242295,0.209753,1.503797,1.598087,0.659405,0.097027,-0.121699,0.324984,-0.891868,-0.789276,-2.027528,-2.426168,-3.008593,-5.211599,-4.47273,-5.709087,-5.790484,-6.57328,-5.19592,-5.846985,-5.362195,-4.113534,-4.256126,-3.241269,-2.508751,-2.013763],"wins":57,"fills":96,"drawdown":5.172593},"doubled":{"top":[0.0,0.04037,-2.052758,-2.208172,-3.44469,-4.213163,-4.213163,-4.213163,-4.425589,-4.656182,-4.771391,-4.840269,-5.605503,-6.148608,-6.148608,-5.69836,-6.31816,-4.711213,-4.853693,-3.619396,-2.172534,-1.491369,-0.080759,0.896605,0.898043,1.947315,3.093483,4.559802,4.942837,5.923772,5.726441,4.909654,4.880255,4.508274,3.128077,2.43302,2.43302,2.43302,2.720434,3.902509,3.552556,3.516249,2.25845,2.691427,1.388977,1.388977,1.909849,2.474235,3.119805,5.088654,6.9296],"pool":[0.0,0.04037,-2.052758,-2.208172,-3.44469,-4.213163,-4.213163,-4.213163,-4.425589,-4.656182,-4.771391,-4.840269,-5.605503,-6.148608,-6.148608,-5.69836,-6.31816,-4.711213,-4.596892,-3.034065,-1.661058,-0.515554,0.983346,2.543245,2.76155,2.71138,3.575426,3.654666,4.034385,5.006828,4.811205,4.001489,3.972344,3.603584,2.235334,1.546294,1.546294,1.546294,1.83122,3.003062,2.656139,2.620146,1.373236,1.802464,0.511289,0.511289,1.027652,1.587152,2.004483,3.660027,4.791035],"index":[0.0,-1.483341,-2.753655,-2.212979,-3.612741,-4.719388,-5.746579,-6.105776,-6.956131,-8.738351,-8.466502,-9.959618,-10.714698,-9.310553,-8.386263,-9.050299,-9.533211,-8.951869,-9.497761,-8.77485,-7.000297,-6.517374,-5.784015,-4.203125,-4.637813,-5.113027,-4.872825,-3.834668,-3.937667,-5.017328,-5.737956,-6.132456,-5.90039,-7.229932,-7.319442,-8.661552,-9.215876,-9.93934,-12.165047,-11.656049,-12.976124,-13.225296,-14.119865,-13.025522,-13.796766,-13.525316,-12.557309,-12.86223,-12.11287,-11.62329,-11.351332],"wins":52,"fills":96,"drawdown":6.355964}},"uk":{"name":"United Kingdom","normal":{"top":[0.0,0.68825,-0.183734,-1.035738,-1.684748,-2.335041,-2.489843,-2.489843,-2.749554,-2.270495,-2.187774,-2.339639,-3.594894,-3.94684,-4.955327,-4.955327,-5.116546,-3.132878,-2.77952,-1.772587,1.108148,1.248212,3.176424,4.488502,5.722165,6.459134,6.163705,7.925787,8.523414,7.77344,8.236963,7.135846,7.267616,7.019839,5.674107,5.416438,4.517719,4.517719,4.517719,5.089866,4.837847,5.515517,5.172412,4.796238,4.516252,3.123852,3.264477,4.72533,5.623888,7.612984,9.712478],"pool":[0.0,0.68825,-0.183734,-1.035738,-1.684748,-2.335041,-2.489843,-2.489843,-2.749554,-2.270495,-2.187774,-2.339639,-3.594894,-3.94684,-4.955327,-4.955327,-5.116546,-3.132878,-2.77952,-2.115651,0.755023,1.328056,3.457866,4.417658,6.459048,7.295696,8.085005,9.136823,9.741155,8.982766,9.45149,8.338018,8.471266,8.220709,6.859877,6.599317,5.690513,5.690513,5.690513,6.26908,6.014233,6.699507,6.352553,5.972157,5.689029,4.281006,4.423209,5.900454,6.809094,8.294123,10.679766],"index":[0.0,-1.258598,-1.744962,-2.111258,-2.352443,-3.653677,-3.93896,-4.532162,-5.000982,-5.211308,-6.104944,-5.757589,-6.825252,-7.17829,-6.762535,-5.760647,-5.758997,-4.804136,-3.823367,-2.933963,-3.308681,-1.523787,-0.499352,0.806247,0.843621,0.604778,1.464894,2.654154,1.77893,1.865581,0.953475,-0.001023,-0.277438,-0.226522,-1.386289,-2.211873,-3.108443,-2.772662,-3.621599,-4.581854,-4.787867,-5.022833,-4.977685,-4.172687,-4.604994,-4.725997,-5.210418,-2.869088,-2.846852,-2.71905,-0.800415],"wins":54,"fills":101,"drawdown":5.765117},"doubled":{"top":[0.0,0.48825,-0.582979,-1.630408,-2.472257,-3.312397,-3.530109,-3.530109,-3.851362,-3.44183,-3.424473,-3.638801,-4.941599,-5.352001,-6.408833,-6.408833,-6.62998,-4.864693,-4.707923,-3.911547,-1.285719,-1.3464,0.335093,1.410367,2.404867,2.913902,2.422483,3.917625,4.285221,3.355966,3.593778,2.33271,2.253907,1.881372,0.396492,0.084761,-0.835227,-0.835227,-0.835227,-0.358493,-0.663873,-0.087991,-0.479482,-0.901788,-1.232617,-2.680118,-2.677167,-1.495014,-0.846838,0.822095,2.587458],"pool":[0.0,0.48825,-0.582979,-1.630408,-2.472257,-3.312397,-3.530109,-3.530109,-3.851362,-3.44183,-3.424473,-3.638801,-4.941599,-5.352001,-6.408833,-6.408833,-6.62998,-4.864693,-4.707923,-4.247806,-1.631167,-1.268443,0.609329,1.341476,3.120043,3.72421,4.279797,5.086025,5.457755,4.518052,4.758537,3.483291,3.403601,3.026878,1.525303,1.210067,0.279734,0.279734,0.279734,0.761829,0.453015,1.035372,0.639479,0.212425,-0.122123,-1.585899,-1.582915,-0.387471,0.267993,1.461541,3.493744],"index":[0.0,-1.458598,-2.141059,-2.701597,-3.135924,-4.620446,-5.093625,-5.869509,-6.520024,-6.913946,-7.977702,-7.82132,-9.04996,-9.576469,-9.352303,-8.559539,-8.740818,-7.998689,-7.234834,-6.562509,-7.110094,-5.581152,-4.787764,-3.72886,-3.885709,-4.305579,-3.678833,-2.742504,-3.766232,-3.876769,-4.929705,-6.018719,-6.466463,-6.605773,-7.878176,-8.833654,-9.851846,-9.719731,-10.68857,-11.757037,-12.124044,-12.516657,-12.650038,-12.084739,-12.657182,-12.942657,-13.559415,-11.597189,-11.753757,-11.814164,-10.251279],"wins":49,"fills":101,"drawdown":7.083644}},"japan":{"name":"Japan","normal":{"top":[0.0,-1.42194,-2.921601,-2.831401,-3.721413,-4.48306,-4.48306,-4.48306,-3.24623,-3.01094,-2.854062,-3.002741,-2.807708,-3.420845,-4.892969,-4.892969,-4.233466,-3.824478,-2.923798,-0.6668,1.528975,2.79639,3.814843,5.686104,6.073749,6.441336,6.190465,6.99988,7.628749,7.50751,8.091281,8.174749,8.337154,5.602335,6.199542,4.992264,4.992264,4.992264,4.992264,5.223662,5.421443,4.265588,4.439877,4.650374,2.953753,3.198981,4.16781,5.102193,6.873438,8.606498,10.288613],"pool":[0.0,-1.42194,-2.921601,-2.831401,-3.721413,-4.48306,-4.48306,-4.48306,-3.24623,-3.01094,-2.854062,-3.002741,-2.807708,-3.420845,-4.892969,-4.892969,-4.233466,-3.824478,-2.923798,-0.6668,1.528975,2.476298,3.762215,6.177381,6.3797,7.700537,8.129536,8.249842,8.886058,8.763402,9.353992,9.438435,9.602737,6.835971,7.440154,6.218773,6.218773,6.218773,6.218773,6.452874,6.652965,5.483608,5.659933,5.872889,4.156448,4.404541,5.384688,6.329986,8.014889,9.556072,11.420068],"index":[0.0,-1.450989,-2.416333,-2.538248,-3.659675,-4.969573,-6.500458,-5.698349,-6.345799,-7.13346,-7.394669,-8.646754,-6.983793,-8.243125,-8.610145,-7.448463,-7.905856,-6.607974,-6.2003,-4.297176,-3.85168,-3.467625,-2.254849,-1.288872,-0.864745,-0.1778,0.231394,0.06358,0.490648,0.414849,-1.116822,-0.884172,-0.746422,-2.0979,-1.454048,-3.171933,-3.240447,-4.339067,-5.076406,-5.603866,-5.380381,-6.500192,-6.119539,-5.490699,-5.312153,-5.560336,-4.322859,-4.46121,-4.174545,-3.632395,-1.165883],"wins":59,"fills":98,"drawdown":4.969118},"doubled":{"top":[0.0,-1.62194,-3.315315,-3.41885,-4.496643,-5.443165,-5.443165,-5.443165,-4.281805,-4.112845,-4.021674,-4.232552,-4.103836,-4.772727,-6.28773,-6.28773,-5.762849,-5.548866,-4.853237,-2.831392,-0.877802,0.161323,0.953347,2.571123,2.7422,2.892757,2.444465,3.020438,3.419878,3.09654,3.450166,3.32315,3.271625,0.458135,0.892305,-0.389162,-0.389162,-0.389162,-0.389162,-0.236032,-0.115023,-1.276765,-1.177556,-1.044262,-2.714531,-2.547662,-1.69775,-0.947051,0.524143,1.953195,3.328356],"pool":[0.0,-1.62194,-3.315315,-3.41885,-4.496643,-5.443165,-5.443165,-5.443165,-4.281805,-4.112845,-4.021674,-4.232552,-4.103836,-4.772727,-6.28773,-6.28773,-5.762849,-5.548866,-4.853237,-2.831392,-0.877802,-0.15118,0.902068,3.048857,3.039117,4.112399,4.31888,4.226309,4.630424,4.303302,4.661066,4.532563,4.480435,1.634013,2.073266,0.776798,0.776798,0.776798,0.776798,0.931721,1.054147,-0.121194,-0.020823,0.11403,-1.575789,-1.406967,-0.547106,0.212379,1.599919,2.846371,4.390515],"index":[0.0,-1.650989,-2.811072,-3.126871,-4.435272,-5.925754,-7.629384,-7.021701,-7.846022,-8.805374,-9.244269,-10.652858,-9.20511,-10.615957,-11.152254,-10.200581,-10.823972,-9.745567,-9.532098,-7.877509,-7.632925,-7.448707,-6.47105,-5.733798,-5.517302,-5.051561,-4.852243,-5.201841,-4.986842,-5.248536,-6.883324,-6.850475,-6.907315,-8.361089,-7.941705,-9.730612,-9.975024,-11.177228,-12.039505,-12.704195,-12.672111,-13.880282,-13.701913,-13.296459,-13.306067,-13.706685,-12.748539,-13.049209,-12.962214,-12.643858,-10.582705],"wins":55,"fills":98,"drawdown":6.28773}},"india":{"name":"India","normal":{"top":[0.0,-0.082191,0.154537,-1.038564,-2.157264,-3.493485,-3.493485,-3.493485,-3.493485,-2.960538,-2.817735,-2.747704,-3.73921,-3.353656,-4.415779,-4.415779,-3.412617,-2.135148,-1.58075,-2.601677,0.968666,1.999968,1.702396,3.960698,3.635208,4.287323,5.74355,3.974177,4.53288,6.159369,6.299844,6.834368,4.788973,3.795986,2.699658,1.882766,1.882766,1.882766,2.763186,2.739435,2.871809,2.892323,2.57324,1.993935,1.462093,1.462093,1.412445,1.923588,4.564711,4.509287,6.738793],"pool":[0.0,-0.082191,0.154537,-1.038564,-2.157264,-3.493485,-3.493485,-3.493485,-3.493485,-2.960538,-2.817735,-2.747704,-3.73921,-3.353656,-4.415779,-4.415779,-3.412617,-2.135148,-1.58075,-1.984703,1.608256,3.324017,3.124201,5.933785,6.095181,6.781091,9.089367,7.217194,7.793323,9.470543,9.6154,10.166596,8.057404,7.033445,5.902923,5.06055,5.06055,5.06055,5.968432,5.943939,6.080442,6.101597,5.772561,5.175188,4.626756,4.626756,4.575561,5.102646,7.573432,8.087874,10.377237],"index":[0.0,-0.548478,0.585739,0.402174,-1.315993,-2.458901,-3.069325,-3.569366,-3.883511,-4.462324,-5.056673,-5.206273,-5.502446,-5.089478,-6.17021,-5.415221,-5.122969,-4.409618,-3.898234,-2.993343,-2.805647,-1.703273,-0.931754,0.86218,0.978117,1.076273,1.47491,2.085464,2.926966,3.909982,2.766561,2.592978,1.427141,-0.162341,-0.236504,-0.657695,-2.265367,-3.811328,-3.92594,-3.905329,-4.187028,-4.735899,-4.84223,-3.50636,-5.735363,-5.427561,-5.159338,-4.661724,-3.901701,-3.115859,-1.633711],"wins":55,"fills":93,"drawdown":5.075073},"doubled":{"top":[0.0,-0.282191,-0.245373,-1.633219,-2.876352,-4.267502,-4.267502,-4.267502,-4.267502,-3.80265,-3.725219,-3.720025,-4.765804,-4.447852,-5.561652,-5.561652,-4.633474,-3.499308,-3.081305,-4.280504,-0.963141,-0.149644,-0.640645,1.36691,0.846807,1.279683,2.491353,0.571416,0.91069,2.278998,2.209781,2.519318,0.351499,-0.800141,-1.98019,-2.825205,-2.825205,-2.825205,-2.050251,-2.13819,-2.077342,-2.123096,-2.491877,-3.107581,-3.677416,-3.677416,-3.917194,-3.62508,-1.320488,-1.570151,0.332801],"pool":[0.0,-0.282191,-0.245373,-1.633219,-2.876352,-4.267502,-4.267502,-4.267502,-4.267502,-3.80265,-3.725219,-3.720025,-4.765804,-4.447852,-5.561652,-5.561652,-4.633474,-3.499308,-3.081305,-3.672937,-0.334518,1.149107,0.751198,3.294628,3.245414,3.70641,5.740808,3.714621,4.064499,5.475572,5.404191,5.723402,3.487831,2.300198,1.083269,0.211844,0.211844,0.211844,1.011018,0.920331,0.983081,0.935896,0.55559,-0.079357,-0.667002,-0.667002,-0.914274,-0.61303,1.524616,1.807082,3.759801],"index":[0.0,-0.748478,0.184955,-0.198248,-2.105744,-3.435294,-4.232737,-4.918311,-5.418225,-6.176959,-6.948288,-7.28101,-7.756139,-7.537507,-8.775289,-8.223711,-8.123689,-7.616652,-7.307193,-6.619785,-6.625867,-5.753569,-5.202334,-3.675327,-3.757255,-3.856187,-3.669291,-3.28235,-2.678531,-1.943694,-3.218814,-3.57585,-4.864434,-6.545591,-6.801921,-7.38179,-9.065881,-10.68614,-10.971188,-11.130147,-11.568405,-12.251855,-12.525293,-11.472231,-13.694278,-13.585076,-13.512819,-13.232008,-12.713843,-12.174634,-11.006719],"wins":48,"fills":93,"drawdown":6.278341}}}}</script>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const {dates, markets} = JSON.parse($("replay-data").textContent);
+const keys = Object.keys(markets);
+const n = dates.length - 1;
+const names = {us:"US", uk:"UK", japan:"Japan", india:"India"};
+const series = ["top","pool","index"];
+const plot = $("plot"), ctx = plot.getContext("2d");
+const motion = matchMedia("(prefers-reduced-motion: reduce)");
+const colors = ["#56ebc8","#b2b3ff","#f8bd73"];
+const label = new Intl.DateTimeFormat("en-GB",{month:"short",day:"numeric",timeZone:"UTC"});
+const stamps = dates.map(day=>label.format(new Date(day+"T00:00:00Z")));
+const delta = (c,i) => c.top[i]-c.pool[i];
+const levels = keys.flatMap(k=>[markets[k].normal,markets[k].doubled]);
+const limit = Math.ceil(Math.max(...levels.flatMap(c=>dates.map((_,i)=>Math.abs(delta(c,i)))))) || 1;
+const values = levels.flatMap(c=>series.flatMap(k=>c[k]));
+const lo = 5*Math.floor(Math.min(0,...values)/5), hi = 5*Math.ceil(Math.max(1,...values)/5);
+const sign = v => Math.abs(v)<0.005 ? "0.00" : (v<0?"−":"+")+Math.abs(v).toFixed(2);
+const tint = v => Math.abs(v)<0.005 ? "#b8cdd8" : v>0 ? colors[0] : "#ff968e";
+let market = "us", cost = "normal", cursor = motion.matches?n:0, playing = false;
+let frame = 0, last = 0, rendered = -1, width, height, left, right;
+$("period").textContent = "Market replay   /   "+dates[0].slice(0,4)+"   /   "+n+" windows";
+$("seek").max = n;
+const bars = keys.map(k=>{
+  const button = document.createElement("button");
+  button.className = "mkt";
+  button.dataset.region = k;
+  const title = document.createElement("span"), rail = document.createElement("span");
+  const fill = document.createElement("i"), value = document.createElement("strong");
+  rail.className = "track";
+  rail.append(fill);
+  title.textContent = names[k];
+  button.append(title,rail,value);
+  $("market-list").append(button);
+  return {button,fill,value,k};
+});
+
+function show(i){
+  const selected = markets[market], c = selected[cost];
+  $("date").dateTime = dates[i];
+  $("date").textContent = stamps[i]+" "+dates[i].slice(0,4);
+  $("seek").value = i;
+  $("seek").setAttribute("aria-valuetext",i+" of "+n+" windows, "+$("date").textContent);
+  $("count").textContent = i+" / "+n;
+  $("chart-title").textContent = names[market]+" · Net return";
+  for(const name of series) $(name).textContent = sign(c[name][i])+"%";
+  const gap = delta(c,i);
+  $("edge").textContent = sign(gap)+" pp";
+  $("edge").style.color = tint(gap);
+  $("caption").textContent = selected.name+" · Percentage points";
+  for(const {value,fill,k,button} of bars){
+    const diff = delta(markets[k][cost], i), size = 50*Math.abs(diff)/limit;
+    fill.style.width = size+"%";
+    fill.style.left = (diff<0?50-size:50)+"%";
+    fill.style.background = value.style.color = tint(diff);
+    value.textContent = sign(diff);
+    button.setAttribute("aria-label",markets[k].name+" "+value.textContent+" percentage points");
+  }
+  if(i===n){
+    $("takeaway").textContent = "At the final close";
+    $("summary").textContent = c.wins+" of "+c.fills+" fills were profitable. The top three had a "+c.drawdown.toFixed(2)+"% maximum drawdown.";
+  } else {
+    $("takeaway").textContent = "What if costs doubled?";
+    $("summary").textContent = "At this close the top three returned "+sign(selected.normal.top[i])+"% at 0.20% cost and "+sign(selected.doubled.top[i])+"% at 0.40%.";
+  }
+}
+
+function resize(){
+  width = plot.clientWidth; height = plot.clientHeight;
+  const scale = Math.min(devicePixelRatio||1,3);
+  plot.width = Math.round(width*scale); plot.height = Math.round(height*scale);
+  ctx.setTransform(scale,0,0,scale,0,0);
+  left = width<400?38:45; right = width-23;
+  paint();
+}
+
+function paint(){
+  const x = i=>left+(right-left)*i/n;
+  const y = v=>14+(height-46)*(hi-v)/(hi-lo);
+  const i = Math.floor(cursor), t = cursor-i, end = x(cursor);
+  if(rendered!==i){show(i);rendered=i;}
+  ctx.clearRect(0,0,width,height);
+  ctx.font = '12px "Segoe UI",system-ui,sans-serif';
+  ctx.textAlign = "right";
+  ctx.fillStyle = "#a0b8c5";
+  for(let tick=lo;tick<=hi;tick+=5){
+    const at = Math.round(y(tick))+.5;
+    ctx.strokeStyle = tick===0?"#577481":"#223946";
+    ctx.beginPath();ctx.moveTo(left,at);ctx.lineTo(right,at);ctx.stroke();
+    ctx.fillText(tick+"%",left-7,at+4);
+  }
+  ctx.textAlign = "center";
+  const ticks = width>510?5:3;
+  for(let k=0;k<ticks;k++){
+    const j = Math.round(n*k/(ticks-1));
+    ctx.fillText(stamps[j],x(j),height-7);
+  }
+  ctx.save();
+  ctx.beginPath();ctx.moveTo(end,7);ctx.lineTo(end,height-27);
+  ctx.strokeStyle = "#6b919d";ctx.setLineDash([3,4]);ctx.stroke();
+  ctx.restore();
+  const c = markets[market][cost];
+  for(let k=2;k>=0;k--){
+    const points = c[series[k]], tip = y(points[i]+t*((points[i+1]??points[i])-points[i]));
+    ctx.save();ctx.beginPath();ctx.moveTo(left,y(points[0]));
+    for(let j=1;j<=i;j++) ctx.lineTo(x(j),y(points[j]));
+    ctx.lineTo(end,tip);
+    ctx.strokeStyle = colors[k];ctx.lineWidth = k===0?3:2.3;
+    ctx.lineJoin = ctx.lineCap = "round";
+    ctx.setLineDash([[],[7,5],[2,5]][k]);ctx.stroke();
+    if(!k){
+      const shade = ctx.createLinearGradient(0,0,0,height);
+      shade.addColorStop(0,"#56ebc82e");shade.addColorStop(.96,"#56ebc800");
+      ctx.lineTo(end,height-32);ctx.lineTo(left,height-32);ctx.closePath();
+      ctx.fillStyle = shade;ctx.fill();
+    }
+    ctx.fillStyle = colors[k]+"25";ctx.beginPath();ctx.arc(end,tip,9,0,Math.PI*2);ctx.fill();
+    ctx.fillStyle = colors[k];ctx.beginPath();ctx.arc(end,tip,4,0,Math.PI*2);ctx.fill();
+    ctx.restore();
+  }
+}
+
+function play(active){
+  cancelAnimationFrame(frame);
+  playing = active;
+  if(playing && cursor>=n) cursor = 0;
+  if(!playing) cursor = Math.round(cursor);
+  last = 0;
+  const done = cursor>=n;
+  $("play").dataset.mode = playing?"pause":done?"again":"play";
+  $("play").setAttribute("aria-label",playing?"Pause":done?"Replay from the start":"Play");
+  $("play").firstElementChild.textContent = done?"↻":"";
+  paint();
+  if(playing) frame = requestAnimationFrame(tick);
+}
+
+function tick(now){
+  if(!playing) return;
+  if(last) cursor = Math.min(n,cursor+Math.min(now-last,250)*Number($("speed").value)/400);
+  last = now;
+  if(cursor>=n){play(false);return;}
+  paint();
+  frame = requestAnimationFrame(tick);
+}
+
+function seek(i){
+  cursor = Math.max(0,Math.min(n,i));
+  play(false);
+}
+
+function select(){
+  for(const b of document.querySelectorAll("[data-region]")) b.setAttribute("aria-pressed",b.dataset.region===market);
+  for(const b of document.querySelectorAll("[data-cost]")) b.setAttribute("aria-pressed",b.dataset.cost===cost);
+  rendered = -1;
+  paint();
+}
+
+for(const b of document.querySelectorAll("[data-region]")) b.onclick = ()=>{market=b.dataset.region;select();};
+for(const b of document.querySelectorAll("[data-cost]")) b.onclick = ()=>{cost=b.dataset.cost;select();};
+$("play").onclick = ()=>play(!playing);
+$("seek").oninput = e=>seek(Number(e.target.value));
+function point(e){
+  const relative = e.clientX-plot.getBoundingClientRect().left-left;
+  seek(Math.round(n*relative/(right-left)));
+}
+plot.onpointerdown = e=>{plot.setPointerCapture(e.pointerId);point(e);};
+plot.onpointermove = e=>{if(plot.hasPointerCapture(e.pointerId)) point(e);};
+motion.addEventListener("change",e=>{if(e.matches) seek(n);});
+document.addEventListener("visibilitychange",()=>{if(document.hidden) play(false);});
+new ResizeObserver(resize).observe(plot);
+resize();select();play(!motion.matches);
+</script>
+</body>
+</html>

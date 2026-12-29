@@ -13,7 +13,7 @@ from .qualification_accounts import _mark
 from .validation import _digest
 
 
-def _review(book, rule, fit, day, stats):
+def _review(book, rule, fit, day, stats, rolling=None):
     if book.halt:
         return
     for lot in book.lots:
@@ -27,13 +27,17 @@ def _review(book, rule, fit, day, stats):
             continue
         frozen = fit.snapshots.get(lot.signal.year)
         _require(frozen is not None, "Missing original signal-year fit")
-        forecast = frozen.predict(rule, x) if rule in _MODELS else None
+        if rule in ("rolling", "reviewed"):
+            frozen = rolling[lot.signal]
+            forecast = frozen.predict(x) if rule == "rolling" or frozen.approved else None
+        else:
+            forecast = frozen.predict(rule, x) if rule in _MODELS else None
         request = (rule == "all" or rule == "weak" and x[0] < 0 or forecast is not None and forecast < 0)
         if request:
             p.request_review()
         stats["reviews"] += 1
         stats["requests"] += request
-        stats["unsupported"] += rule in _MODELS and forecast is None
+        stats["unsupported"] += rule in (*_MODELS, "rolling", "reviewed") and forecast is None
         yield {"signal_date": str(lot.signal), "review_date": str(day), "ticker": lot.row["ticker"],
                "earliest_open": str(p._period[5]), "requested": request, "fit_id": frozen.support["fit_id"],
                "rule": rule, "prediction_bps": float(forecast) if forecast is not None else None,
@@ -60,9 +64,10 @@ def _shared(snapshot, books, initial):
 def _case(path, key, case, baseline, common, stats):
     books = path.cases[key]
     original = case["accounts"]["original"]
-    _require(all(original[k] == baseline[k] for k in
-                 ("ledger_id", "reserved", "return_pct", "max_drawdown_pct", "sales", "halt", "complete")),
-             "Changed original holding account")
+    if baseline is not None:
+        _require(all(original[k] == baseline[k] for k in
+                     ("ledger_id", "reserved", "return_pct", "max_drawdown_pct", "sales", "halt", "complete")),
+                 "Changed original holding account")
     fields = ("complete", "halt", "last_valued", "considered", "reserved", "unfilled", "open_positions",
               "pending_orders", "unresolved", "ending_cash", "return_pct", "max_drawdown_pct",
               "excess_vs_benchmark_pp", "mean_exposure_pct", "turnover_pct", "sales", "session_sharpe", "ledger_id")
@@ -79,6 +84,15 @@ def _case(path, key, case, baseline, common, stats):
                  and row["reviews"] + row["ineligible"] == row["open_at_fifth"], "Invalid review counts")
     return {"benchmark_return_pct": case["benchmark_return_pct"], "common": _shared(common, books, path.initial),
             "accounts": rows}
+
+
+def _step(path, i, view, period, decision, cache, boundary, stats):
+    pending = {lot.position: (b, len(lot.position._lot.review_blocks))
+               for books in path.cases.values() for b in books.values() if not b.halt
+               for lot in b.lots if lot.position._lot.review_day is not None}
+    path.step(i, view, period, decision, cache, boundary)
+    for p, (book, previous) in pending.items():
+        stats[book]["blocked_openings"] += len(p._lot.review_blocks) - previous
 
 
 def compare(study, schedule, control, funding):
@@ -100,12 +114,17 @@ def compare(study, schedule, control, funding):
              for name, group in (("continuous", indexes), ("restart", later)) for h in _LENGTH}
     stats, snapshots, receipts, details = defaultdict(Counter), {}, [], deque(maxlen=study.limit)
     quality = dict.fromkeys(_LENGTH, (None, None))
+    extra = None
+    if study.windows is not None:
+        from .window_accounts import WindowAccounts
+        extra = WindowAccounts(study.windows, schedule, initial, notices)
     for i in range(start, min(end + 1, len(days), len(_mature_sessions(market)))):
         view = market.at(i).market(market.min_turnover, selector=market.selector)
         day = days[i]
         _require(view.as_of == day, "Changed holding calendar")
         period = {h: days[i + 1:i + n + 1] for h, n in _LENGTH.items()}
         cache = {}
+        original_reviews = {}
         if i in indexes:
             state, picks, detail = _decision(i, start, days, schedule[i], quality)
             for h in _LENGTH:
@@ -118,12 +137,7 @@ def compare(study, schedule, control, funding):
             if i in indexes:
                 offer = picks.get(h)
                 decision = state, dict.fromkeys(_RULES, offer), dict(detail, qualifiers=int(offer is not None))
-            pending = {lot.position: (b, len(lot.position._lot.review_blocks))
-                       for books in path.cases.values() for b in books.values() if not b.halt
-                       for lot in b.lots if lot.position._lot.review_day is not None}
-            path.step(i, view, period, decision, cache, boundary)
-            for p, (book, previous) in pending.items():
-                stats[book]["blocked_openings"] += len(p._lot.review_blocks) - previous
+            _step(path, i, view, period, decision, cache, boundary, stats)
             for key, books in path.cases.items():
                 group, cost = key
                 for rule, book in books.items():
@@ -131,8 +145,14 @@ def compare(study, schedule, control, funding):
                         row.update(window=window, horizon=h, costs=cost, stop_mode=group)
                         details.append(row)
                         receipts.append(_digest(row))
+                        if extra is not None:
+                            original_reviews.setdefault(book, []).append(row)
                 if all(book.last == day for book in books.values()):
                     snapshots[window, h, key] = (day, {k: _mark(b) for k, b in books.items()})
+        if extra is not None:
+            extra.step(i, view, period, cache, boundary, paths, original_reviews)
+    if extra is not None:
+        study.windows.funded = extra.report()
     funded, count = {}, 0
     for (window, h), path in paths.items():
         table = funded.setdefault(window, {})[h] = {}

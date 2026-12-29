@@ -123,3 +123,63 @@ The common close marks the last day all seven accounts could be valued
 in that setting. Open positions still carry risk. Their value cannot
 supply an exit or a win. These overlapping historical comparisons
 cannot establish future accuracy, promote a model or authorize trades.
+
+## Compare exit windows
+
+When only 15 sessions of prices remain, a swing signal can still finish.
+A 90-session position cannot. Ask whether changing that last decision
+date changes the comparison. Use the same development installation
+and `$inputs` as above with a new dashboard name.
+
+```powershell
+$w = stocklab replay-horizons @inputs --exit-windows --exit-summary --funded-horizons --order-dashboard practice-hold/windows.html | ConvertFrom-Json
+$w.coverage
+$w.rolling.swing.normal
+$w.accounts.continuous.full_swing.costs.normal.accounts.original.extra
+```
+
+The six-date example demonstrates how StockLab reports short histories.
+The original annual comparison remains available with `--hold-summary`.
+Select only one summary at a time. The read-only agent equivalent is
+`review_exit_windows()` when the server starts with `--exit-windows`.
+Match `holding_id` with the annual report's `review_id`.
+
+**Follow the calendar.** The joint accounts admit only planned dates with
+90 completed sessions left on the locked calendar. Full swing adds all
+remaining planned dates with at least 15. No signal is inferred from a
+price. The 90-session warm-up still applies. StockLab retains the
+original swing choice separately when the longer horizon has no score.
+Missing signals can invalidate a full return. The coverage counts
+`joint`, `extra_swing` and `immature` partition the schedule. Missing
+and unscored counts describe dates inside those mature groups.
+
+**Check the rolling fit.** At each recorded signal use the preceding
+252 venue sessions. A pair enters the sample on its full horizon's due
+date, strictly before the next eligible signal. Sessions without outcomes
+still use up time. The historical series must span at least 1,095 days
+between released observation dates. Within the rolling window require
+300 complete pairs, 120 signal dates and both signs of holding advantage.
+Fit the centered stop-distance inputs with the same date weighting and
+ridge penalty as the annual model. Freeze the coefficients at the signal
+and read the price inputs at the fifth close. A negative estimate
+requests a sale. A tie keeps the plan.
+
+**Check the two halves.** Rolling acts whenever the fit is ready.
+Reviewed also requires a gain from earlier rolling decisions in each
+of the two previous 126-session release periods. Each half needs at
+least 60 scored dates, 150 known pairs and no requested sale with an
+unknown comparison. Use the original prediction for each prior signal.
+On known pairs a decision to keep the plan contributes zero change.
+Average changes within dates first. A blocked review keeps protection
+in place and the rolling rule continues to collect comparisons. Here
+`approved` only counts historical dates passing both checks.
+
+**Compare accounts.** Seven independent balances test original exits,
+always requesting, requesting below entry, the two annual distance
+models, Rolling and Reviewed. Match the start, stop convention and fee
+before comparing joint and full swing results. Check `common.through`
+when a gap cuts a comparison short. The full return stays unavailable
+on unfinished accounts. `extra.completed` counts sales from additional
+signals. `extra.sales` shows the latest of those sales up to the detail
+limit and `extra.sales_id` covers them all. These overlapping histories
+cannot validate a new selection rule.

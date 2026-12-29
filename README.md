@@ -1,10 +1,16 @@
-<h1 id="stocklab"><img src="./docs/assets/stocklab-logo.svg" width="34" height="34" alt=""> StockLab</h1>
+# StockLab
 
 **Free, open-source stock research for people and AI agents.** Screen a market, explain each pick and compare hypothetical trades with the full eligible group after costs. StockLab runs locally with Python 3.11+ and needs no broker connection.
 
 [Get started](#open-your-first-dashboard) · [Connect an agent](docs/agents.md) · [Compare four markets](#compare-four-fictional-markets) · [Import prices](docs/data.md) · [Development features](#try-the-development-checkout) · [MIT license](LICENSE)
 
-[![US fictional top-three replay. Doubling round-trip costs from 20 to 40 basis points reduces cumulative return from 13.97% to 6.93%.](docs/assets/trading-costs.svg)](docs/dashboard.md)
+## ▶ Watch the picks move
+
+Open [**the interactive market replay**](docs/replay.html) in your browser. From a development checkout, double-click **docs/replay.html**. On GitHub, use **Download raw file** and open the saved HTML. The replay runs offline without Python or a sign-in.
+
+Follow 50 five-session windows. Pause at a close, drag back to an earlier date or switch markets without losing your place. Select **0.40%** to double the round-trip cost. Watch how the gap between the top three and the full pool changes.
+
+In the fictional US replay the top three finished at **+13.97%** with 0.20% costs and **+6.93%** with 0.40% costs.
 
 The same **96 simulated fills** produced 57 profitable trades at normal costs and 52 at doubled costs. The two lines use identical picks and dates. These fictional prices demonstrate the software. **Real-world stock-picking accuracy remains unverified.**
 
@@ -29,7 +35,7 @@ Answer three questions about the same fictional market and download a result car
 
 The US top three beat the eligible pool at both costs. The UK, Japanese and Indian top three trailed it, even though all four groups of picks beat their respective demo indexes. The eligible pool shows how much the ranking added beyond buying every qualifying stock.
 
-[![Top three minus the eligible pool. Positive in the US and negative in the UK, Japan and India under both cost settings.](docs/assets/market-comparison.svg)](docs/dashboard.md)
+In the [replay](docs/replay.html), select a country in **Top three minus the pool**. The bars update together as the timeline advances. A bar to the left of zero means the pool was ahead at that close.
 
 <details>
 <summary>See all eight results, profitable fills and drawdowns</summary>
@@ -51,13 +57,31 @@ Each simulation covers **50 five-session windows** from 15 January to 31 Decembe
 
 <!-- demo-results:end -->
 
-In the US example, the 95% Wilson interval for profitable fills is 49.37%–68.65% at normal costs and 44.23%–63.78% at doubled costs. Trades can share dates and issuers. Treat these intervals as descriptive. See the [benchmark chart](docs/assets/benchmark.svg) and [calculation details](docs/dashboard.md).
+In the US example, the 95% Wilson interval for profitable fills is 49.37%–68.65% at normal costs and 44.23%–63.78% at doubled costs. Trades can share dates and issuers. Treat these intervals as descriptive. See the [calculation details](docs/dashboard.md).
 
 </details>
 
 ### How it works
 
-![Dated inputs flow through validation and ranking. StockLab freezes predictions before simulating entries and exits. Completed results inform later experiments. Missing outcomes stay ungraded.](docs/assets/how-stocklab-works.svg)
+StockLab uses only information available at each decision. It locks the picks before grading them. Missing outcomes stay ungraded.
+
+```mermaid
+flowchart LR
+    A("Check dates<br/>and prices") a@--> B("Rank eligible<br/>stocks")
+    B b@--> C("Freeze<br/>the picks")
+    C c@--> D("Replay entries<br/>and exits")
+    D d@--> E("Compare after<br/>costs")
+    a@{ animation: slow }
+    b@{ animation: slow }
+    c@{ animation: slow }
+    d@{ animation: slow }
+    classDef inputs fill:#13364a,color:#e7f7ff,stroke:#63b8eb
+    classDef locked fill:#094f45,color:#e5fff5,stroke:#55dab2
+    classDef outcome fill:#493425,color:#fff2dd,stroke:#ffbc70
+    class A,B inputs
+    class C locked
+    class D,E outcome
+```
 
 [Connect an agent](docs/agents.md) · [Compare stock picks](docs/picks.md) · [Import prices](docs/data.md) · [Dated evidence](docs/evidence.md) · [Screening rules](docs/method.md) · [Compare strategies](docs/economics.md) · [MIT license](LICENSE)
 
@@ -67,6 +91,7 @@ These features require the **0.3.0.dev0 source checkout**. The [v0.2.0 wheel](do
 
 | Question | What to inspect |
 | --- | --- |
+| [What changes when the last swing signals have time to finish?](docs/hold_review.md#compare-exit-windows) | Keep the joint history, then include the remaining signals with 15 sessions of follow-up. Check the two halves of the rolling evidence separately. |
 | [Would selling after five closes have helped?](docs/hold_review.md) | Compare 15- and 90-session positions. Check which exit requests filled at a later opening and how much cash remained for subsequent offers. |
 | [Does a repeat appearance change the pick?](docs/qualification_history.md) | Compare four rules using the issuer’s previous 90 sessions, including earlier opportunities the strategy passed over. |
 | [Which pick gets the cash?](docs/cash_reservations.md) | Compare ten ways to fund competing signals. Carry holdings, pause new offers or restart at the cutoff. |
@@ -77,14 +102,17 @@ These features require the **0.3.0.dev0 source checkout**. The [v0.2.0 wheel](do
 
 ```mermaid
 flowchart TD
-    A["Position still open at close 5"] --> B{"Usable price and no pending exit?"}
+    A["Position still open at close 5"] start@--> B{"Usable price and no pending exit?"}
     B -->|No| C["Keep the existing protection"]
     B -->|Yes| D{"Does the rule request a sale?"}
     D -->|No| C
-    D -->|Yes| E["Check the next opening and protective levels"]
+    D request@-->|Yes| E["Check the next opening and protective levels"]
     E -->|Blocked| F["Keep protection and retry if still open"]
-    E -->|Filled| G["Book proceeds after costs"]
+    E filled@-->|Filled| G["Book proceeds after costs"]
     E -->|Missing evidence| H["Leave the outcome unknown"]
+    start@{ animation: slow }
+    request@{ animation: slow }
+    filled@{ animation: slow }
 ```
 
 Use a fresh output directory and a separate Python 3.11+ virtual environment. Run this in PowerShell from the development checkout.
@@ -382,7 +410,7 @@ python -B -m tools.run_tests --jobs 4 --strict
 python -m tools.readme_charts --check
 ```
 
-The chart check rebuilds both figures and the results table from the four fictional CSV demos in memory. Run `python -m tools.readme_charts --write` to refresh them and review any changes to the accompanying text.
+The chart check rebuilds the animated replay data and results table from the four fictional CSV demos in memory. Run `python -m tools.readme_charts --write` to refresh them and review any changes to the accompanying text.
 
 Run from the repository root with Node.js available for browser checks.
 The runner keeps each module's fixtures together and checks every test

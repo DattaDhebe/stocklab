@@ -311,6 +311,8 @@ def compare_cash(market, history, terms, panel, start, split, calendar, lengths,
                           qualification=qualification if name == "positional" else None,
                           hold=(hold, name) if hold is not None else None)
         if dated is not None:
+            if hold is not None and hold.windows is not None and prepared is not None:
+                hold.windows.capture(i, dated["swing"])
             reservations[i] = None if prepared is None else {} if None in dated.values() else dated
     if not two_stage:
         _require(participation(market, panel, history._schedule) == (features, evidence),

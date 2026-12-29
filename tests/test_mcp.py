@@ -18,6 +18,24 @@ if HAS_MCP:
 CLI = [sys.executable, "-m", "stock_pick_lab"]
 
 
+class ExitWindowOptionTests(unittest.TestCase):
+    def test_require_the_holding_comparison_before_opening_any_sources(self):
+        from tests.test_slot_replay import cli
+
+        args = ["--evidence", "unused.json", "--book", "unused", "--study-id", "a" * 64, "--as-of", "2025-12-31"]
+        for command in ("serve", "replay-horizons"):
+            with self.subTest(command=command), self.assertRaisesRegex(ValueError, "--hold-review"):
+                cli(command, *args, "--exit-windows")
+        with self.assertRaisesRegex(ValueError, "--exit-windows"):
+            cli("replay-horizons", *args, "--exit-summary")
+        enabled = [*args, "--exit-windows", "--hold-review", "--cash-reservations", "--two-stage-cash"]
+        with self.assertRaisesRegex(ValueError, "--horizon-replay"):
+            cli("serve", *enabled)
+        for other in ("benchmark", "cash", "reservation", "qualification", "hold"):
+            with self.subTest(other=other), self.assertRaisesRegex(ValueError, "one summary"):
+                cli("replay-horizons", *enabled, "--qualification-history", "--exit-summary", f"--{other}-summary")
+
+
 @unittest.skipUnless(HAS_MCP, "Install the mcp extra to test the agent connection")
 class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
@@ -132,6 +150,38 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(expected["filters"]["limit_extension"])
             self.assertTrue((await client.call_tool(tool.name, {"limit_extension": 1})).isError)
 
+    async def test_exit_windows_match_cli_and_the_saved_holding_review(self):
+        async def cli(*args):
+            return json.loads(await asyncio.to_thread(subprocess.check_output, [*CLI, *args], timeout=180))
+
+        root = Path(self.snapshot[1]).parent / "orders"
+        demo = await cli("demo", "--market", "us", "--format", "slot-replay", "--output", str(root))
+        args = ["--book", demo["book"], "--study-id", demo["study_id"], "--selector", "full",
+                "--evidence", demo["evidence"], "--as-of", demo["as_of"], "--two-stage-cash",
+                "--cash-from", demo["first_signal"], "--release-before", "2025-12-25",
+                "--cash-reservations", "--hold-review", "--exit-windows", "--detail-limit", "0"]
+        expected = await cli("replay-horizons", *args, "--exit-summary")
+        self.assertEqual(expected["kind"], "exit_windows")
+        self.assertTrue(expected["synthetic"])
+        self.assertFalse(expected["verified_accuracy"])
+        params = StdioServerParameters(command=CLI[0], args=[*CLI[1:], "serve", *args, "--horizon-replay"])
+        async with stdio_client(params) as streams, ClientSession(*streams) as client:
+            await client.initialize()
+            tools = {t.name: t for t in (await client.list_tools()).tools}
+            tool = tools["review_exit_windows"]
+            self.assertEqual(tool.inputSchema["properties"], {})
+            self.assertTrue(tool.annotations.readOnlyHint)
+            self.assertFalse(tool.annotations.openWorldHint)
+            self.assertTrue({"holding_id", "coverage", "rolling", "accounts"} <= set(tool.outputSchema["required"]))
+            self.assertIn("exit_windows", tools["replay_horizons"].outputSchema["required"])
+            Path(demo["evidence"]).write_text("{}")
+            result = await client.call_tool(tool.name, {})
+            self.assertFalse(result.isError)
+            self.assertEqual(result.structuredContent, expected)
+            replay = (await client.call_tool("replay_horizons", {})).structuredContent
+            self.assertEqual(replay["exit_windows"], expected)
+            self.assertEqual(expected["holding_id"], replay["hold_review"]["review_id"])
+
     async def test_slot_study_compares_ranked_purchases_read_only(self):
         from tests.test_slot_replay import arguments
 
@@ -146,7 +196,10 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
         params = StdioServerParameters(command=CLI[0], args=[*CLI[1:], "serve", *flags, "--horizon-replay"])
         async with stdio_client(params) as streams, ClientSession(*streams) as client:
             await client.initialize()
-            tool = next(t for t in (await client.list_tools()).tools if t.name == "replay_horizons")
+            tools = {t.name: t for t in (await client.list_tools()).tools}
+            self.assertNotIn("review_exit_windows", tools)
+            tool = tools["replay_horizons"]
+            self.assertNotIn("exit_windows", tool.outputSchema["properties"])
             self.assertTrue(tool.annotations.readOnlyHint)
             self.assertIn("slot_review", tool.outputSchema["required"])
             self.assertIn("mark_comparisons", tool.outputSchema["$defs"]["SlotReview"]["required"])

@@ -161,7 +161,7 @@ the proposed new position.
 | `proposal` | Supply `ticker`, `issuer`, requested `quantity` and raw `stop`. The requested whole lots cap the search. Omit the proposal to review existing risk alone. |
 | `proposal.max_abs_correlation_bps` | Optional integer from 1 to 10,000. Withhold sizing if any absolute correlation reaches this limit or cannot be measured. Omit the field to skip this check. |
 | `proposal.reservation` | Optional [saved paper limits](#recheck-a-saved-proposal) on quantity, debit and combined exposure. |
-| `purchase_history` | Optional [purchase and sale receipts](#reconcile-a-restored-inventory) for reconciling the frozen holdings. |
+| `purchase_history` | Optional [purchase and sale receipts](#reconcile-a-restored-inventory) for reconciling the frozen holdings and [dated cash](#could-a-restore-count-the-same-cash-twice). |
 | `max_trade_risk_bps`, `max_open_risk_bps`, `max_exposure_bps` | Three additional integer limits, each 1 to 10,000 basis points of current marked equity. |
 | Evidence manifest | Supply the [venue cost assumptions](economics.md) for future transactions. Include explicit zero rates when appropriate. Missing costs leave the stop budget unknown. |
 
@@ -245,18 +245,20 @@ stocklab review-risk --evidence market.json --as-of 2025-12-31 --risk-book resto
 
 Check `reviews[].purchase_reconciliation` for counts and reasons.
 Only include actual simulated fills in `fills`. Use at most one record
-per lot from each source (`proposal`, `decision` or `evaluation`).
+per lot from each source (`proposal`, `decision`, `evaluation`,
+`step` or `archive`). A step must describe a completed fill. Verify
+archived inputs against their original records before importing them.
 An approval alone provides no purchase evidence. If a retained
 `entry_history` event records an accepted fill, its proposal ID
 must identify the corresponding lot.
 
 Each distinct purchase needs exactly one open holding or one full
-sale. In `sales`, use the same fields as a fill, omit `source`,
-add `sold_at`, and supply the sale's own `received_at`. A sale must
+sale. In `sales`, use the lot ID, ticker, issuer, quantity and opening
+time from the fill. Add `sold_at` and the sale's own `received_at`. A sale must
 follow its purchase. A sale of the same ticker from a different
 opening cannot release exposure. An empty `positions` array requires
 a proposal and the purchase history. Supply at least one fill and
-at most 10,000 rows across both lists.
+at most 10,000 rows across fills, sales and optional dividends.
 
 Use one venue's calendar and consistent current share units throughout.
 Both trading instants must be in known sessions. Use explicit offsets
@@ -270,7 +272,70 @@ Conflicting, missing or repeated records withhold valuations and
 new sizes. Existing stop warnings remain visible on usable paired
 quotes. The risk ID covers the supplied history. The report omits
 raw receipts and lot IDs. This check cannot detect a purchase
-missing from every record or reconstruct the cash movements.
+missing from every record. Quantity-only receipts leave cash unchecked.
+
+### Could a restore count the same cash twice?
+
+The fictional UK account above paid GBP 10,102 for 100 shares,
+including GBP 2 in fees. Suppose it still holds the shares after a
+restart and the original GBP 20,102 reappears as cash. Without a
+later credit, the most it could have left is GBP 10,000.
+
+```python
+import json
+from pathlib import Path
+
+book = json.loads(Path("restored.json").read_bytes())
+book["purchase_history"]["fills"][0]["cash_before"] = 20102
+book["cash"] = 20102
+with Path("disputed.json").open("x", encoding="utf8") as out:
+    json.dump(book, out)
+```
+
+```sh
+stocklab review-risk --evidence market.json --as-of 2025-12-31 --risk-book disputed.json
+```
+
+Check `reviews[0].purchase_reconciliation.reasons` for
+`cash_debit_shortfall`. Equity and new sizes stay unavailable even
+when quotes improve. A stop reached on a usable pair still appears
+in `unresolved_holdings`. The review cannot execute a sale or modify
+the account.
+
+Use decimal numbers in the book's settlement currency. Apply the same
+split conversions as the holdings. Keep all available receipts from the
+earliest cash observation through the first quote comparison.
+
+| Evidence | How to record it |
+| --- | --- |
+| Cash immediately before a purchase | Add `cash_before` to its fill. A lost value can be `null` if a matching independent copy or original equity check supplies it. |
+| Actual purchase cost | For open positions, the check multiplies quantity by raw entry and quote scale, then adds the paid entry cost. For sold lots in the checked period, include that total as `entry_debit` on a fill. An explicit debit must agree with any surviving basis. |
+| Sale | Include `gross_proceeds` on each relevant sale. Gross proceeds at the sale time give a generous upper bound before selling costs. |
+| Dividend | Add a `dividends` array to `purchase_history`. Each item has a unique `id`, positive `amount`, `settled_at` and `received_at`. Use `null` for an unpaid settlement. Only payments settled by receipt count as possible credits. |
+| Earlier dispute | Preserve `purchase_history.cash_disputed` as `true` while a disputed balance remains unresolved, even after a protective sale or payment. The review reports `cash_dispute_retained`. |
+
+Each recorded balance sets an upper bound. Later purchases reduce
+it once per lot, and only credits at or after that balance can
+replenish it. An older sale cannot pay twice. A credit arriving after
+an unaffordable purchase cannot fix it. At a shared instant, the
+review allows credits and applies only the matching debit to each new
+balance because the purchase order is unknown. It applies every debit
+to any earlier bound. Staying below these bounds does not establish
+the correct balance. Omitted records and external deposits require
+independent reconciliation.
+
+If only an original `evaluation` survives, its optional `equity_check`
+can supply the missing cash. Include `approved: true`, the filled
+`quantity`, `loss_equity`, `sizing_equity`, `marked` and a `prices`
+object keyed by every lot held just before the purchase. Use original
+raw prices in current share units. Both equity readings must agree
+and the prices must reproduce the original marked total. The difference
+is the implied cash. Use direct cash evidence instead when there is
+unpaid income, any dividend history or a simultaneous purchase or sale.
+
+The review withholds totals for missing support (`cash_evidence_missing`),
+different amounts on matching copies (`cash_receipt_conflict`) or invalid
+amounts, receipt times or repeated dividend IDs (`cash_receipt_invalid`).
 
 ### Compare a proposal with each holding
 

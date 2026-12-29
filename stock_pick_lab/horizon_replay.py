@@ -499,7 +499,7 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
                     participation_panel: EvidenceMarket | None = None, cash_from: date | None = None,
                     participation_pin: str | None = None, two_stage_cash: bool = False,
                     cash_reservations: bool = False, qualification_history: bool = False,
-                    hold_review: bool = False) -> dict:
+                    hold_review: bool = False, exit_windows: bool = False) -> dict:
     """Check original ranked names on two historical evidence vintages. No change to forward grades."""
     _require(isinstance(market, EvidenceMarket) and isinstance(history, ForecastHistory)
              and history.horizon_models_id, "Supply a dated book with frozen horizon forecasts")
@@ -519,6 +519,8 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
     _participation_options(participation_panel is not None, cash_from, release_before, participation_pin, two_stage_cash)
     _require(type(hold_review) is bool and (not hold_review or cash_reservations),
              "Use --hold-review with --cash-reservations")
+    _require(type(exit_windows) is bool and (not exit_windows or hold_review),
+             "Use --exit-windows with --hold-review")
     _require(type(qualification_history) is bool and
              (not qualification_history or two_stage_cash or participation_panel is not None),
              "Use qualification history with --two-stage-cash or --participation-panel")
@@ -839,7 +841,8 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
         hold = None
         if hold_review:
             from .hold_review import HoldStudy
-            hold = HoldStudy(market, locked, terms, cash_from, release_before, detail_limit, capital)
+            hold = HoldStudy(market, locked, terms, cash_from, release_before, detail_limit, capital,
+                             exit_windows=exit_windows)
         qualification = None
         if qualification_history:
             from .qualification_history import QualificationStudy
@@ -875,6 +878,12 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
                 report["evidence_id"] = _digest([report["evidence_id"], exits["review_id"]])
                 report["limitations"].append(
                     "Fifth-close exits use earlier annual fits on historical paths. They do not change live decisions.")
+                if exit_windows:
+                    windows = hold.windows.report(exits)
+                    report["exit_windows"] = windows
+                    report["evidence_id"] = _digest([report["evidence_id"], windows["review_id"]])
+                    report["limitations"].append(
+                        "Exit windows compare overlapping historical accounts and cannot verify future performance.")
     if orders is not None:
         orders.bind(pools, report)
     return report

@@ -276,6 +276,8 @@ def parser():
                                   "using --cash-from and --release-before")
             sub.add_argument("--hold-review", action="store_true",
                              help="Compare fifth-session exit requests with --cash-reservations")
+            sub.add_argument("--exit-windows", action="store_true",
+                             help="Compare rolling fifth-close forecasts and swing coverage with --hold-review")
             sub.add_argument("--qualification-history", action="store_true",
                              help="Compare positional picks using prior qualifications over 90 sessions")
             sub.add_argument("--cash-reservations", action="store_true",
@@ -305,6 +307,8 @@ def parser():
                                  help="Compare direction and profit calls with baselines, sales and optional accounts")
                 sub.add_argument("--hold-summary", action="store_true",
                                  help="Show only the fifth-close comparison from --hold-review")
+                sub.add_argument("--exit-summary", action="store_true",
+                                 help="Show only the exit window comparison from --exit-windows")
                 sub.add_argument("--qualification-summary", action="store_true",
                                  help="Show only the ranking comparison from --qualification-history")
                 sub.add_argument("--reservation-summary", action="store_true",
@@ -620,6 +624,10 @@ def run(args):
                                              "demo": None, "as_of": args.as_of or _day(demo["last_date"])}))
     if args.command == "dashboard" and args.as_of is None:
         raise ValueError("Specify --as-of for local data")
+    if args.command == "replay-horizons" and args.exit_summary and not args.exit_windows:
+        raise ValueError("Use --exit-summary with --exit-windows")
+    if args.command in {"replay-horizons", "serve"} and args.exit_windows and not args.hold_review:
+        raise ValueError("Use --exit-windows with --hold-review")
     if args.command == "replay-horizons" and args.hold_summary and not args.hold_review:
         raise ValueError("Use --hold-summary with --hold-review")
     if args.command in {"replay-horizons", "serve"} and args.hold_review and not args.cash_reservations:
@@ -630,7 +638,7 @@ def run(args):
         raise ValueError("Use --reservation-summary with --cash-reservations")
     if args.command == "replay-horizons" and sum((args.benchmark_summary, args.cash_summary,
                                                  args.reservation_summary, args.qualification_summary,
-                                                 args.hold_summary)) > 1:
+                                                 args.hold_summary, args.exit_summary)) > 1:
         raise ValueError("Choose one summary per replay")
     if (args.command in {"replay-horizons", "serve"} and args.qualification_history
             and not args.two_stage_cash and args.participation_panel is None):
@@ -835,7 +843,7 @@ def run(args):
                                          participation_panel=panel, cash_from=args.cash_from,
                                          participation_pin=args.participation_pin, two_stage_cash=args.two_stage_cash,
                                          cash_reservations=args.cash_reservations,
-                                         hold_review=args.hold_review,
+                                         hold_review=args.hold_review, exit_windows=args.exit_windows,
                                          qualification_history=args.qualification_history,
                                          forecast_deviation=args.forecast_deviation,
                                          training_spacing=args.training_spacing,
@@ -853,6 +861,9 @@ def run(args):
                 if dashboard is not None:
                     from .order_dashboard import write_order_dashboard
                     write_order_dashboard(comparison, dashboard)
+                if args.exit_summary:
+                    from .exit_windows import checked_windows
+                    return checked_windows(comparison)
                 if args.hold_summary:
                     from .hold_review import checked_hold
                     return checked_hold(comparison)

@@ -423,6 +423,22 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
                 """
                 return saved_hold
 
+        if "exit_windows" in horizon_replay:
+            from .exit_windows import checked_windows
+            replay_schema = create_model("Windowed" + replay_schema.__name__, __base__=replay_schema,
+                                         exit_windows=(schema.ExitWindows, ...))
+            saved_windows = schema.ExitWindows.model_validate(checked_windows(horizon_replay))
+
+            @server.tool(annotations=readonly)
+            def review_exit_windows() -> schema.ExitWindows:
+                """Compare historical fifth-close decisions across training and signal windows.
+
+                Match holding_id to review_holding_exits().review_id. Check coverage before comparing
+                rolling forecasts. Separate swing-only dates from dates shared with the longer horizon.
+                Compare accounts after costs. This replay cannot verify accuracy or authorize a trade.
+                """
+                return saved_windows
+
         if "qualification_history" in horizon_replay:
             from .qualification_history import checked_history
             replay_schema = create_model("Qualification" + replay_schema.__name__, __base__=replay_schema,
@@ -509,6 +525,7 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
             Use positive_feedback.comparison at both costs. In winner_capture report eligible_wins,
             captured, missed and unresolved. Check by_decision for added and removed winners.
             Capture uses separate simulated budgets. It cannot show funded returns or forecast accuracy.
+            In exit_windows, check coverage and compare rolling forecasts on shared dates.
             In profit_review, compare holding with an exit at the next executable opening after the first
             profitable swing close. An opening gap can erase the gain. Show unresolved pairs separately.
             Compare original annual positives with the full pool under both costs. Check training before

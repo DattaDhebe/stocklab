@@ -2176,6 +2176,108 @@ class HoldReview(_Report):
     last_reviews: list[HoldDecision]
 
 
+class ExitCoverage(_Fields):
+    scheduled: int
+    joint: int
+    extra_swing: int
+    immature: int
+    missing: int
+    unscored: int
+    through: str | None
+
+
+class RollingSupport(_Fields):
+    signals: int
+    ready: int
+    no_fit: int
+    approved: int
+    short_history: int
+    unknown_recent: int
+    nonpositive: int
+
+
+class ExitScores(_Fields):
+    reviews: int
+    unsupported: int
+    requests: int
+    better: int
+    worse: int
+    tied: int
+    unknown: int
+    unknown_requests: int
+    scored_dates: int
+    change_bps: float | None
+    paired: CashUncertainty | None
+
+
+class PriorExitHalf(_Fields):
+    dates: int
+    pairs: int
+    unknown_requests: int
+    gain_bps: float | None
+    supported: bool
+    positive: bool
+
+
+class ExitFit(_Fields):
+    signal_date: str
+    horizon: str
+    costs: str
+    status: str
+    support: dict
+    halves: list[PriorExitHalf]
+
+
+class ExtraSales(_Fields):
+    completed: int
+    sales_id: str
+    sales: list[dict]
+
+
+class ExitAccount(HoldAccount):
+    offers: int
+    refusals: int
+    reasons: dict[str, int]
+    extra: ExtraSales
+
+
+class ExitCase(HoldCase):
+    accounts: dict[str, ExitAccount]
+    decision_id: str
+    scheduled_dates: int
+    comparison_dates: int
+    warmup_dates: int
+    missing_dates: int
+    unscored_dates: int
+
+
+class ExitWindows(_Report):
+    kind: Literal["exit_windows"]
+    method: Literal["rolling-fifth-close-v1"]
+    study_id: str
+    holding_id: str
+    review_id: str
+    history_id: str
+    fits_id: str
+    details_id: str
+    currency: str
+    initial_capital: float
+    cash_from: str
+    release_before: str
+    synthetic: bool
+    verified_accuracy: Literal[False]
+    automatic_promotion: Literal[False]
+    trading_authority: Literal[False]
+    coverage: ExitCoverage
+    rolling: dict[str, dict[str, RollingSupport]]
+    periods: dict[str, dict[str, dict[str, dict[str, ExitScores]]]]
+    accounts: dict[str, dict[str, dict[str, dict[str, ExitCase]]]]
+    checked_path_days: int
+    last_fits: list[ExitFit]
+    last_reviews: list[HoldDecision]
+    limitations: list[str]
+
+
 class QualificationOrder(_Fields):
     selected: int
     completed: int

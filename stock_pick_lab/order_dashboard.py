@@ -2849,6 +2849,98 @@ in percentage points (pp). Incomplete accounts have no full return. Common close
 {"".join(accounts)}</section>"""
 
 
+def _rolling_counts(horizon, fee, counts):
+    signals = _count(counts["signals"])
+    ready = _count(counts["ready"], signals)
+    absent = _count(counts["no_fit"], signals)
+    approved, unknown, short, nonpositive = (
+        _count(counts[k], ready) for k in ("approved", "unknown_recent", "short_history", "nonpositive"))
+    if ready + absent != signals or approved + unknown + short + nonpositive != ready:
+        raise ValueError("Unreconciled rolling forecasts")
+    return f"""<div><h4>{_name(horizon)} · {_name(fee)}</h4>
+<p>{signals:,} signals · {ready:,} ready · {absent:,} without a fit</p>
+<p>Of the ready fits · <b>{approved:,} approved</b> · {unknown:,} unknown prior results
+· {short:,} short histories · {nonpositive:,} nonpositive gains</p></div>"""
+
+
+def _window_rule(cases, key, label):
+    rows, returns = [], []
+    for scope, name in (("joint_swing", "Joint swing"), ("full_swing", "Full swing"),
+                        ("joint_positional", "Positional")):
+        book = cases[scope]["accounts"][key]
+        if type(book["complete"]) is not bool:
+            raise ValueError("Invalid exit window coverage")
+        reviews = _count(book["reviews"])
+        requests = _count(book["requests"], reviews - _count(book["unsupported"], reviews))
+        sold = _count(book["review_sales"], min(requests, _count(book["sales"]["completed"])))
+        gain = book["return_pct"] if book["complete"] else None
+        value = _number(gain, signed=True, suffix="%")
+        rows.append(f"<p>{name} {value} · {requests:,} requests · {sold:,} review sales</p>")
+        returns.append((gain, book["last_valued"]))
+    (joint, end), (full, through), _ = returns
+    matched = joint is not None and full is not None and end and end == through
+    change = _number(full - joint if matched else None, signed=True, suffix=" pp")
+    return f'<div class="decision"><strong>{label} · Swing change {change}</strong>{"".join(rows)}</div>'
+
+
+def _window_chart(report):
+    from .exit_windows import checked_windows
+
+    data = checked_windows(report)
+    source = "Synthetic or mixed" if report["hold_review"]["synthetic"] else "Unverified inputs"
+    span = data["coverage"]
+    total = _count(span["scheduled"])
+    through = ("Calendar through " + date.fromisoformat(span["through"]).isoformat()
+               if span["through"] is not None else "Calendar unavailable")
+    parts = (("unavailable", "joint", "joint"), ("allowed", "extra_swing", "extra swing"),
+             ("immature", "immature", "immature"))
+    if sum(_count(span[k], total) for _, k, _ in parts) != total:
+        raise ValueError("Unreconciled exit window coverage")
+    legend = " · ".join(f'<i class="key {css}"></i>{span[k]:,} {label}' for css, k, label in parts)
+    bar = "".join(f'<i class="{css}" style="width:{100 * span[k] / total:.6f}%"></i>'
+                  for css, k, _ in parts if span[k])
+    if bar:
+        bar = f'<div class="distribution" aria-hidden="true">{bar}</div>'
+    fees = ("normal", "doubled")
+    support = "".join(_rolling_counts(h, c, data["rolling"][h][c])
+                      for h in ("swing", "positional") for c in fees)
+    blocks = []
+    for start in ("continuous", "restart"):
+        table = data["accounts"][start]
+        for group, stop in (("costs", "standard"), ("adverse_costs", "adverse")):
+            cards = []
+            for fee in fees:
+                cases = {k: table[k][group][fee] for k in ("joint_swing", "full_swing", "joint_positional")}
+                joint, full = (cases[k]["common"] for k in ("joint_swing", "full_swing"))
+                common = (date.fromisoformat(joint["through"]).isoformat()
+                          if joint and full and joint["through"] == full["through"] else "Unavailable")
+                main = "".join(_window_rule(cases, k, _name(k)) for k in ("original", "rolling", "reviewed"))
+                others = "".join(_window_rule(cases, k, _HOLD_NAMES[k])
+                                 for k in ("all", "weak", "distance", "distance_downside"))
+                cards.append(f"""<div><h4>{_name(fee)}</h4><p>Shared swing close {common}</p>{main}
+<details><summary>Four other exit rules</summary>{others}</details></div>""")
+            blocks.append(f"""<details{"" if blocks else " open"}><summary>{_name(start)} · {_name(stop)}</summary>
+<div class="hold-pairs">{"".join(cards)}</div></details>""")
+    return f"""<section class="hold-board exit-windows"><div class="line">
+<h2>What do later swing signals change?</h2><span class="pill">{source} · {through}</span></div>
+<p>Joint dates allow 90 sessions of follow-up. Full swing adds later dates with at least 15 sessions left.
+Immature signals have fewer than 15. Each date counts once.</p>
+{bar}<p><b>{total:,} scheduled</b> · {legend}</p>
+<p>Forecast gaps across the schedule · {_count(span["missing"], total):,} missing
+· {_count(span["unscored"], total):,} unscored</p>
+<h3>When can the rolling forecast request a sale?</h3>
+<p>Rolling learns from results released in the previous 252 sessions. Reviewed uses that forecast only
+if each half of 126 sessions has enough history, positive gains and no unknown outcome on a requested sale.
+Approval applies only to this simulation. A single unknown sale can affect many forecast dates.</p>
+<details><summary>Forecast support by horizon and cost</summary><div class="hold-pairs">{support}</div></details>
+<h3>Account returns after costs</h3>
+<p>Swing change subtracts the joint return from the full return in percentage points (pp).
+Both accounts must finish on the same date. The shared swing close is the last valuation for every swing rule.
+Positional uses only joint dates.
+Review sales count requests that filled. The accounts can share trades.</p>
+{"".join(blocks)}</section>"""
+
+
 def _page(report):
     funded, context = report["funded"], report["context"]
     cases = funded["scenarios"]
@@ -2952,6 +3044,10 @@ def _page(report):
     if "hold_review" in report:
         panels += _hold_chart(report, currency, challengers)
         style += _HOLD_STYLE
+    if "exit_windows" in report:
+        panels += _window_chart(report)
+        style += (".exit-windows .immature{background:repeating-linear-gradient("
+                  "120deg,currentColor 0 2px,transparent 2px 5px)}")
     if challengers or any(report.get(key) is not None for key in ("stop_review", "recency_review", "breadth_review")):
         style += _STOP_STYLE
     if report.get("paired_orders") is not None:

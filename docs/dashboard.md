@@ -10,19 +10,32 @@ The example rebuilds every series from generated daily prices.
 stocklab dashboard --demo us --output example.stocklab.html
 ```
 
-![Fictional top-three stock returns, eligible pool and index over 50 windows](assets/benchmark.svg)
+## Play the market replay
+
+For the moving comparison, open [replay.html](replay.html) from the development
+checkout. The single file runs offline with browser JavaScript. It reads
+only the fictional data embedded in the page. The command above produces
+a separate script-free report for your own analysis.
+
+Pause playback or select a point on the chart. The timeline accepts arrow
+keys for single windows and Home and End for the first and last close.
+Switch markets, change the cost or adjust the speed from 0.5× to 4×.
+The labels report completed windows. Only the line between observations
+is interpolated. If your device prefers reduced motion, the replay starts
+paused at the final close.
 
 ## Reproduce the README figures
 
 The [four-market comparison](../README.md#compare-four-fictional-markets) uses the
 same fictional CSV runs as `stocklab dashboard --demo us` and its `uk`, `japan` and
-`india` variants. The first chart compounds the top three at 20 and 40 basis points
-per round trip. The second subtracts each eligible pool's cumulative return from
+`india` variants. The moving lines compound the top three, eligible pool and
+index at 20 or 40 basis points per round trip. The bars subtract each
+eligible pool's cumulative return from
 the corresponding top-three return before rounding. A positive difference can
 coexist with a lower fraction of profitable fills.
 
 From the development checkout, run `python -m tools.readme_charts --check` to
-compare the generated charts and table with the committed files. To update those
+compare the replay series and table with the committed files. To update those
 files after changing the demo, run `python -m tools.readme_charts --write`.
 Check the surrounding summaries against the new sample too. This workflow
 reads only generated prices.

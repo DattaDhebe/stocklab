@@ -35,6 +35,12 @@ replay. Inspect the original, always-request and below-entry controls,
 annual training support, unavailable outcomes and funded drawdowns.
 These comparisons leave the default exit plan unchanged.
 
+Add `--exit-windows` to [compare the latest mature swing signals](hold_review.md#compare-exit-windows)
+and inspect the rolling decision history. A restored book with conflicting
+[cash evidence](portfolio_risk.md#could-a-restore-count-the-same-cash-twice)
+now withholds sizing. The development checkout also includes a
+[moving four-market replay](replay.html) that runs offline in a browser.
+
 The [paper portfolio review](portfolio_risk.md) can reconcile an optional
 purchase history against surviving positions and sales. It checks earlier
 exposure limits again when sizing a replacement proposal. A still-pending

@@ -194,6 +194,11 @@ the chart. Use `--hold-summary` as the sole summary flag to inspect
 the JSON. The [exit guide](hold_review.md) includes a runnable example
 and the rules for timing, fitting and execution.
 
+Use the optional [exit window comparison](hold_review.md#compare-exit-windows)
+to isolate the effect of additional mature swing signals. Compare the
+continuous and restarted accounts separately. A change in the number
+of eligible dates alone can change the apparent winner.
+
 Start with **Later · Exit pairs**. The comparison covers positions
 eligible for review after the fifth close. A request may first execute
 at the next opening. Check **Annual training support** before comparing

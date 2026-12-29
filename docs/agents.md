@@ -573,6 +573,15 @@ to the original cash comparison's `comparison_id`. The CLI equivalent is
 > and how many forecasts lacked training support. Compare each strategy
 > with the unchanged account through the last common valuation.
 
+Add `--exit-windows` to that server command for
+[`review_exit_windows()`](hold_review.md#compare-exit-windows).
+It takes no inputs. Use `--exit-summary` for the same CLI response.
+
+> Compare the original joint schedule with all mature swing signals.
+> Did the extra signals change profit after costs? Match dates, fee,
+> stop and starting balance. Show prior unknown requests and explain
+> why a rolling fit could be ready while Reviewed kept the position.
+
 For the [issuer history comparison](qualification_history.md), add
 `--qualification-history` to either cash study at server startup.
 `review_qualification_history()` takes no arguments and returns the

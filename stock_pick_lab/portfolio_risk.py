@@ -231,10 +231,12 @@ def _observations(pair, requested, holdings, problems, proposal_problems):
     _require({r["ticker"]: r["issuer"] for r in pair["rows"]} == requested,
              "Cover exactly the frozen positions and any proposal")
     protection = {}
+    unusable = set()
     prices = {side: {} for side in _SIDES}
     for row in pair["rows"]:
         ticker = row["ticker"]
         reasons = problems if ticker in holdings else proposal_problems
+        prior_count = len(reasons)
         if "protection" in row:
             _require(ticker in holdings, "Use carried protection only on existing holdings")
             protection[ticker] = row["protection"]
@@ -253,7 +255,9 @@ def _observations(pair, requested, holdings, problems, proposal_problems):
                 reasons.append(f"{ticker}/{side}_event_unknown")
                 continue
             prices[side][ticker] = Decimal(mark["price"])
-    return prices, protection
+        if len(reasons) != prior_count:
+            unusable.add(ticker)
+    return prices, protection, unusable
 
 
 def _entry(data, status, balances, protected, protection):
@@ -499,7 +503,7 @@ def _review(market, data, prior_risk_id):
                     if ticker in levels and any((ticker, side) in invalid for side in _SIDES):
                         unavailable = {**row, "status": "withheld"}
                         row["protection"] = _Protection(market, compared).audit(unavailable, levels[ticker])
-        prices, protection = _observations(pair, requested, holdings, reasons, proposal_reasons)
+        prices, protection, unusable = _observations(pair, requested, holdings, reasons, proposal_reasons)
         if reserved_at and any(events.get((proposal_ticker, side), reserved_at) <= reserved_at for side in _SIDES):
             proposal_reasons.append(f"{proposal_ticker}/reservation_quote_stale")
         for ticker, review in checks.items():
@@ -539,8 +543,10 @@ def _review(market, data, prior_risk_id):
                 if carried and Fraction(carried) != Fraction(holding["stop"]):
                     protected.add(ticker)
                     proposal_reasons.append(f"{ticker}/different_stop")
-                # A missing opening basis cannot erase a reached stop on a valid pair.
-                if (issue or disputed_inventory or invalid) and not reasons and any(
+                # Missing account evidence or another listing's disputed quote
+                # cannot erase a reached stop on a usable pair.
+                usable = not eligibility and ticker not in unusable
+                if (issue or disputed_inventory or invalid) and usable and any(
                     (ticker, side) not in invalid and ticker in prices[side]
                     and prices[side][ticker] <= holding["stop"] for side in _SIDES
                 ):
@@ -611,7 +617,8 @@ def _review(market, data, prior_risk_id):
         "limitations": [
             "Retrospective checks on frozen opening balances and current-unit positions for one session.",
             "Source independence, opening balances, costs and completeness of supplied observations are unverified.",
-            *(["Purchase reconciliation checks only supplied receipts. A wholly missing purchase cannot be detected."]
+            *(["Purchase reconciliation checks only supplied receipts. A wholly missing purchase cannot be detected.",
+               "Dated cash evidence can bound spendable cash. It cannot prove every debit or credit was recorded."]
               if reconciliation else []),
             "Drawdowns cover observed valuations only. Missing prices can conceal a higher peak or a worse decline.",
             *(["Opening equity unknown. Daily loss and entry sizing are withheld until reconciliation."] if hold else []),
