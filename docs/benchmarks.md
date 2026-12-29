@@ -26,14 +26,16 @@ $b.cases | Format-Table horizon, cost, reservations, mature, pending, outside_ca
 $sample = $b.cases[0].original
 $sample.included
 $sample.profit
+$sample.profit.ranking
+$sample.profit_by_direction
 $sample.sales
 $sample.coverage_stress
 $b.accounts.cases | Format-Table horizon, costs, complete, completed, wins, return_pct, max_drawdown_pct, benchmark_return_pct
 ```
 
 Open **benchmark-demo/orders.html** and scroll to **How much did the
-forecast add?** Each chart uses a 0–100% scale. The bars compare answers
-to the same question on the same scored sales. The account controls
+forecast add?** Accuracy bars use a 0–100% scale. The ranking charts
+show ROC AUC on a 0–1 scale with a marker at 0.5. The account controls
 above the section change the funded account view. The four forecast
 cards always show the original offers.
 
@@ -55,6 +57,46 @@ cash balance and position limits. Use `accounts.cases` for account return,
 maximum drawdown and the index over the same window. A missing account
 return stays blank even if some sales have settled. Without
 `--funded-horizons`, `accounts` is null.
+
+## Did higher scores find winners?
+
+Start with `$sample.profit.ranking`. In the fictional example the one winner
+ranked second among eight sales. All eight scores fell below the 0.50
+cutoff. The model could put the winner near the top and still miss it.
+
+| Measure | Fictional result | How to read it |
+| --- | --- | --- |
+| Pooled ROC AUC | 6/7, about 0.857 | Compare every scored positive with every scored negative. A higher positive score earns one point and a tie earns half. Random ordering averages 0.5. |
+| Within-date ROC AUC | 1.0 on one of six scored dates | Compare stocks from the same decision. Only one date included both outcomes. A single comparison date gives little evidence about repeatability. |
+| Average precision | 50% against a 12.5% positive share | Admit scores from highest to lowest, grouping ties. Average precision weights each group's cumulative precision by the share of positives it adds. |
+| Balanced accuracy | 50% | At the fixed cutoff the model missed the sole winner and correctly rejected all seven nonwinners. Give recall and specificity equal weight. |
+
+**Count missed opportunities.** `missed_positives` counts positive outcomes with
+a score below 0.50. `positive_abstentions` counts positive outcomes without a
+score. `recall` covers the scored positives. `all_positive_recall` also
+includes those abstentions in its denominator. Neither measure assigns
+an outcome to an unresolved offer.
+
+**Compare like with like.** Read `direction.ranking` for price rises and
+`profit.ranking` for positive net cash. `profit_by_direction` reuses the
+direction scores and checks them against net wins on those same sales.
+A score for a price rise cannot tell you the probability of profit after
+costs. Check each cost case separately because the completed sales can change.
+
+Pooled ROC AUC and average precision require both classes. At doubled
+costs the example has seven completed swing sales and no net wins.
+Both profit ranking measures are unavailable. A blank within-date AUC
+means no signal date has both classes. Each mixed date has equal weight.
+Undated observations enter only the pooled comparison.
+
+Use `comparable_years` and `years_above_baselines` to check consistency.
+A comparable signal year needs at least one mixed date. A year clears
+all three comparisons when both AUCs exceed 0.5 and average precision
+exceeds that year's scored positive share. In the full replay,
+`swing.original.normal.all.profit_forecast.ranking.by_signal_year`
+shows the underlying counts. These descriptive comparisons reuse the
+same sales. They cannot establish calibration, a profitable strategy
+or independent accuracy.
 
 ## Check the denominator
 

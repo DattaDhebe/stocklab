@@ -444,7 +444,8 @@ def _grade(market, day, period, watch, reservation, cases, budget, schedules):
                 continue
             plan = _size(market, row, day, terms, budget)
             fill = _fill(market, plan, day, period, terms)
-            _check_fill(fill, day, period=period, ticker=key, terms=terms, allow_notice=False)
+            _check_fill(fill, day, period=period, ticker=key, terms=terms, allow_notice=False,
+                        allow_unreceipted_skip=True)
             _check_direction(price, fill)
             outcomes.setdefault(key, {})[case] = (price, fill)
             won = fill.profit > 0 if fill.status == "completed" else None

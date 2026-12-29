@@ -123,13 +123,10 @@ def _window(market, index, terms, budget, counts, gaps, model=None):
     dates = market.sessions[index + 1:index + HORIZON + 1]
     candidates = market.candidates(index)
     watch = [r for r in candidates if r["status"] == "WATCH"]
-    counts["dates"] += 1
-    counts["candidates"] += len(candidates)
-    counts["rejected"] += len(candidates) - len(watch)
-    counts["eligible"] += len(watch)
-    _require(counts["eligible"] <= _LIMIT, "Expected at most 200000 eligible rows per partition")
-    if gap := decision_gap(market, index, candidates, min(3, len(watch))):
-        gaps.append(gap)
+    # Training resumes from the date count. Advance it only after every fill checks out.
+    window = Counter(dates=1, candidates=len(candidates), rejected=len(candidates) - len(watch), eligible=len(watch))
+    _require(counts["eligible"] + len(watch) <= _LIMIT, "Expected at most 200000 eligible rows per partition")
+    gap = decision_gap(market, index, candidates, min(3, len(watch)))
     history = market.signal_series(index) if model is not None else None
     frozen = []
     for row in watch:
@@ -141,16 +138,19 @@ def _window(market, index, terms, budget, counts, gaps, model=None):
     observations = []
     for row, features, scores, plan in frozen:
         fill = _fill(market, plan, signal, dates, terms, vintage=vintage)
-        _check_fill(fill, signal, period=dates, ticker=row["ticker"])
-        counts[fill.status] += 1
+        _check_fill(fill, signal, period=dates, ticker=row["ticker"], terms=terms, allow_notice=False)
+        window[fill.status] += 1
         if features is None:
-            counts["feature_abstentions"] += 1
+            window["feature_abstentions"] += 1
         if fill.status == "completed":
             _require(fill.label_available_at is not None and fill.label_available_at <= vintage.cutoff,
                      "Sale label not available at the fifth decision")
             if features is None:
-                counts["completed_without_features"] += 1
+                window["completed_without_features"] += 1
         observations.append((row, features, scores, fill))
+    counts.update(window)
+    if gap:
+        gaps.append(gap)
     return observations, history, vintage
 
 

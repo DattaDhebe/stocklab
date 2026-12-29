@@ -455,6 +455,16 @@ Check `scored`, `abstained` and `positive_calls` before using a percentage.
 If the model made no positive calls, its precision is undefined. Keep
 the original and corrected views separate.
 
+> For each horizon and cost, did higher scores identify more profitable
+> sales? Show pooled and within-date ROC AUC, the number of dates that
+> had both outcomes, and average precision against the positive share.
+> Separate winners with a low score from winners without a score.
+
+Use `profit.ranking` for this question. Inspect `profit_by_direction`
+separately when the user asks whether a price forecast can also rank
+net winners. If no date contains both outcomes, say that a same-day
+comparison is unavailable. See the [worked example](benchmarks.md#did-higher-scores-find-winners).
+
 > Could unresolved forecasts reverse the accuracy difference against
 > the prior? Give the range in percentage points and count the shared
 > outcomes where the two calls disagreed. Report precision and recall

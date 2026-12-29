@@ -4,6 +4,11 @@ Use `review-archive` to check a sequence of [economic snapshots](snapshots.md)
 against one dated market dataset. Provide the exact files to include. This command
 does not scan directories, update records or place trades.
 
+StockLab checks the simulated decision, listing, holding period and costs
+for every eligible offer before counting that window. An ordinary sale
+cannot serve as evidence for doubled costs, even if both fee bills are zero.
+Preserve the original inputs and investigate any execution receipt error.
+
 ## Reproduce an example
 
 Run these commands in an empty local directory. All prices are synthetic.

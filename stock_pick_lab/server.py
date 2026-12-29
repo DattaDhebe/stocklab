@@ -403,6 +403,10 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
             Check precision_bounds and recall_bounds. Show missed positives, abstentions,
             unresolved entries and exits, excluded paths, sample sizes and uncertainty. Check
             original and corrected results separately. Report funded drawdown only if available.
+            In ranking compare roc_auc with within_date_auc and mixed_dates, average_precision with
+            prevalence, and recall with all_positive_recall. Quote positive_abstentions separately.
+            Use profit_by_direction to test whether higher rise scores also rank net winners higher.
+            Ranking cannot establish calibration or profitability.
             Historical simulations cannot establish forward accuracy or change the picks.
             """
             return benchmarks

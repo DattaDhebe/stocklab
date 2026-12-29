@@ -6,6 +6,7 @@ from copy import deepcopy
 from .arithmetic import research_arithmetic
 from .evidence import _require
 from .horizon_metrics import _advantage_bounds, _positive_bounds
+from .score_ordering import compact_ordering
 
 _STATES = ("completed", "unfilled", "skipped", "unresolved")
 
@@ -48,7 +49,7 @@ def _counts(row, keys):
     return sum(numbers)
 
 
-def _classification(row, completed, unresolved, *, positives=None):
+def _classification(row, completed, unresolved, *, positives):
     """Reconstruct the paired confusion matrix from the existing forecast grades."""
     n = row["scored"]
     actual, calls, hits = row["actual_positives"], row["positive_calls"], row["correct_positive_calls"]
@@ -63,7 +64,7 @@ def _classification(row, completed, unresolved, *, positives=None):
     _require(_counts(row, ("scored", "abstained")) == completed
              and _counts(row, ("unresolved_predictions", "unresolved_abstentions")) == unresolved
              and max(positive, disagreements) <= pending
-             and (positives is None or actual <= positives <= actual + row["abstained"])
+             and actual <= positives <= actual + row["abstained"]
              and row["always_negative_correct"] == n - actual and row["prior_correct"] <= n
              and min(misses, wrong, negatives) >= 0 and hits + negatives == row["correct"],
              "Inconsistent paired forecast totals")
@@ -82,6 +83,7 @@ def _classification(row, completed, unresolved, *, positives=None):
                                     "accuracy_bounds_pct", "prior_accuracy_pct", "always_negative_accuracy_pct",
                                     "paired_advantage_pp", "paired_advantage_bounds_pp", "precision", "recall",
                                     "brier", "prior_brier", "always_negative_brier")},
+        "ranking": compact_ordering(row.get("ranking"), row, positives),
         "missed_positives": misses, "false_positives": wrong, "correct_negatives": negatives,
         "always_positive_accuracy_pct": 100 * actual / n if n else None,
         "balanced_accuracy_pct": 50 * (hits / actual + negatives / (n - actual)) if 0 < actual < n else None,
@@ -140,6 +142,8 @@ def _results(section, cost, vintage):
         "benchmark": reference,
         "direction": _classification(sales["sale_rise_forecast"], completed, unknown, positives=sales["sale_rises"]),
         "profit": _classification(sales["profit_forecast"], completed, unknown, positives=sales["wins"]),
+        "profit_by_direction": compact_ordering(sales.get("profit_by_direction"), sales["sale_rise_forecast"],
+                                               sales["wins"], transfer=True),
     }
 
 
@@ -211,6 +215,8 @@ def benchmark_summary(replay):
              "completed and unresolved offers. Both omit confirmed refusals and skips."),
             "Bounds describe possible outcomes with defined rates. They are separate from confidence intervals.",
             "Price rises, positive after-cost returns and correct forecasts measure different events.",
+            "Ranking compares scored sales. Within-date AUC weights each signal date with both outcomes equally.",
+            "Profit by direction tests the order of rise scores against wins. It cannot estimate net profit odds.",
             "Always negative predicts no rise or no profit for each scored sale. It never simulates an order.",
             "The index uses matched windows. Independent offers can overlap and narrow win intervals.",
             "Funded results follow the original account in each scenario. Completed sales can precede a halt.",

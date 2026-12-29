@@ -95,7 +95,8 @@ class Recovery:
             window = _TrainingWindow(view, row, period, terms, capital, levels, retry_after_receipt,
                                      original_view=original_view)
         for cost in self.expanded:
-            observation = (forecast, outcomes[cost], original["benchmark"][cost])
+            observation = (dict(forecast, signal_date=earlier.day.isoformat()), outcomes[cost],
+                           original["benchmark"][cost])
             self.expanded[cost].append(observation)
             if prefix is not None:
                 self.extra[cost].append(observation)

@@ -11,6 +11,7 @@ from .data import _identity
 from .evidence import _day, _label, _require
 from .replay import _wilson
 from .sale_integrity import _OFFER, check_incomplete, check_receipt
+from .score_ordering import ordering
 
 _HALF = Decimal("0.5")
 _OUTCOMES = ("net_pnl", "net_return", "gross_return", "sale_rise", "win")
@@ -288,6 +289,7 @@ def summarize(observations) -> dict:
     """
     states = dict.fromkeys(("completed", "unfilled", "skipped", "unresolved"), 0)
     profit, sale_rise, gross = _Forecast(), _Forecast(), _Gross()
+    cash_scores, rise_scores, transfer = [], [], []
     wins = losses = rises = matched = outperformed = 0
     gains = lost = returns = paired = benchmark = Decimal(0)
     win_returns = loss_returns = Decimal(0)
@@ -297,6 +299,10 @@ def summarize(observations) -> dict:
         _require(isinstance(status, str) and status in states, "Invalid sale status")
         _require(all(type(forecast[k]) is type(sale[k]) and forecast[k] == sale[k]
                      for k in _OFFER.intersection(forecast, sale)), "Sale differs from the frozen offer")
+        signal = forecast.get("signal_date", sale.get("signal_date"))
+        if "signal_date" in forecast:
+            _require(type(signal) is str, "Invalid forecast date")
+            _day(signal)
         net = _prediction(forecast, "profit")
         direction = _prediction(forecast, "sale_rise")
         states[status] += 1
@@ -325,6 +331,9 @@ def summarize(observations) -> dict:
         returns += change
         profit.add(net, win)
         sale_rise.add(direction, rose)
+        cash_scores.append((signal, net[0] if net else None, win))
+        rise_scores.append((signal, direction[0] if direction else None, rose))
+        transfer.append((signal, direction[0] if direction else None, win))
         gross.add(forecast, sale)
         if reference is not None:
             index_return = _number(reference)
@@ -351,7 +360,8 @@ def summarize(observations) -> dict:
             "mean_benchmark_return_pct": _ratio(100 * benchmark, matched),
             "mean_excess_pp": _ratio(100 * (paired - benchmark), matched),
         },
-        "sale_rise_forecast": sale_rise.report(completed, unresolved),
-        "profit_forecast": profit.report(completed, unresolved),
+        "sale_rise_forecast": {**sale_rise.report(completed, unresolved), "ranking": ordering(rise_scores)},
+        "profit_forecast": {**profit.report(completed, unresolved), "ranking": ordering(cash_scores)},
+        "profit_by_direction": ordering(transfer),
         "gross_forecast": gross.report(completed),
     }

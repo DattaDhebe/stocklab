@@ -11,6 +11,7 @@ from .coverage import decision_coverage, decision_gap
 from .economics import (
     HORIZON,
     POLICY,
+    _check_fill,
     _common_horizon,
     _control_sets,
     _decimal,
@@ -64,6 +65,10 @@ class _Comparison:
     def score(self, market, day, period, watch, original):
         plans = [_public_plan(_size(market, row, day, self.terms, self.budget)) for row in watch]
         fills = [_fill(market, plan, day, period, self.terms) for plan in plans]
+        # Check the whole pool before either denominator changes. The saved
+        # normal-cost shortlist cannot attest to controls or stressed fills.
+        for plan, fill in zip(plans, fills, strict=True):
+            _check_fill(fill, day, period=period, ticker=plan["ticker"], terms=self.terms, allow_notice=False)
         chosen = fills[:self.limit]
         if self.terms.multiple == 1 and [f.report() for f in chosen] != original:
             raise ValueError("Selections and saved outcomes disagree")

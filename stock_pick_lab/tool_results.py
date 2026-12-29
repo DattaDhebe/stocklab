@@ -966,7 +966,35 @@ class HorizonReplay(_Report):
     grading_enabled: Literal[False]
 
 
+class ScoreOrdering(_Fields):
+    scored: int
+    positives: int
+    positive_abstentions: int
+    positive_calls: int
+    correct_positive_calls: int
+    missed_positives: int
+    pairs: int
+    higher_pairs: int
+    tied_pairs: int
+    roc_auc: float | None
+    scored_dates: int
+    mixed_dates: int
+    comparable_years: int
+    years_above_baselines: int
+    undated: int
+    within_date_auc: float | None
+    average_precision: float | None
+    prevalence: float | None
+    ap_minus_prevalence: float | None
+    specificity: float | None
+    precision: float | None
+    recall: float | None
+    all_positive_recall: float | None
+    balanced_accuracy_pct: float | None
+
+
 class BenchmarkForecast(_Fields):
+    ranking: ScoreOrdering
     scored: int
     abstained: int
     unresolved_predictions: int
@@ -1026,6 +1054,7 @@ class BenchmarkOutcomes(_Fields):
 
 
 class BenchmarkVintage(_Fields):
+    profit_by_direction: ScoreOrdering
     complete_paths: int
     excluded_paths: int
     included: BenchmarkOutcomes

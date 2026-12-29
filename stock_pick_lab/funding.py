@@ -149,9 +149,8 @@ def _funded_window(account, market, index, period, rows, terms, history, vintage
     fills = account.step(market, index, period, rows, terms, history, vintage)
     completed = []
     for (ticker, issuer), fill in zip(identities, fills, strict=True):
-        _check_fill(fill, day, period=period, ticker=ticker, terms=terms, allow_notice=False)
-        _require(fill.status == "skipped" or fill._receipt is not None,
-                 "Cannot reconcile a funded execution without the original simulation record")
+        _check_fill(fill, day, period=period, ticker=ticker, terms=terms, allow_notice=False,
+                    allow_unreceipted_skip=True)
         if block and (fill.status, fill.reason) != ("skipped", block):
             raise ValueError("Funded offer contradicts the earlier portfolio halt")
         states[fill.status] += 1

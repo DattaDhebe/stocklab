@@ -29,6 +29,13 @@ Use a separate environment and follow the [source installation
 example](../README.md#try-the-development-checkout). For v0.2.0, use
 the release links above.
 
+The [benchmark charts](benchmarks.md#did-higher-scores-find-winners) now compare
+scores across all sales and within individual signal dates. The CLI and
+agent report how many positive outcomes the model missed or left unscored.
+Changing the displayed account keeps the original benchmark cards visible.
+Archive and stop-study reviews now check simulated fills against the expected
+cost schedule before using their labels.
+
 When you save a study, snapshot or forecast, keep its [input files](evidence.md#keep-inputs-available-while-saving)
 available and unchanged until the command finishes. StockLab checks file contents
 as well as metadata. If a change surfaces after a record becomes visible,

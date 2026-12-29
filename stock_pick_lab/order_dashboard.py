@@ -1764,31 +1764,84 @@ Orders can overlap. These separate budgets cannot establish funded returns or fu
 _BENCHMARK_STYLE = """
 .benchmark-board{margin:18px 0}
 .benchmark-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:14px}
-.benchmark-grid article{min-width:0;background:#f3f6fb;padding:16px;border-radius:14px}
+.benchmark-grid section{background:#f3f6fb;padding:16px;border-radius:14px;border:0}
 .benchmark-grid h3{font-size:16px;margin:0 0 10px}
 .benchmark-grid h4{margin:15px 0 6px;color:#153567;font-size:14px}
 .benchmark-grid p{margin:6px 0;font-size:13px}
-.benchmark-grid .baseline{display:grid;grid-template-columns:110px 1fr 74px;gap:6px;
+.benchmark-grid .baseline{display:grid;grid-template-columns:120px 1fr 82px;gap:6px;
 align-items:center;font-size:13px;margin:4px 0}
 .benchmark-grid .baseline b{text-align:right}
+.benchmark-grid .baseline b:nth-child(2){grid-column:2/-1;color:#465b75}
 .benchmark-grid .track{background:#dfe7f3;height:8px;border-radius:3px;overflow:hidden}
 .benchmark-grid .track i{display:block;height:100%;background:#637692}
 .benchmark-grid .prediction i{background:#2454d5}
+.benchmark-grid .ordering{background:white;padding:8px 10px;border-radius:10px;margin-top:8px}
+.benchmark-grid .auc .track{position:relative}
+.benchmark-grid .auc .track:after{content:"";position:absolute;inset:0 auto 0 50%;border-left:2px solid #14253e;
+box-shadow:-1px 0 white}
 .benchmark-grid .possible{margin:10px 0;padding:9px 12px;border-left:3px solid #b47913;
 background:#fff6e4;color:#593800;font-size:13px}
 .benchmark-grid .possible .track{position:relative;background:#eadbbb;margin:7px 0}
 .benchmark-grid .possible .track i{position:absolute;background:#96600a}
 .benchmark-grid .entry-audit{border-top:1px solid #cfd9e8;padding-top:10px;margin-top:14px}
 @media(max-width:800px){.benchmark-grid{grid-template-columns:minmax(0,1fr)}}
-@media(max-width:420px){.benchmark-grid article{padding:12px}
+@media(max-width:420px){.benchmark-grid section{padding:12px}
 .benchmark-grid .baseline{grid-template-columns:98px 1fr 76px;font-size:12px}}
-@media print{.benchmark-grid article{break-inside:avoid}
+@media print{.benchmark-grid section{break-inside:avoid}
 .benchmark-grid .track,.benchmark-grid .track i{print-color-adjust:exact;-webkit-print-color-adjust:exact}}
 """
 
 
+def _score_text(value, *, auc=False):
+    if value is None:
+        return "Unavailable"
+    if type(value) not in (int, float) or not 0 <= value <= 1:
+        raise ValueError("Invalid score ordering measure")
+    return f"{value:.4f}" if auc else _number(100 * value, suffix="%")
+
+
+def _comparison_bar(title, value, *, baseline=False, auc=False):
+    style = "baseline" if baseline else "baseline prediction"
+    if auc:
+        style += " auc"
+    label = f'<div class="{style}"><span>{title}</span>'
+    if value is None:
+        return label + '<b>Unavailable</b></div>'
+    text = _score_text(value, auc=auc)
+    return (label + '<span class="track" aria-hidden="true">'
+            f'<i style="width:{100 * value:.6f}%"></i></span><b>{text}</b></div>')
+
+
+def _ranking_bars(data):
+    row = data["ranking"]
+    n = _count(data["scored"])
+    positives = _count(row["positives"], n)
+    negatives = n - positives
+    correct = _count(data["correct_negatives"], negatives)
+    skipped = _count(row["positive_abstentions"], _count(data["abstained"]))
+    pairs, tied, undated = (_count(row[k]) for k in ("pairs", "tied_pairs", "undated"))
+    dates, mixed = _count(row["scored_dates"]), _count(row["mixed_dates"])
+    sample = f"Both outcomes on {mixed:,} of {dates:,} scored dates" if dates else "No scored dates"
+    if undated:
+        sample += f" · {undated:,} undated"
+    classified = f"{correct:,} of {negatives:,} negatives correctly classified" if negatives else "No scored negatives"
+    observed = positives + skipped
+    coverage = (f"{skipped:,} of {observed:,} observed positives had no score" if observed
+                else "No observed positives")
+    return f"""<p>Specificity {_score_text(row["specificity"])} · {classified}
+<br>Abstentions {data["abstained"]:,} · {coverage}</p>
+<div class="ordering">
+{_comparison_bar("Pooled ROC AUC", row["roc_auc"], auc=True)}
+{_comparison_bar("Within-date AUC", row["within_date_auc"], auc=True)}
+<p>{pairs:,} pairs · {tied:,} tied · {sample}</p>
+{_comparison_bar("Average precision", row["average_precision"])}
+{_comparison_bar("Positive share", row["prevalence"], baseline=True)}
+<p>Positive outcomes among scored sales · {positives:,} of {n:,}</p></div>"""
+
+
 def _benchmark_bars(label, data):
     calls, hits, n = data["positive_calls"], data["correct_positive_calls"], data["scored"]
+    ordering = _ranking_bars(data)
     parts = [f'<h4>{label} · {n} scored</h4>']
     gaps = data["unresolved_predictions"]
     bounds = data["advantage_over_prior_bounds_pp"]
@@ -1797,19 +1850,19 @@ def _benchmark_bars(label, data):
         limits = " to ".join(_number(x, signed=True) for x in bounds)
         extra = f'<p>Unresolved forecasts {gaps} · Possible difference vs prior {limits} pp</p>'
     if not n:
-        return parts[0] + '<p>No scored forecasts</p>' + extra
+        return parts[0] + '<p>No scored forecasts</p>' + extra + ordering
     for key, title in (("accuracy_pct", "Forecast"), ("prior_accuracy_pct", "Prior"),
                        ("always_negative_accuracy_pct", "Always negative")):
         value = data[key]
         if type(value) not in (int, float) or not 0 <= value <= 100:
             raise ValueError("Invalid historical forecast percentage")
-        style = "baseline prediction" if key == "accuracy_pct" else "baseline"
-        parts.append(f'<div class="{style}"><span>{title}</span><span class="track" aria-hidden="true">'
-                     f'<i style="width:{value:.6f}%"></i></span><b>{_number(value, suffix="%")}</b></div>')
-    parts.append(f'<p>Positive calls {calls} · Correct {hits} · Missed positives {data["missed_positives"]}'
-                 f' · Abstentions {data["abstained"]}</p>')
+        parts.append(_comparison_bar(title, value / 100, baseline=key != "accuracy_pct"))
+    positives = _count(data["actual_positives"], n)
+    missed = (f'Missed {_count(data["missed_positives"])} of {positives} scored positives' if positives
+              else "No scored positives")
+    parts.append(f'<p>Positive calls {calls} · Correct {hits} · {missed}</p>')
     parts.append(f'<p>Accuracy vs prior {_number(data["advantage_over_prior_pp"], signed=True)} pp</p>' + extra)
-    return "".join(parts)
+    return "".join(parts) + ordering
 
 
 def _possible_rates(stress):
@@ -1833,7 +1886,7 @@ def _benchmark_card(case):
     unknown_label = f"<br>Unknown stage {unknown}" if unknown else ""
     rates = sales["wilson_95_pct"]
     confidence = "Unavailable" if rates is None else " to ".join(_number(n, suffix="%") for n in rates)
-    return f"""<article><h3>{_name(case["horizon"])} · {_name(case["cost"])}</h3>
+    return f"""<section><h3>{_name(case["horizon"])} · {_name(case["cost"])}</h3>
 <p><b>{sales["wins"]} of {sales["completed"]} sales profitable</b> · {_number(sales["net_win_rate_pct"], suffix="%")}
 <br>95% Wilson interval · {confidence}</p>
 {_possible_rates(sample["coverage_stress"])}
@@ -1842,7 +1895,7 @@ def _benchmark_card(case):
 <div class="entry-audit"><b>{case["mature"]} mature offers · {sample["excluded_paths"]} excluded paths</b>
 <p>Unfilled {total["unfilled"]} · Skipped {total["skipped"]} · Unknown before entry {total["unresolved_before_entry"]}
 <br>Missing opening session {total["missing_opening_session"]} · Unknown after entry {total["unresolved_after_entry"]}
-{unknown_label}<br>Pending {case["pending"]} · Outside calendar {case["outside_calendar"]}</p></div></article>"""
+{unknown_label}<br>Pending {case["pending"]} · Outside calendar {case["outside_calendar"]}</p></div></section>"""
 
 
 def _benchmark_chart(report):
@@ -1851,8 +1904,12 @@ def _benchmark_chart(report):
     cards = "".join(_benchmark_card(case) for case in rows)
     return f"""<section class="benchmark-board"><div class="line"><h2>How much did the forecast add?</h2>
 <span class="pill">Original evidence · Independent orders</span></div>
-<p>Bars show correct predictions from 0 to 100% on the same scored sales. The prior uses the frozen baseline.
-Always negative predicts no rise or no profit every time. Check how many positive outcomes each forecast missed.</p>
+<p>Accuracy compares predictions on the same scored sales. The prior uses the frozen baseline.
+Always negative predicts no rise or no profit every time.</p>
+<p>ROC AUC measures how often a positive outcome scored above a negative one. Ties earn half credit.
+On the 0 to 1 scale, 0.5 is neutral. The pooled comparison includes pairs across dates.
+Within-date AUC weights each date with both outcomes equally. Compare average precision with the positive share
+among scored sales. These measures describe score ordering, separate from the share of profitable sales.</p>
 <div class="benchmark-grid">{cards}</div>
 <p class="hint">Observed rates and forecast comparisons require complete paths. Coverage stress shows possible
 win rates on a 0 to 100% scale if unresolved offers and excluded sales could go either way.

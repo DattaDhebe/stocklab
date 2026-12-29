@@ -65,7 +65,10 @@ class _Vintage:
         self.evidence = {cost: {key: OutcomeEvidence() for key in ("included", "excluded")} for cost in _COSTS}
         self.observations = {name: [] for name in _COSTS}
 
-    def include(self, forecast, result):
+    def include(self, forecast, result, *, signal_date=None):
+        if signal_date is not None:
+            _require(forecast.get("signal_date", signal_date) == signal_date, "Conflicting forecast dates")
+            forecast = dict(forecast, signal_date=signal_date)
         complete = result["coverage"]["complete"]
         if not complete:
             self.gaps[result["coverage"]["reason"]] += 1
@@ -140,7 +143,7 @@ class _FirstOffers:
         original = item["original"]
         self.scores.observe(decision, original if original["coverage"]["complete"] else None)
         for name, view in self.views.items():
-            view.include(item["forecast"], item[name])
+            view.include(item["forecast"], item[name], signal_date=decision.day.isoformat())
 
     def report(self):
         count = len(self.selections)
@@ -206,7 +209,7 @@ class _Period:
     def include(self, item):
         self.mature += 1
         for name, audit in self.views.items():
-            audit.include(item["forecast"], item[name])
+            audit.include(item["forecast"], item[name], signal_date=item["signal_date"])
             if self.retry_after_receipt:
                 _record_retries(self.retry_timing[name], item[name])
         original = item["original"]["coverage"]["complete"]

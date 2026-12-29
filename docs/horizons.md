@@ -606,6 +606,14 @@ correct by ten points. The baseline predicts no net profit for
 `profit_forecast` and no price rise for `sale_rise_forecast`. Each model
 makes a positive call at an exact probability of 0.5 or higher.
 
+To investigate a high accuracy figure with few positive calls, compare
+`profit_forecast.ranking` and `sale_rise_forecast.ranking` across the
+same horizons and costs. The [ranking guide](benchmarks.md#did-higher-scores-find-winners)
+explains pooled and within-date ROC AUC, average precision and missed
+positives. The full replay groups observations by the original signal
+year, even if the simulated sale occurred the following year. The
+dashboard and compact report retain the annual comparison counts.
+
 The paired bounds allow each unresolved forecast to become a positive
 outcome, a negative outcome or no graded sale. Only the
 `unresolved_positive_calls` can change which side gets more predictions

@@ -699,7 +699,8 @@ def _check_amounts(fill, terms, period):
 
 
 @research_arithmetic()
-def _check_fill(fill, signal=None, *, period=None, ticker=None, terms=None, allow_notice=True):
+def _check_fill(fill, signal=None, *, period=None, ticker=None, terms=None, allow_notice=True,
+                allow_unreceipted_skip=False):
     """Validate a result before counting labels or releasing hypothetical cash."""
     if (not isinstance(fill, _Fill) or vars(fill).keys() != _Fill.__dataclass_fields__.keys()
             or type(fill.day) is not date or type(fill.ticker) is not str or not fill.ticker
@@ -720,6 +721,10 @@ def _check_fill(fill, signal=None, *, period=None, ticker=None, terms=None, allo
                                  or sum((v for _, v in bill.lines), Decimal(0)) != bill.total):
             raise ValueError("Cannot reconcile itemized charges with the fill")
     receipt = fill._receipt
+    # Bills alone cannot bind a fill to the right slippage, even when fees
+    # are zero. Some reviews also count offers vetoed before simulation.
+    if terms is not None and receipt is None and not (allow_unreceipted_skip is True and fill.status == "skipped"):
+        raise ValueError("Cannot reconcile execution terms without the original simulation receipt")
     if receipt is not None:
         if (not isinstance(receipt, _Receipt) or receipt.observed != fill._observed()
                 or signal is not None and receipt.signal != signal

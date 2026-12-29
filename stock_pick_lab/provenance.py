@@ -38,7 +38,8 @@ _MODULES = (
     "reaction_prices", "reactions", "rename_history", "rename_metrics", "renames", "replay",
     "quantity_accounts", "quantity_fits", "quantity_metrics", "quantity_overlap", "quantity_picks", "quantity_review",
     "recency", "recency_fit", "research", "rsi_metrics", "rsi_momentum", "sale_labels", "sectors", "shortlist", "snapshot",
-    "sale_chain", "scenario_overlap", "stop_attribution", "stop_budget", "stop_metrics", "stop_model", "stop_reference",
+    "sale_chain", "scenario_overlap", "score_ordering", "stop_attribution", "stop_budget", "stop_metrics",
+    "stop_model", "stop_reference",
     "spacing_metrics", "stop_return_metrics", "stop_study", "study", "training_spacing", "validation",
 )
 _SCHEME = "stock-pick-lab-source-lf-v1"

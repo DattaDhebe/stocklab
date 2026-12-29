@@ -6,6 +6,10 @@ doubles. An agent can show which number changed using
 [`pick_stocks`](picks.md). A separate offline experiment measures whether
 knowing the distance helped predict later sales.
 
+Each training date requires simulated outcomes tied to its original
+listings, session window, charges and exit rules. An inconsistent execution
+receipt stops the review before that date contributes any labels.
+
 ## Run a fictional comparison
 
 Install the [local CLI](../README.md#try-a-fictional-market). In a new directory,

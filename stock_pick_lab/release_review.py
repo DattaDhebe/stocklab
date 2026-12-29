@@ -26,7 +26,7 @@ class _Sample:
     def include(self, entry, decision):
         if self.vintage is not None:
             self.scores.observe(decision, entry["original"])
-            self.vintage.include(entry["forecast"], entry["original"])
+            self.vintage.include(entry["forecast"], entry["original"], signal_date=decision.day.isoformat())
 
     def report(self):
         result = {k: self.counts[k] for k in _TOTALS}
