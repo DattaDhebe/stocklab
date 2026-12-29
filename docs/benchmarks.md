@@ -103,6 +103,87 @@ profitable quarter, `net_without_best_quarter` subtracts the strongest
 quarter by sale date and keeps all other fills fixed. A blank means the
 comparison is unavailable.
 
+## Did the filter pick better stocks?
+
+A filter can avoid losses by sitting out entire days, even when it
+removes profitable stocks on other days. Try an example with eight
+fictional signal dates. It uses scripted confirmations and fixed
+forecasts. No model was trained.
+
+```powershell
+$run = stocklab demo --format date-controls --market us --output timing-demo | ConvertFrom-Json
+$run.decisions
+$c = $run.cases[0].date_controls
+$c.original, $c.matched, $c.confirmed | Format-Table completed, wins, net, max_drawdown_pct
+$c.effects
+$c.rotations
+```
+
+Open **timing-demo/dates.html**, choose the 15-session account with
+normal costs and find **Dates and stock choices**. Six of eight dates
+had at least one confirmation. Four of those dates had a mix of accepted
+and rejected stocks. The other two had two confirmations each.
+
+| Step | Offers submitted for sizing | Change in net cash |
+| --- | --- | ---: |
+| Original | All eligible original offers | Starting comparison |
+| Matched | All original offers on the six retained dates | +$2,576.10 |
+| Confirmed | Only the stocks that also passed confirmation | −$331.31 |
+| Overall | Confirmed compared with original | +$2,244.79 |
+
+**The confirmed account still lost money.** The matched account lost
+$51.93 after costs. Removing stocks on retained dates increased the loss
+to $383.24. At doubled costs the date effect was +$2,586.69 and the
+within-date effect was −$347.81. Displayed amounts round independently.
+The `effects` strings preserve the exact difference in local currency.
+
+Each account starts with the same capital. It makes new reservations
+using its own cash and holdings, pays its own charges and attempts
+its own exits. The two changes include any effects on later purchases.
+A retained date may still produce no purchase. An issuer notice or an
+original rejection removes an offer before the date count. A missing
+reservation cannot be counted as a decision to skip.
+
+### Hold the quarterly count fixed
+
+- **Shifted schedules** move the pattern of kept and skipped dates
+  around the eligible dates in each calendar quarter. Each stock
+  stays on its original day. The number of dates stays fixed in each
+  quarter. The number of stocks, fills and dollars invested can change.
+- For a largest quarter of `N` eligible dates, use fractions `j/N` of
+  a turn for `j` from 1 through `N−1`. In a quarter of `n` dates move
+  forward by `j × n / N`, rounding halves up. Wrap within that quarter.
+  Remove repeats and any schedule identical to the matched dates.
+- **Strongest forecast per date** keeps the same quarterly counts.
+  For each eligible offer, estimate a one-lot gain using the allocation
+  cost calculation and divide by that lot's value at the signal close.
+  Use the lower score across the two cost schedules. A date gets its
+  highest offer score. Earlier dates win ties. The account then sizes
+  the original offers on each retained date.
+
+Both controls use information from later in the quarter. They cannot
+serve as trading rules or independent observations. In the US example,
+three distinct shifts all did worse than the matched account. This
+does not establish timing skill. If any shift or the matched account
+is unsettled, the rotation comparison withholds its statistics.
+With no distinct alternatives the median stays null.
+
+The **two or more confirmations** account uses only decisions available
+at that close. It keeps all the original offers when at least two distinct
+issuers pass confirmation. Read its sales, drawdown and index comparison
+separately. With no sales the win rate and expectancy remain unknown.
+
+For a registered replay, reuse `$inputs` from [Run a benchmark](#run-a-benchmark).
+
+```powershell
+$review = stocklab replay-horizons @inputs --date-controls --benchmark-summary | ConvertFrom-Json
+$review.accounts.cases[0].date_controls
+```
+
+The short practice book stays in warm-up. Its confirmation votes equal
+the original votes. The separate scripted demo above illustrates changes
+without altering the training requirements.
+
 ## What if stops fill at the session low?
 
 Try a separate fictional US example with a July 11 intraday drop and

@@ -1094,6 +1094,105 @@ Daily bars cannot establish the actual fill.</p>
 and change other sales.</p></div>{result}</div></section>"""
 
 
+_DATE_CONTROLS_STYLE = """
+.date-controls{margin:16px 0}
+.date-controls .mark-bars p+.line{margin-top:12px}
+.date-controls .mark-grid+.mark-grid{border-top:1px solid #d8e2ee;margin-top:16px;padding-top:16px;
+align-items:start}
+.date-controls .distribution{margin:10px 0 6px}
+.date-controls .line span{font-size:14px}
+@media print{.date-controls .distribution{print-color-adjust:exact;-webkit-print-color-adjust:exact}}
+"""
+
+
+def _date_effects(effects, currency):
+    if effects is None:
+        return ('<p class="warning">Comparison incomplete. Cash changes require settled original, '
+                'matched and confirmed accounts.</p>')
+    dates, stocks, total = (_net(effects[key]) for key in ("dates", "within_dates", "total"))
+    if Fraction(dates) + Fraction(stocks) != Fraction(total):
+        raise ValueError("Date and stock effects do not reconcile")
+    scale = max(abs(Fraction(dates)), abs(Fraction(stocks))) or 1
+    return f"""<div class="mark-bars">
+<div class="line"><b>Net change · {escape(currency)}</b><b>{_lot_cash(total)}</b></div>
+<p>Confirmed minus original after costs</p>
+<div class="line"><span>Skipping dates</span><b>{_lot_cash(dates)}</b></div>{_mark_axis(dates, scale)}
+<div class="line"><span>Filtering stocks on kept dates</span><b>{_lot_cash(stocks)}</b></div>
+{_mark_axis(stocks, scale)}
+<p class="hint">Zero is at the center. Each account uses its own cash, so each change includes
+the effect on later purchases.</p></div>"""
+
+
+def _date_rotations(row):
+    if row["status"] == "no_alternatives":
+        return "<p>No distinct schedule resulted from shifting the dates.</p>"
+    total = _count(row["alternatives"])
+    settled = _count(row["settled"], total)
+    if row["status"] == "unsettled":
+        return (f"<p>Settled schedules · {settled:,} of {total:,}. The matched account and all "
+                "alternative schedules must settle before comparing results.</p>")
+    if row["status"] != "complete":
+        return "<p>Shifted results unavailable. The replay needs all signal dates and the full window.</p>"
+    groups = (("better", "allowed"), ("tied", "unavailable"), ("worse", "refused"))
+    if not total or settled != total or sum(_count(row[key]) for key, _ in groups) != total:
+        raise ValueError("Inconsistent shifted schedule counts")
+    bars, labels = [], []
+    for key, color in groups:
+        bars.append(f'<i class="{color}" style="width:{100 * row[key] / total:.5f}%"></i>')
+        labels.append(f'<span><i class="key {color}" aria-hidden="true"></i>{key.capitalize()} {row[key]:,}</span>')
+    low, middle, high = (_lot_cash(_net(row[k])) for k in ("low_net", "median_net", "high_net"))
+    cash = f"Net {middle}" if total == 1 else f"Low {low} · Median {middle} · High {high}"
+    sales = f'{_count(row["min_sales"]):,}'
+    if row["max_sales"] != row["min_sales"]:
+        sales += f' to {_count(row["max_sales"]):,}'
+    risk = _number(row["min_drawdown_pct"], suffix="%")
+    if row["max_drawdown_pct"] != row["min_drawdown_pct"]:
+        risk += " to " + _number(row["max_drawdown_pct"], suffix="%")
+    return f"""<p>{total:,} alternative{'s' if total != 1 else ''} compared with the matched account’s net result</p>
+<div class="distribution" aria-hidden="true">{''.join(bars)}</div>
+<div class="line">{''.join(labels)}</div>
+<p>{cash}</p><p>Sales {sales} · Drawdown {risk}</p>"""
+
+
+def _date_controls_panel(case, name, currency):
+    if name not in ("original", "confirmed") or "date_controls" not in case:
+        return ""
+    from .date_controls import checked_controls
+
+    review = checked_controls(case)
+    counts = _facts([(title, f'{_count(review[key + "_dates"]):,}') for key, title in (
+        ("eligible", "Eligible dates"), ("kept", "Kept dates"), ("skipped", "Skipped dates"),
+        ("mixed", "Mixed dates"), ("multiple", "Two or more confirmations"))])
+    accounts = []
+    for key, label in (("matched", "Matched dates"), ("multiple", "Two or more confirmations"),
+                       ("strongest", "Strongest forecast per date · retrospective")):
+        book = review[key]
+        if book is None:
+            continue
+        result = "Incomplete"
+        if book["complete"]:
+            amount = _lot_cash(_net(book["net"]))
+            drawdown = _number(book["max_drawdown_pct"], suffix="%")
+            result = f"{amount} · Drawdown {drawdown}"
+        sales = _count(book["completed"])
+        unit = "sale" if sales == 1 else "sales"
+        accounts.append(f'<p>{label} · {sales:,} {unit}<br><b>{result}</b></p>')
+    return f"""<section class="date-controls"><div class="line"><h3>Dates and stock choices</h3>
+<span class="pill">Historical comparison</span></div>
+<p>Observed dates · {_count(review["observed_dates"]):,} of {_count(review["planned_dates"]):,} planned.
+An eligible date has an original offer after notices. One confirmation keeps the date.
+On mixed dates, only some eligible stocks pass.</p>
+<div class="mark-grid"><div>{counts}</div>{_date_effects(review["effects"], currency)}</div>
+<div class="mark-grid"><div><b>Original offers on selected dates · {escape(currency)}</b>
+{''.join(accounts)}
+<p class="hint">Matched dates use all original offers where at least one passes confirmation.
+The second account requires at least two to pass. The forecast comparison keeps the same
+quarterly count as matched, ranking dates by projected gain per unit of signal value.</p></div>
+<div><b>Shifted schedules</b>{_date_rotations(review["rotations"])}
+<p class="hint">Each shift moves the keep and skip decisions among eligible dates within each quarter.
+The schedules can overlap and use information from later dates.</p></div></div></section>"""
+
+
 def _panel(case, name, currency, benchmark, first, preview="", costs="", stress="", proposal=""):
     order, book = case["order_review"][name], case[name]
     if (order["reconciled"] is not True or order["completed"] != book["sales"]["completed"]
@@ -1115,7 +1214,7 @@ def _panel(case, name, currency, benchmark, first, preview="", costs="", stress=
 <div class="line"><h2>{heading}</h2>{badge}</div><p>{escape(span)}</p>{warning}
 <div class="grid">{_flow(order)}{_performance(case, book, benchmark)}</div>
 {_account_calendar(book, currency)}
-{_stop_fill_panel(case, name, currency)}
+{_stop_fill_panel(case, name, currency)}{_date_controls_panel(case, name, currency)}
 {proposal}
 {_market_panel(case, name, currency)}
 {preview}
@@ -2148,12 +2247,22 @@ def _page(report):
             raise ValueError("Changed account stop comparisons")
     elif any("stop_fill_review" in case for case in cases):
         raise ValueError("Unexpected stop fill review")
+    date_controls = "date_controls_id" in funded
+    if date_controls:
+        from .date_controls import controls_id
+
+        if controls_id(cases) != funded["date_controls_id"]:
+            raise ValueError("Changed date controls")
+    elif any("date_controls" in case for case in cases):
+        raise ValueError("Unexpected date controls")
     names = sorted(cases[0]["order_review"], key=lambda key: key != "original")
     if not names or any(set(case["order_review"]) != set(names) for case in cases):
         raise ValueError("Expected matching accounts in each order review")
     currency = funded["currency"]
     benchmark = context["benchmark"] or "Not supplied"
     kind = "Synthetic or mixed inputs" if context["data_kind"] == "synthetic_or_mixed" else "Unverified local inputs"
+    if report.get("kind") == "scripted_date_demo" and context["data_kind"] == "synthetic_or_mixed":
+        kind = "Scripted confirmations · Fictional data · No trained model"
     caption = escape(f"{context['exchange']} · As of {context['as_of']} · Starting cash "
                      f"{_number(funded['initial_cash'])} {currency}")
     previews = [_slot_preview(case, funded.get("slot_screen") or {}, currency) for case in cases]
@@ -2174,11 +2283,13 @@ def _page(report):
     if any(stress):
         style += _STRESS_STYLE
     calendars = any("calendar" in case[name] for case in cases for name in names)
-    if (calendars or stop_fills or any(proposals) or any(costs)
+    if (calendars or stop_fills or date_controls or any(proposals) or any(costs)
             or any("affordable_vs_original" in (c.get("slot_marks") or {}) for c in cases)):
         style += _MARK_STYLE
     if stop_fills:
         style += _STOP_FILL_STYLE
+    if date_controls:
+        style += _DATE_CONTROLS_STYLE
     if calendars:
         style += _CALENDAR_STYLE
     if any("lot_test" in order for case in cases for order in case["order_review"].values()):

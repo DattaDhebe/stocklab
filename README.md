@@ -37,6 +37,8 @@ Open **stocklab.html** in your browser. Switch to **Doubled costs** and check wh
 
 **What if a stock drops through its stop during the day?** [Replay two fictional accounts](docs/benchmarks.md#what-if-stops-fill-at-the-session-low). Both use the opening price for gaps. See how worse intraday fills change the cash available for later purchases and the size of the drawdown.
 
+**Did the model pick better stocks or just skip bad dates?** Run `stocklab demo --format date-controls --market us --output timing-demo` and open **timing-demo/dates.html**. In this [scripted example](docs/benchmarks.md#did-the-filter-pick-better-stocks), skipping two dates reduced losses. Filtering stocks on the remaining dates cost another $331.31. Compare schedules with the same number of dates per quarter.
+
 **Could missing sales change the conclusion?** [Check the range of possible results](docs/benchmarks.md#could-missing-sales-change-the-conclusion). Compare the observed win rate with the range if unresolved sales went either way. See how many positive calls could be correct and whether the model could slip behind its prior forecast.
 
 **Can a more accurate cash forecast lead to worse picks?** The order dashboard puts forecast error beside the cash earned by the stocks each method kept. Compare 15 and 90 sessions, earlier and later dates, and normal and doubled costs. The [two-stage walkthrough](docs/two_stage_cash.md) separates the chance of buying from the cash earned after buying. The [participation study](docs/participation_cash.md) tests whether a broad market advance changes the result.

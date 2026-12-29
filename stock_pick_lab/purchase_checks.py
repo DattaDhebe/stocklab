@@ -37,8 +37,9 @@ def _floor(previous, event):
     return previous[index - 1][2] if index else None
 
 
-def _volume_review(market, check, grants, bought, totals, readings):
-    source = market.evidence._source
+def _volume_review(market, check, grants, bought, totals, readings, unresolved):
+    evidence = market.evidence
+    source = evidence._source
     ticker = check["ticker"]
     floors = {}
 
@@ -54,9 +55,9 @@ def _volume_review(market, check, grants, bought, totals, readings):
             valid = day not in floors
         else:
             valid = reading >= max(required, floor or 0)
-            # An earlier approval may lack a completed daily quote. If
-            # present, that quote must support the reported share count.
-            if day in market.series.get(ticker, {}):
+            # A prior approval may lack a completed bar. A visible dispute
+            # or withdrawal cannot turn a contradictory bar into an omission.
+            if day in market.series.get(ticker, {}) or (ticker, day) in unresolved:
                 bar, issue = _raw_quote(market, ticker, day)
                 if issue:
                     return "purchase_unverified", detail
@@ -70,7 +71,9 @@ def _volume_review(market, check, grants, bought, totals, readings):
         day = event[0].astimezone(source.zone).date()
         session = source.calendar.get(day)
         if (not session or not (session.opening, "") <= event <= (session.close, "")
-                or not session.valid_at(event[0])):
+                or not session.valid_at(event[0]) or evidence.issuers.get(ticker) != check["issuer"]
+                or "ambiguous_listing" in evidence.blocked.get(ticker, ())
+                or not evidence.first[ticker] <= day <= evidence._end[ticker]):
             return "purchase_unverified", None
         clocks, shares = totals.get((ticker, day), ([], [0]))
         required = shares[bisect_right(clocks, event[0])] + check["quantity"]
@@ -86,7 +89,7 @@ def _volume_review(market, check, grants, bought, totals, readings):
     return compare("purchase", day, (bought, ""), reading, shares[bisect_right(clocks, bought)])
 
 
-def _check(market, lot, row, totals, copies, readings):
+def _check(market, lot, row, totals, copies, readings, unresolved):
     entry = lot["entry"]
     instant = _instant(entry["filled_at"])
     bought = instant[0]
@@ -107,7 +110,7 @@ def _check(market, lot, row, totals, copies, readings):
     if (not grants or history.grants.get(_label(row["approval_id"])) is not grants[-1]
             or len({g.clocks["observed_at"] for g in grants}) != len(grants)):
         return "purchase_unverified", None
-    reason, detail = _volume_review(market, row, grants, bought, totals, readings)
+    reason, detail = _volume_review(market, row, grants, bought, totals, readings, unresolved)
     return reason, {"purchase_volume": detail} if detail else None
 
 
@@ -179,6 +182,12 @@ def purchase_issues(market, source, lots, *, verify_sale, settled):
         visible.append(_digest(row))
     if purchases:
         source["purchase_checks"] = sorted(visible)
+    unresolved = set()
+    if purchases and market.evidence.counts["unresolved"]:
+        for _, _, terms in market.evidence._observations:
+            bar = terms[0]
+            if bar.date not in market.series.get(bar.key, {}):
+                unresolved.add((bar.key, bar.date))
     totals = _fill_totals(lots) if purchases else None
     issues, details = {}, {}
     # A delayed reading must never lower an already established minimum.
@@ -216,7 +225,10 @@ def purchase_issues(market, source, lots, *, verify_sale, settled):
             continue
         else:
             try:
-                reason, detail = _check(market, lot, row, totals, copies, readings)
+                # A ticker reassigned after purchase can hide the old issuer's
+                # bars. Keep corrections received by the current review cutoff.
+                purchase = market._outcome_market(first)
+                reason, detail = _check(purchase, lot, row, totals, copies, readings, unresolved)
                 if detail:
                     details[code] = detail
             except (ValueError, KeyError, TypeError, OverflowError):

@@ -151,6 +151,8 @@ class ReleaseReview:
             funded_id = [replay["funded"]["comparison_id"], funded["window_extension_id"]]
             if "stop_fill_id" in funded:
                 funded_id.append(funded["stop_fill_id"])
+            if "date_controls_id" in funded:
+                funded_id.append(funded["date_controls_id"])
             result["limitations"].append(
                 "Window extension compares two swing schedules with the same closing date. "
                 "The longer schedule is a coverage diagnostic and cannot reverse a prior decision.")

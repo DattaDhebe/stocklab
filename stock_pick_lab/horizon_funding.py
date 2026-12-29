@@ -163,8 +163,10 @@ class FundingOptions:
     split_on: date | None = None
     grid: bool = False
     stop_fill_review: bool = False
+    date_controls: bool = False
 
     def __post_init__(self):
+        _require(type(self.date_controls) is bool, "Expected a date controls flag")
         _require(self.allocation in _ALLOCATIONS and self.stop in _STOPS and self.review in _REVIEWS
                  and type(self.grid) is bool, "Invalid funded scenario")
         _require(self.review == "first_close" or self.notices is not None, "Review delay requires issuer notices")
@@ -224,6 +226,7 @@ class _Pair:
                          "stop": stop, "review": review, "first_signal": str(days[indexes[0]]),
                          "last_signal": str(days[indexes[-1]]), "planned_dates": len(indexes)}
         self.indexes = frozenset(indexes)
+        self.date_controls = None
         self.first = indexes[0]
         self.end = indexes[-1] + length
         if through is not None:
@@ -315,6 +318,8 @@ class _Pair:
             self.marks.observe(view, self.books)
         if self.stress is not None:
             self.stress.close(view)
+        if self.date_controls is not None:
+            self.date_controls.close(view)
         if i not in self.indexes:
             return
         gap = None
@@ -368,6 +373,8 @@ class _Pair:
                 book.reserve(view, rows, period, cache)
         if self.stress is not None:
             self.stress.reserve(view, period, cache, selections, gap)
+        if self.date_controls is not None:
+            self.date_controls.reserve(view, rows, period, cache, gap)
         for book in self.filtered.values():
             if gap:
                 book.stop(day, gap)
@@ -592,6 +599,9 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
     variants = list(product(_ALLOCATIONS, _STOPS, active)) if options.grid else [primary]
     initial = _decimal(capital)
     companions = {}
+    mature = len(_mature_sessions(market))
+    if options.date_controls:
+        from .date_controls import DateControls, controls_id
 
     def new_pairs(group, name, indexes, through=None):
         requested = [
@@ -601,6 +611,9 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
                   through=through)
             for cost, model in terms.items() for variant in variants
         ]
+        if options.date_controls:
+            for pair in requested:
+                pair.date_controls = DateControls(pair, days, offers[name], mature)
         if options.stop_fill_review:
             for pair in requested:
                 settings = pair.settings
@@ -617,6 +630,8 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
         cases = []
         for pair in group:
             case = pair.report()
+            if pair.date_controls is not None:
+                case["date_controls"] = pair.date_controls.report(case)
             if pair in companions:
                 from .stop_fill_review import stop_fill_review
                 case["stop_fill_review"] = stop_fill_review(pair, companions[pair], case)
@@ -664,8 +679,14 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
     ordinary = runs + [companions[p] for p in pairs if p in companions]
     timeline = ordinary + released + controls + [companions[p] for p in released if p in companions]
     last = min(len(market.sessions), len(days), max(pair.end for pair in timeline) + 1)
-    mature = len(_mature_sessions(market))
     for i in range(schedule[0], last):
+        if i >= mature:
+            # Even an account that sold early cannot finish a scheduled
+            # window before the decision clock. Open lots still require
+            # an explicit standard session to verify their next mark.
+            _require(not any(book.lots and not book.halt for pair in ordinary if pair.first <= i <= pair.end
+                             for book in pair.books.values()), "Expected the next session at its own standard decision")
+            break
         # Project once for all portfolios and discard after this session.
         view = market.at(i).market(market.min_turnover, selector=market.selector)
         observation = conditions.record(view) if conditions is not None and i in scheduled else None
@@ -689,13 +710,11 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
                 if pool is not None:
                     selections[name] = slots.freeze(view, pool, name, rows, terms["normal"], initial, stress=stress)
         cache = {}
-        # Suppress a partial final close for the release study. Its books never
-        # contribute to the original signal cohorts or dependence analysis.
-        for pair in timeline if i < mature else ordinary:
+        for pair in timeline:
             if pair.first <= i <= pair.end:
                 name = pair.settings["horizon"]
                 pair.step(i, view, offers[name], periods[name], opened, cache, observation, selections.get(name))
-        if extension is not None and i < mature:
+        if extension is not None:
             extension.observe(i)
         if cost_history is not None:
             cost_history.observe(i, view.as_of)
@@ -760,6 +779,12 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
             -1,
             "A stop reached after opening above it sells at the session low in a separate account. "
             "Opening gaps keep the opening price. Daily bars cannot verify either execution.")
+    if options.date_controls:
+        report["date_controls_id"] = controls_id(scenarios)
+        report["comparison_id"] = _digest([report["comparison_id"], report["date_controls_id"]])
+        report["limitations"].insert(
+            -1, "Date controls keep original offers on days with one or two confirmations. "
+            "Rotated schedules use later decisions within the quarter. They are dependent historical comparisons.")
     if release_before is not None:
         cases = reports(released)
         if quantity_model:
@@ -774,6 +799,8 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
         }
         if options.stop_fill_review:
             report["release_review"]["stop_fill_id"] = _stop_fill_id(cases)
+        if options.date_controls:
+            report["release_review"]["date_controls_id"] = controls_id(cases)
         if extension is not None:
             extra = extension.report()
             if extra["status"] == "no_swing_windows":

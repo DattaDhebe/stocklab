@@ -439,6 +439,21 @@ the [paired ranking report](paired_orders.md) to ask
 
 ### Compare forecasts with benchmarks
 
+Start `serve` with `--horizon-replay --funded-horizons --date-controls`
+to [separate skipped dates from stock filtering](benchmarks.md#did-the-filter-pick-better-stocks).
+Read `accounts.cases[].date_controls` from `review_benchmarks()` or
+`funded.scenarios[].date_controls` from `replay_horizons()`.
+
+> At both costs, did the filter help by skipping dates or by changing
+> the stocks on dates it kept? Give the three net balances, sales counts,
+> uncertainty and drawdowns. Did the final account make money? Compare
+> the shifted schedules only if the comparison settled.
+
+Use `effects` only when `complete` is true. Check `multiple.complete`
+and `rotations.status` separately. The shifted and strongest forecast
+schedules use a completed quarter's count. Neither can direct a future
+trade. The offline `date-controls` demo uses scripted votes.
+
 In the development checkout, `serve --horizon-replay` exposes
 `review_benchmarks()` alongside `replay_horizons()`. Both use the same
 startup book and evidence. The [fictional benchmark](benchmarks.md)

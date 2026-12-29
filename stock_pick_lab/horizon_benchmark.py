@@ -201,6 +201,11 @@ def _extension(review):
 def _accounts(funded, review):
     if funded is None:
         return None
+    dates = "date_controls_id" in funded
+    if dates:
+        from .date_controls import controls_id
+        _require(controls_id(funded["scenarios"]) == funded["date_controls_id"],
+                 "Changed selection date controls")
     enabled = "stop_fill_id" in funded
     if enabled:
         from .horizon_funding import _stop_fill_id
@@ -222,6 +227,9 @@ def _accounts(funded, review):
         if "stop_fill_review" in case:
             _require(enabled, "Unexpected stop fill review")
             cases[-1]["stop_fill_review"] = checked_stop_fill_review(case)["original"]
+        if "date_controls" in case:
+            _require(dates, "Unexpected selection date controls")
+            cases[-1]["date_controls"] = case["date_controls"]
     return {"comparison_id": funded["comparison_id"], "initial_cash": funded["initial_cash"],
             "split_on": funded["split_on"], "policy": "original", "cases": cases,
             "window_extension": _extension(review)}
@@ -259,6 +267,10 @@ def benchmark_summary(replay):
             "Historical results cannot establish future accuracy or authorize a trade.",
         ],
     }
+    if "date_controls_id" in replay.get("funded", {}):
+        result["limitations"].append(
+            "Date effects compare the same original offers on retained days. Within-date changes include "
+            "later funding effects. Shifted schedules use retrospective quarterly counts and can overlap.")
     if "stop_fill_id" in replay.get("funded", {}):
         result["limitations"].append(
             "Stop fill comparisons replay the original account. A session low is a stress assumption. "

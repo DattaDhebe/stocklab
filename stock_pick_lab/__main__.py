@@ -86,7 +86,7 @@ def parser():
                                           "risk-correlation", "risk-window", "entry-review", "sales", "forecast-sales", "sale-chain",
                                           "sale-approvals", "minute-panel", "renames", "market-replay",
                                           "slot-replay", "bonus-replay", "paired-replay", "participation", "stop-fills",
-                                          "ranking", "trial"),
+                                          "date-controls", "ranking", "trial"),
                       default="csv")
     minutes = commands.add_parser("audit-intraday", help="Verify a recorded setup against local minute bars")
     minutes.add_argument("--input", type=Path, required=True)
@@ -317,6 +317,8 @@ def parser():
             sub.add_argument("--stop-case", choices=("standard", "adverse"))
             sub.add_argument("--stop-fill-review", action="store_true",
                              help="Replay intraday stops at the session low while preserving opening gaps")
+            sub.add_argument("--date-controls", action="store_true",
+                             help="Separate skipped dates from stock filtering and compare quarterly timing")
             sub.add_argument("--review-delay", choices=("first_close", "second_close"))
             sub.add_argument("--split-on", type=_session_date, help="Start a second signal cohort with fresh cash")
             sub.add_argument("--scenario-grid", action="store_true",
@@ -475,6 +477,9 @@ def run(args):
         if args.format == "trial":
             from .validation import write_trial_demo
             return write_trial_demo(args.output, args.market)
+        if args.format == "date-controls":
+            from .demo import write_date_demo
+            return write_date_demo(args.output, args.market)
         if args.format == "ranking":
             from .ranking import write_ranking_demo
             return write_ranking_demo(args.output, args.market)
@@ -763,9 +768,9 @@ def run(args):
                 funding = FundingOptions(allocation=args.allocation or "rank", stop=args.stop_case or "standard",
                                          review=args.review_delay or "first_close", notices=args.notices,
                                          split_on=args.split_on, grid=args.scenario_grid,
-                                         stop_fill_review=args.stop_fill_review)
+                                         stop_fill_review=args.stop_fill_review, date_controls=args.date_controls)
             elif any((args.opening_cap, args.market_filter, args.slot_study, args.scenario_grid, args.notices,
-                      args.allocation, args.review_delay, args.stop_fill_review,
+                      args.allocation, args.review_delay, args.stop_fill_review, args.date_controls,
                       args.stop_case, args.split_on, args.order_review, args.account_dependence, dashboard)):
                 raise ValueError("Use --funded-horizons with shared account options")
         comparison = None

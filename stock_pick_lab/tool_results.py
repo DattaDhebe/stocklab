@@ -2,7 +2,7 @@
 
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, model_validator
 
 
 class _Fields(BaseModel):
@@ -1117,7 +1117,25 @@ class AccountCalendar(_Fields):
     digest: str
 
 
-class BenchmarkAccount(_Fields):
+class _ComparisonAccount(_Fields):
+    @model_validator(mode="after")
+    def _check_optional_reviews(self):
+        # A union may fall back to a more general account after a comparison
+        # fails validation. Check known extras there too, including when a
+        # single case carries both reviews. Keep absent fields out of legacy JSON.
+        extra = self.model_extra or {}
+        if "date_controls" in extra:
+            DateControls.model_validate(extra["date_controls"])
+        if "stop_fill_review" in extra:
+            schema = StopFillComparison if isinstance(self, BenchmarkAccount) else StopFillReview
+            schema.model_validate(extra["stop_fill_review"])
+        if ("stop_fill_review" in extra or isinstance(self, (StopFillBenchmark, StopFillPair))) and (
+                getattr(self, "stop", None) != "standard"):
+            raise ValueError("A stop fill comparison requires the standard stop")
+        return self
+
+
+class BenchmarkAccount(_ComparisonAccount):
     cohort: str
     horizon: str
     costs: str
@@ -1180,6 +1198,76 @@ class StopFillBenchmark(BenchmarkAccount):
     stop_fill_review: StopFillComparison
 
 
+class DateAccount(_Fields):
+    complete: bool
+    ledger_id: str
+    halt_reason: str | None
+    last_valued: str | None
+    net: str | None
+    reserved: int
+    unfilled: int
+    completed: int
+    wins: int
+    net_win_rate_pct: float | None
+    wilson_95_pct: list[float] | None
+    max_drawdown_pct: float | None
+    profit_factor: float | None
+    mean_net_pnl: float | None
+    excess_vs_benchmark_pp: float | None
+
+
+class DateEffects(_Fields):
+    dates: str
+    within_dates: str
+    total: str
+
+
+class QuarterRotations(_Fields):
+    status: Literal["unavailable", "no_alternatives", "unsettled", "complete"]
+    alternatives: int
+    settled: int
+    better: int | None
+    tied: int | None
+    worse: int | None
+    low_net: str | None
+    median_net: str | None
+    high_net: str | None
+    min_sales: int | None
+    max_sales: int | None
+    min_drawdown_pct: float | None
+    max_drawdown_pct: float | None
+    schedules_id: str
+
+
+class DateControls(_Fields):
+    complete: bool
+    policy: Literal["confirmed-date-controls-v1"]
+    planned_dates: int
+    observed_dates: int
+    eligible_dates: int
+    kept_dates: int
+    skipped_dates: int
+    mixed_dates: int
+    multiple_dates: int
+    decisions_id: str
+    original: DateAccount
+    confirmed: DateAccount
+    matched: DateAccount
+    multiple: DateAccount
+    strongest: DateAccount | None
+    strongest_dates_id: str | None
+    effects: DateEffects | None
+    rotations: QuarterRotations
+    digest: str
+    verified_accuracy: Literal[False]
+    automatic_promotion: Literal[False]
+    trading_authority: Literal[False]
+
+
+class DateBenchmark(BenchmarkAccount):
+    date_controls: DateControls
+
+
 class SwingChange(_Fields):
     complete: bool
     extra_offers: int | None
@@ -1213,7 +1301,7 @@ class SwingWindows(_Fields):
 class BenchmarkAccounts(_Fields):
     comparison_id: str
     policy: Literal["original"]
-    cases: list[StopFillBenchmark | BenchmarkAccount]
+    cases: list[DateBenchmark | StopFillBenchmark | BenchmarkAccount]
     window_extension: SwingWindows | None
 
 
@@ -1774,7 +1862,7 @@ class ProfitReview(_Fields):
     trading_authority: Literal[False]
 
 
-class FundedPair(_Fields):
+class FundedPair(_ComparisonAccount):
     horizon: Literal["swing", "positional"]
     costs: Literal["normal", "doubled"]
     allocation: Literal["rank", "skip", "optimize"]
@@ -1823,6 +1911,10 @@ class StopFillPair(FundedPair):
     stop_fill_review: StopFillReview
 
 
+class DatePair(FundedPair):
+    date_controls: DateControls
+
+
 class StressAccounts(_Fields):
     policy: Literal["shortlist-stress-v1"]
     digest: str
@@ -1847,7 +1939,7 @@ class FundedStudy(_Fields):
     comparison_id: str
     initial_cash: float
     currency: str
-    scenarios: list[StopFillPair | ReviewedFundedPair | FundedPair]
+    scenarios: list[DatePair | StopFillPair | ReviewedFundedPair | FundedPair]
     verified_accuracy: Literal[False]
     trading_authority: Literal[False]
     automatic_promotion: Literal[False]

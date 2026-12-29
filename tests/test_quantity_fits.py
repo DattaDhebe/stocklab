@@ -61,6 +61,67 @@ def _outcome(data, *, retry=False, **kwargs):
 
 
 class QuantityFitsTests(unittest.TestCase):
+    def test_other_valid_receipts_cannot_supply_a_training_sale_or_erase_one(self):
+        # Each substituted result was honestly simulated on a different path.
+        flat = history()
+        target, stopped, refused = history(), history(), history()
+        bar(target, 7, high=109)
+        bar(stopped, 7, low=95)
+        bar(refused, 1, open=101)
+        for source, expected in ((target, "target"), (stopped, "stop"), (refused, "open_gap")):
+            other = _outcome(source)[1]
+            self.assertEqual(other["reason"], expected)
+            with (self.subTest(reason=expected), patch("stock_pick_lab.quantity_fits._simulate", return_value=other),
+                  self.assertRaises(ValueError)):
+                _outcome(flat)
+
+    def test_training_cannot_ignore_the_first_trigger_or_an_observation_gap(self):
+        original = history()
+        bar(original, 8, high=109)
+        sale = _outcome(original)[1]
+        self.assertEqual(sale["reason"], "target")
+        earlier, interrupted = history(), history()
+        for data in (earlier, interrupted):
+            bar(data, 8, high=109)
+        bar(earlier, 2, low=95)
+        del interrupted["bars"][2 * 203]
+        for data in (earlier, interrupted):
+            with patch("stock_pick_lab.quantity_fits._simulate", return_value=sale), self.assertRaises(ValueError):
+                _outcome(data)
+
+    def test_annual_observation_belongs_to_one_offer_and_one_release(self):
+        data = history()
+        bar(data, 7, high=109)
+        _, _, day, period, *_ = inputs(data)
+        end = period[-1]
+        original = _outcome(data)
+        row, sale, gap, ratio = original
+        for name, signal, due, batch in (
+            ("swing", day, period[0], [original]),
+            ("swing", day - timedelta(days=1), end, [original]),
+            ("positional", day, end, [original]),
+            ("swing", day, end, [(dict(row, issuer="OTHER"), sale, gap, ratio)]),
+            ("swing", day, end, [(row, sale, "missing_session", ratio)]),
+            ("swing", day, end, [(row, sale, gap, ratio + Fraction(1, 10**30))]),
+            ("swing", day, end, [original, original]),
+        ):
+            pool = _Builder(name)
+            with self.subTest(name=name, day=signal, end=due), self.assertRaises(ValueError):
+                pool.record(signal, due, batch, None)
+            self.assertEqual((pool.through, pool.states.total(), pool.dates), (None, 0, 0))
+        pool = _Builder("swing")
+        pool.record(day, end, [original], None)
+        self.assertEqual((pool.through, pool.rises, pool.dates), (end, 1, 1))
+
+    def test_configured_pool_cannot_replace_a_receipt_with_a_compact_label(self):
+        signal = date(2025, 1, 1)
+        day = signal + timedelta(days=15)
+        compact = {"status": "completed", "reason": "time", "sale_rise": True}
+        pool = _Builder("swing", ["XNAS"])
+        with self.assertRaises(ValueError):
+            pool.record(signal, day, [({"ticker": "XNAS:AA", "issuer": "AA"}, compact, None, Fraction(2))], None)
+        self.assertEqual((pool.through, pool.states.total(), pool.dates), (None, 0, 0))
+
     def test_all_watch_names_stay_in_the_pool_beyond_the_first_three(self):
         data = fixture(count=253)
         original = data["bars"][::2]
@@ -104,13 +165,19 @@ class QuantityFitsTests(unittest.TestCase):
         del data["bars"][2 * 203]
         row, sale, reason, ratio = _outcome(data)
         self.assertEqual((sale["status"], reason, ratio), ("completed", "missing_session", Fraction("1.08")))
-        bar(data, 1, received_at=data["sessions"][204]["open"])
-        late = _outcome(data)
+        # Keep the second observation on its own signal and terminal dates.
+        with patch("tests.test_evidence.date", return_value=date(2025, 1, 12)):
+            later = history()
+        bar(later, 1, high=109, received_at=later["sessions"][204]["open"])
+        del later["bars"][2 * 203]
+        late = _outcome(later)
         self.assertEqual((late[1]["status"], late[1]["reason"], late[3]), ("unresolved", "late_price_receipt", None))
         builder = _Builder("swing")
-        builder.record(date(2020, 1, 1), date(2020, 2, 1), [(row, sale, reason, ratio)], None)
-        builder.record(date(2020, 1, 2), date(2020, 2, 2), [late], {"reasons": ["history_gap"]})
-        stats = json.loads(builder.freeze(2021).summary)
+        day, period = inputs(data)[2:4]
+        builder.record(day, period[-1], [(row, sale, reason, ratio)], None)
+        day, period = inputs(later)[2:4]
+        builder.record(day, period[-1], [late], {"reasons": ["history_gap"]})
+        stats = json.loads(builder.freeze(day.year + 1).summary)
         self.assertEqual((stats["completed"], stats["gaps"], stats["recovered_sales"]), (1, 2, 1))
         self.assertEqual((stats["decision_gaps"], stats["states"]["unresolved"]), (1, 1))
 

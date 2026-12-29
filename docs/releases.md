@@ -29,6 +29,18 @@ Use a separate environment and follow the [source installation
 example](../README.md#try-the-development-checkout). For v0.2.0, use
 the release links above.
 
+Use [date controls](benchmarks.md#did-the-filter-pick-better-stocks)
+to see how much of a change in net cash came from skipped dates
+and how much came from filtering stocks on retained dates. The
+scripted demo includes quarterly timing comparisons and a separate
+account that requires two confirmations.
+
+The funded replay waits for the full closing decision before completing
+a window. [Annual quantity estimates](quantity_accounts.md) verify the
+simulated exit against the original price path before admitting a training
+observation. [Purchase checks](sale_chain.md) retain earlier issuer
+history when a ticker changes hands.
+
 The [stop execution example](benchmarks.md#what-if-stops-fill-at-the-session-low)
 uses `stocklab demo --format stop-fills` and `--stop-fill-review` to
 compare two funded accounts. The dashboard separates the effect of

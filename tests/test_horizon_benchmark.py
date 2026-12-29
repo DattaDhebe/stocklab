@@ -154,15 +154,64 @@ class HistoricalBenchmarkTests(unittest.TestCase):
         self.assertEqual([row["scored"] for row in brief["cash"]["cases"]], [0] * 8)
         self.assertTrue(all(row["passed"] is None for row in brief["cash"]["cases"]))
 
+    def test_date_controls_are_scoped_to_each_window_and_require_intact_decisions(self):
+        from stock_pick_lab.date_controls import controls_id
+        from stock_pick_lab.horizon_benchmark import benchmark_summary
+
+        with self.assertRaisesRegex(ValueError, "funded-horizons"):
+            self.case.replay("--date-controls")
+        with self.assertRaisesRegex(ValueError, "horizon-replay"):
+            self.case.invoke("serve", *self.case.inputs, "--as-of", self.case.demo["as_of"],
+                             "--funded-horizons", "--date-controls")
+        args = ("--funded-horizons", "--detail-limit", "0", "--release-before", "2025-12-25")
+        report = self.case.replay(*args, "--date-controls")
+        before = self.case.replay(*args)
+        for name in ("swing", "positional"):
+            self.assertEqual(before[name], report[name])
+        for group in (report, report["release_review"]):
+            study = group["funded"]
+            self.assertEqual(study["date_controls_id"], controls_id(study["scenarios"]))
+            for case in study["scenarios"]:
+                self.assertFalse(case["date_controls"]["verified_accuracy"])
+                self.assertEqual(case["date_controls"]["planned_dates"], case["planned_dates"])
+        self.assertNotEqual(report["funded"]["date_controls_id"], report["release_review"]["funded"]["date_controls_id"])
+        brief = benchmark_summary(report)
+        self.assertEqual(brief, self.case.replay(*args, "--date-controls", "--benchmark-summary"))
+        for row, case in zip(brief["accounts"]["cases"], report["funded"]["scenarios"], strict=True):
+            self.assertEqual(row["date_controls"], case["date_controls"])
+        for field in ("date_controls_id", "date_controls", "effects"):
+            bad = deepcopy(report)
+            funded = bad["funded"]
+            case = funded["scenarios"][0]
+            del {"date_controls_id": funded, "date_controls": case, "effects": case["date_controls"]}[field][field]
+            with self.assertRaises(ValueError):
+                benchmark_summary(bad)
+
+    @unittest.skipUnless(find_spec("mcp"), "Install the mcp extra to test response schemas")
+    def test_optional_comparisons_cannot_bypass_the_agent_schema(self):
+        from stock_pick_lab.horizon_benchmark import benchmark_summary
+        from stock_pick_lab.tool_results import BenchmarkAccounts, FundedStudy
+
+        for model, data, key in ((FundedStudy, self.full["funded"], "scenarios"),
+                                 (BenchmarkAccounts, benchmark_summary(self.full)["accounts"], "cases")):
+            self.assertEqual(model.model_validate(data).model_dump(), data)
+            for field in ("date_controls", "stop_fill_review"):
+                for value in ({"verified_accuracy": True}, None):
+                    with self.subTest(model=model.__name__, field=field, value=value):
+                        candidate = deepcopy(data)
+                        candidate[key][0][field] = value
+                        with self.assertRaises(ValueError):
+                            model.model_validate(candidate)
+
     @unittest.skipUnless(find_spec("mcp"), "Install the mcp extra to test the agent connection")
     def test_agent_summary_is_read_only_and_uses_the_startup_replay(self):
         from mcp import ClientSession, StdioServerParameters
         from mcp.client.stdio import stdio_client
 
-        expected = self.case.replay("--funded-horizons", "--stop-fill-review", "--benchmark-summary")
+        expected = self.case.replay("--funded-horizons", "--stop-fill-review", "--date-controls", "--benchmark-summary")
         params = StdioServerParameters(command=sys.executable, args=[
             "-B", "-m", "stock_pick_lab", "serve", "--horizon-replay", "--funded-horizons", "--stop-fill-review",
-            *self.case.inputs, "--as-of", self.case.demo["as_of"]])
+            "--date-controls", *self.case.inputs, "--as-of", self.case.demo["as_of"]])
 
         async def check():
             async with stdio_client(params) as streams, ClientSession(*streams) as client:
@@ -173,7 +222,8 @@ class HistoricalBenchmarkTests(unittest.TestCase):
                 self.assertEqual(tool.inputSchema["properties"], {})
                 self.assertIn("cases", tool.outputSchema["required"])
                 for field in ("opening_equity", "carried_sales", "net_without_best_quarter",
-                              "stop_fill_review", "zero_spread", "downstream"):
+                              "stop_fill_review", "zero_spread", "downstream", "date_controls", "within_dates",
+                              "multiple_dates", "median_net"):
                     self.assertIn(field, json.dumps(tool.outputSchema))
                 result = await client.call_tool(tool.name, {})
                 self.assertFalse(result.isError)

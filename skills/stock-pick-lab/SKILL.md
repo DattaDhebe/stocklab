@@ -39,6 +39,8 @@ For a corrected headline, compare `pick_stocks(basis="reports", compare_sessions
 
 ## Compare picks
 
+- With `--funded-horizons --date-controls`, read `accounts.cases[].date_controls`. Report the eligible, kept, skipped and mixed date counts. Compare original, matched and confirmed net results. If complete, explain `effects.dates` and `effects.within_dates` separately. Check `multiple` for the stricter two-confirmation rule. Only interpret shifted results when `rotations.status` is `complete`. Rotations and the strongest forecast schedule use knowledge of the quarter. Never use them for live selection or as independent validation.
+
 - With `--funded-horizons --stop-fill-review`, check `accounts.cases[].stop_fill_review` for the original account. Compare standard and intraday stop counts at both costs. Opening gaps use the opening price in both accounts. If `complete`, report `bridge.direct.net_change`, `bridge.downstream.net_change`, the total in local currency and `max_drawdown_change_pp`. Otherwise explain the missing result. Treat the session low as a stress assumption.
 
 - In a funded benchmark, use `accounts.cases[].calendar.years` to reconcile sale net with changes in open positions. State the actual first and last closes. Attribute charges to the sale year and preserve the running peak. Removing the best quarter keeps other sales fixed.

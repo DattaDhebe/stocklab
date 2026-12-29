@@ -117,6 +117,56 @@ halted account shows results through its last known valuation.
   positive quarterly net result, if any. **Net without it** subtracts
   that contribution while keeping every other fill fixed.
 
+## Separate skipped dates from stock choices
+
+Reuse `lab` and `inputs` from the example above.
+
+```python
+dates = lab("replay-horizons", *inputs, "--funded-horizons", "--date-controls",
+            "--order-dashboard", "dates.stocklab.html")
+for case in dates["funded"]["scenarios"]:
+    review = case["date_controls"]
+    print(case["horizon"], case["costs"], review["kept_dates"], review["eligible_dates"])
+    print(review["effects"], review["rotations"]["status"])
+```
+
+Open **dates.stocklab.html**. Select **Original** or **Confirmed** and
+find **Dates and stock choices**. A date is eligible when at least one
+original offer passes the notice checks. It stays in the matched account
+if at least one of those offers passes confirmation, even if the account
+cannot afford the order. On a mixed date, some eligible stocks pass and
+others fail.
+
+| Change | Before | After |
+| --- | --- | --- |
+| Skipping dates | Original account | All original offers on kept dates |
+| Filtering stocks on kept dates | All original offers on kept dates | Confirmed offers only |
+
+Each account starts with the same capital and sizes later orders with
+its own available cash. The two changes add up to confirmed minus
+original net cash before display rounding. The bars share a scale
+with zero at the center. Incomplete comparisons withhold the changes.
+
+The six consecutive signals in this demo arrive before any earlier
+result is available to adjust a forecast. Look for unchanged decisions.
+In a [separate fictional test](../tests/test_date_controls_chart.py),
+skipping the first date improves the result by $19.76. On the second
+date, the confirmed account buys a different stock that hits its stop.
+This costs $257.98 relative to keeping all original offers that day.
+Together the changes reduce cash by $238.22 at normal costs.
+
+**Two or more confirmations** shows a separate account that considers
+all original offers only on dates with at least two confirmations.
+**Shifted schedules** moves the keep and skip pattern among eligible
+dates while preserving the number kept each quarter. Better, tied and
+worse count distinct alternatives relative to the matched account's
+net result. The ranges show the alternatives' net cash, sale counts and
+maximum drawdowns. These statistics require the matched account and
+every alternative to settle. They can still appear when only the
+confirmed account halts. If all eligible dates were kept, there is no
+distinct shift. These schedules can overlap and use later decisions.
+They provide a historical comparison only.
+
 ## Compare intraday stop fills
 
 Reuse `lab` and `inputs` from the example above.

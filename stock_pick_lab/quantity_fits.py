@@ -3,7 +3,6 @@
 import json
 from bisect import bisect_left, bisect_right
 from collections import Counter
-from copy import copy
 from dataclasses import dataclass, replace
 from datetime import date
 from decimal import Decimal
@@ -16,10 +15,10 @@ from .coverage import decision_gap
 from .economics import _GAP, _Terms, _terms
 from .evidence import EvidenceMarket, _require
 from .history import ForecastHistory
-from .horizon_coverage import coverage
 from .horizon_interruptions import _boundary, _isolate
-from .horizon_metrics import _check_exit
-from .horizon_sale import _simulate
+from .horizon_metrics import _check_exit, _check_offer_dates
+from .horizon_sale import _simulate, _validate_offer
+from .horizon_walk import _TrainingWindow
 from .research import protection_levels
 from .sale_integrity import check_incomplete
 from .validation import _digest
@@ -146,11 +145,19 @@ class _Annual:
         return Estimate(probability, self.summary, day, quantity, terms.multiple, rise, fraction, tuple(reasons))
 
 
+def _observation_id(day, end, length, row, sale, reason, ratio):
+    """Keep one verified offer, execution and exact price ratio together until the date is admitted."""
+    return _digest([day.isoformat(), end.isoformat(), length, row["ticker"], row["issuer"],
+                    row["close"], row["volume"], row.get("lot_size"), sale, reason, _exact(ratio)])
+
+
 class _Builder:
     """Consume complete daily batches in terminal order. Freeze independent annual snapshots."""
 
     def __init__(self, name, policy=None):
         self.name = name
+        self._policy_bound = policy is not None
+        self._last_signal = None
         self.digest = _digest([_METHOD, name, policy])
         self.through = None
         self.years = set()
@@ -160,9 +167,14 @@ class _Builder:
         self.dates = self.decisions = self.decision_gaps = self.rises = self.recovered = 0
 
     def record(self, day, end, rows, gap):
-        _require(day < end and (self.through is None or self.through < end), "Invalid sale cohort order")
+        _require(type(day) is date and type(end) is date and day < end
+                 and (self.through is None or self.through < end and self._last_signal < day),
+                 "Invalid sale cohort order")
         # Validate the whole date before applying a single date weight.
-        for _, sale, _, ratio in rows:
+        tickers = set()
+        for row, sale, reason, ratio in rows:
+            _require(row["ticker"] not in tickers, "Repeated historical order on one signal date")
+            tickers.add(row["ticker"])
             status = sale["status"]
             _require(status in self.states and (status == "completed") == (ratio is not None),
                      "Inconsistent historical sale status")
@@ -173,6 +185,14 @@ class _Builder:
             else:
                 check_incomplete(sale)
                 _require("reason" in sale, "Missing historical exclusion")
+            _check_offer_dates(sale, day, end)
+            # Compact statistical batches lack simulator metadata. A configured
+            # pool must receive the full verified receipt for every disposition.
+            if self._policy_bound or "entry_day" in sale or "observation_id" in row:
+                _require("observation_id" in row and row["observation_id"] == _observation_id(
+                    day, end, _PERIODS[self.name], row, sale, reason, ratio),
+                    "Changed annual order observation or release")
+        self._last_signal = day
         self.through = end
         self.decisions += 1
         if gap:
@@ -255,28 +275,36 @@ def _raw_ratio(view, ticker, levels, sale, terms):
 
 @research_arithmetic()
 def _settle(view, row, levels, day, period, terms, capital, retry):
-    audit = coverage(view, row, day, period)
+    _validate_offer(row, terms, levels)
+    _require(terms.multiple == 1, "Annual order samples use ordinary costs")
+    window = _TrainingWindow(view, row, period, {"normal": terms}, capital, levels, retry)
+    audit = window._coverage
+    window.check_path(day, period[-1], audit)
     boundary = None
     if not audit["complete"]:
-        view, audit = _isolate(view, row, day, period, audit)
+        isolated, audit = _isolate(view, row, day, period, audit)
+        if isolated is not view:
+            window = _TrainingWindow(isolated, row, period, {"normal": terms}, capital, levels, retry)
+            view = isolated
         boundary = _boundary(view.evidence, row["ticker"], period, date.fromisoformat(audit["first_gap"]))
-    # actions_between scans the session tuple on every execution day. Keep
-    # the validated calendar slice on a local copy and leave all claims intact.
-    execution = copy(view)
-    execution.evidence = copy(view.evidence)
-    execution.evidence.sessions = execution.sessions = (day, *period)
-    sale = _simulate(execution, row, day, period, terms, capital, levels, interrupt_at=boundary,
+    sale = _simulate(window.view, dict(row), day, period, terms, capital, levels, interrupt_at=boundary,
                      retry_after_receipt=retry)
     ratio = None
     if sale["status"] == "completed":
         _check_exit(sale)
         exit_day = date.fromisoformat(sale["day"])
-        _require(sale["entry_day"] == period[0].isoformat() and exit_day in period
+        _require(terms.bps is not None and levels[0] >= Fraction(str(row["close"])) * Fraction(9, 10)
+                 and sale["entry_day"] == period[0].isoformat() and exit_day in period
                  and (sale["reason"] != "time" or exit_day == period[-1])
                  and (boundary is None or exit_day < boundary[0]),
                  "Historical sale outside the observable window")
+        window.check(day, period[-1], "normal", sale)
         ratio = _raw_ratio(view, row["ticker"], levels, sale, terms)
-    return row, sale, audit["reason"], ratio
+    else:
+        window.check_incomplete("normal", sale, boundary)
+    reason = audit["reason"]
+    receipt = _observation_id(day, period[-1], len(period), row, sale, reason, ratio)
+    return dict(row, observation_id=receipt), sale, reason, ratio
 
 
 def _screen(market, index):

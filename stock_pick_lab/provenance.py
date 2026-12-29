@@ -10,7 +10,7 @@ from . import __version__
 # The list is local and fixed. No file names or executable content come from a record.
 _MODULES = (
     "__init__", "account_calendar", "account_dependence", "archive", "arithmetic", "calendar_receipts", "charges",
-    "coverage",
+    "coverage", "date_controls",
     "calendar_worksheet", "correlation", "data", "demo", "direction", "disclosure_sources", "updates",
     "breadth_input", "breadth_fit", "breadth_study", "spaced_alternative", "market_coverage",
     "cash_fit", "cash_metrics", "cash_ordering", "cash_replay", "participation",

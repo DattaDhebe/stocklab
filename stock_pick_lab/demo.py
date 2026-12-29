@@ -154,6 +154,53 @@ def write_demo(output: Path, market: str = "india") -> dict:
     return _summary(output, market)
 
 
+def write_date_demo(output: Path, market: str) -> dict:
+    """Use scripted confirmation votes to illustrate a date comparison without a fit."""
+    from .economics import _terms
+    from .evidence import load_evidence
+    from .horizon_funding import FundingOptions, compare_accounts
+    from .order_dashboard import write_order_dashboard
+    from .research import protection_levels
+    from .study import _outside_forecast_book
+
+    # Bit zero confirms the first offer and bit one confirms the second.
+    # These votes and forecasts never depend on subsequent market data.
+    votes = (0, 2, 3, 1, 0, 2, 1, 3)
+    estimates = (.05, .03, .04, .06, .07, .04, .03, .05)
+    _outside_forecast_book(output)
+    folder = Path(output)
+    folder.mkdir(mode=0o700)
+    evidence, dashboard = folder / "demo.evidence.json", folder / "dates.html"
+    demo = write_evidence_demo(evidence, market, stop_fills=True)
+    panel = load_evidence(evidence, date.fromisoformat(demo["last_date"])).market(selector="full")
+    first = len(panel.sessions) - 91 - (len(votes) - 1) * 5
+    offers, decisions = {}, []
+    for j, mask in enumerate(votes):
+        i = first + j * 5
+        view = panel.at(i).market(selector="full")
+        watch = [r for r in view.candidates(i) if r["status"] == "WATCH"]
+        rows = []
+        for rank, row in enumerate(watch[:2], 1):
+            bars = view.signal_series(i)[row["ticker"]]
+            levels = protection_levels([bars[d] for d in view.sessions[-15:]], 3)
+            confirmed = bool(mask & (1 << (rank - 1)))
+            rows.append(dict(row, rank=rank, original="kept", score="kept" if confirmed else "below_prior",
+                             expected_gross=estimates[j], levels=levels))
+        offers[i] = rows
+        decisions.append({"day": str(view.as_of), "expected_gross": estimates[j],
+                          "offers": [{"ticker": r["ticker"], "confirmed": r["score"] == "kept"} for r in rows]})
+    terms = {key: _terms(panel, None, 100000, m) for m, key in enumerate(("normal", "doubled"), 1)}
+    lengths = {"swing": 15, "positional": 90}
+    funded = compare_accounts(panel, tuple(offers), dict.fromkeys(lengths, offers), lengths, terms, 100000,
+                              FundingOptions(date_controls=True), 0, set(), order_review=True)
+    write_order_dashboard({"context": panel.context(), "funded": funded, "kind": "scripted_date_demo"}, dashboard)
+    return {"synthetic": True, "model_trained": False, "verified_accuracy": False, "trading_authority": False,
+            "notice": "Fictional market and scripted votes. No learned forecasts or real performance.",
+            "evidence": str(evidence), "dashboard": str(dashboard), "currency": funded["currency"],
+            "comparison_id": funded["comparison_id"], "decisions": decisions,
+            "cases": [{k: row[k] for k in ("horizon", "costs", "date_controls")} for row in funded["scenarios"]]}
+
+
 def _summary(output, market):
     return {
         "synthetic": True,

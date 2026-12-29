@@ -98,6 +98,72 @@ class PurchaseChecksTests(unittest.TestCase):
             self.assertEqual(report["reasons"], {"purchase_volume": 1})
             self.assertEqual(report["details"][0]["purchase_volume"]["stage"], stage)
 
+    def reassign_after_sale(self):
+        case = self.case
+        listings = case.data["listings"]
+        listings[0]["through"] = case.days[4]["date"]
+        listings.append(dict(listings[0], issuer="NEXT", known_at=case.days[5]["open"],
+                             **{"from": case.days[5]["date"], "through": case.days[-1]["date"]}))
+        for bar in case.data["bars"]:
+            if bar["ticker"] == case.lot["ticker"] and bar["date"] >= case.days[5]["date"]:
+                bar.update(issuer="NEXT", volume=500)
+
+    def test_reassignment_cannot_erase_a_volume_dispute_at_approval_or_purchase(self):
+        self.reassign_after_sale()
+        for approval, final, stage in ((201, 201, "approval"), (200, 201, "purchase"), (200, 200, None)):
+            with self.subTest(stage=stage):
+                automatic(self.check, approval)
+                self.check["session_volume"] = final
+                before = self.case.audit(4)
+                after = self.case.audit()
+                self.assertEqual(after["details"], before["details"])
+                for kind in ("price", "economic"):
+                    self.assertEqual(after[kind]["completed"], int(stage is None))
+                if stage:
+                    self.assertEqual(after["reasons"], {"purchase_volume": 1})
+                    self.assertEqual(after["details"][0]["purchase_volume"]["stage"], stage)
+
+    def prior_approval(self, volume):
+        automatic(self.check, volume)
+        for source in ("steps", "decisions"):
+            quote = self.check["entry_history"][source][0]["approval_quote"]
+            quote.update(event_at=self.case.days[0]["open"], received_at=stamp(self.case.days[0]["open"], seconds=1))
+
+    def test_late_correction_checks_the_previous_approval_day_of_the_original_issuer(self):
+        self.reassign_after_sale()
+        self.prior_approval(150)
+        baseline = self.case.audit(5)
+        self.assertEqual(baseline["economic"]["wins"], 1)
+        bars = self.case.data["bars"]
+        bars.append(dict(bars[0], revision=1, volume=149, received_at=self.case.days[6]["open"]))
+        self.assertEqual(self.case.audit(5), baseline)
+        revised = self.case.audit(6)
+        self.assertEqual(revised["reasons"], {"purchase_volume": 1})
+        self.assertEqual(revised["details"][0]["purchase_volume"]["stage"], "approval")
+        bars.append(dict(bars[0], revision=2, volume=150, received_at=self.case.days[7]["open"]))
+        self.assertEqual(self.case.audit(6), revised)
+        self.assertEqual(self.case.audit()["economic"]["wins"], 1)
+
+    def test_prior_approval_distinguishes_missing_withdrawn_and_disputed_volume(self):
+        self.prior_approval(150)
+        bars = self.case.data["bars"]
+        original = bars.pop(0)
+        self.assertEqual(self.case.audit()["economic"]["wins"], 1)
+        bars.append(original)
+        bars.append(dict(original, revision=1, withdrawn=True, received_at=self.case.days[5]["open"]))
+        bars.append(dict(original, revision=2, received_at=self.case.days[6]["open"]))
+        self.assertEqual(self.case.audit(4)["economic"]["wins"], 1)
+        self.assertEqual(self.case.audit(5)["reasons"], {"purchase_unverified": 1})
+        self.assertEqual(self.case.audit(6)["economic"]["wins"], 1)
+        bars[-2] = dict(original, revision=1, disputed=True, received_at=self.case.days[5]["open"])
+        self.case.unavailable("purchase_unverified")
+
+    def test_prior_approval_requires_the_same_listing_even_without_a_bar(self):
+        self.prior_approval(150)
+        self.case.data["bars"].pop(0)
+        self.case.data["listings"][0]["from"] = self.case.days[1]["date"]
+        self.case.unavailable("purchase_unverified")
+
     def test_visibility_and_duplicates_never_choose_a_convenient_purchase(self):
         checks = self.case.book["purchase_checks"]
         first = self.case.audit(4)

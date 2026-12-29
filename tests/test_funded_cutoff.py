@@ -122,12 +122,16 @@ class FundedCutoffTests(unittest.TestCase):
         source = market(self.data).evidence._source
         cutoff = source.calendar[day].decision - timedelta(microseconds=1)
         view = Evidence(source, day, cutoff).market(selector="full")
-        report = run_books(view, (252,), self.days[268])
-        for case in report["release_review"]["scenarios"]:
+        report = run_books(view, (252,), self.days[268],
+                           options=FundingOptions(date_controls=True, stop_fill_review=True))
+        for case in report["release_review"]["scenarios"] + report["scenarios"]:
             self.assertEqual(case["original"]["sales"]["completed"], 1)
             self.assertEqual(case["original"]["last_valued"], str(self.days[266]))
             self.assertIsNone(case["original"]["ending_cash"])
             self.assertFalse(case["complete"])
+            self.assertIsNone(case["date_controls"]["effects"])
+            self.assertEqual(case["date_controls"]["rotations"]["status"], "unavailable")
+            self.assertIsNone(case["stop_fill_review"]["original"]["net_change"])
 
     def test_open_lot_still_requires_original_session_clock(self):
         day = self.days[267]

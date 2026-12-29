@@ -140,6 +140,12 @@ fits only after their usual release.
   for each standard case. Check `complete` independently for `original`
   and `confirmed` before reporting changes. The ordinary `funded` results
   can include later signals and describe a different cash history.
+- Add `--date-controls` to measure [skipped dates and stock filtering](benchmarks.md#did-the-filter-pick-better-stocks)
+  within the earlier window. Read `release_review.funded.scenarios[].date_controls`.
+  These accounts build their schedules from eligible earlier dates only.
+  A partial final session cannot finish the account, even if it has
+  already sold every holding. The strongest and rotated schedules are
+  retrospective within that window.
 - With `--profit-review`, the [swing exit comparison](profit_review.md)
   uses the same frozen decisions on each side of the boundary. The
   ordinary reports, including any `--split-on` account cohorts, stay

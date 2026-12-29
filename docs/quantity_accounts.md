@@ -28,6 +28,14 @@ and unresolved sales supply no return. The estimate uses the signal close
 and the proposed share count. A later split can change the executed share
 count without changing the forecast.
 
+Before adding a date to the annual sample, StockLab checks each sale
+or refusal against the original listing, prices and available volume.
+For example, if the stock hit its stop on session two, a sale at the
+target on session eight cannot become a training win. The entire date
+is rejected if a receipt, issuer, release date or exact price ratio
+changes during the check. A verified sale before a data gap can still
+count once its full 15- or 90-session window has elapsed.
+
 For admission, the quantity account requires the **doubled-cost**
 probability to exceed the annual net-profit prior, even in an ordinary
 cost simulation. A tie or lower estimate produces `quantity_veto`.

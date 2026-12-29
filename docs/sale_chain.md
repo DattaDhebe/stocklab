@@ -116,6 +116,14 @@ if volume recovers by the fill. For example, approval readings of
 A manual approval supplies no reading and cannot erase a prior one.
 The purchase itself must meet the highest earlier approved total.
 
+StockLab checks each reported count against the original issuer's raw
+volume for that session. A later ticker reassignment cannot erase an
+earlier volume dispute. Corrections apply from the review that can
+first see them. An automatic approval must fall within that listing's
+dates. Its earlier session can lack a daily bar, but a visible withdrawal
+or unresolved conflict withholds the volume check. A valid replacement
+can restore a withdrawn bar. A disputed history remains unresolved.
+
 For the same ticker, issuer and exchange session, a reported total must
 also cover earlier verified purchase and sale readings. If a checked purchase
 recorded 120 shares, selling that lot and buying again at 100 leaves the

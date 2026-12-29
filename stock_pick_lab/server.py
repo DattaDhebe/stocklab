@@ -412,6 +412,8 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
             positions. Use stop_fill_review to separate matched intraday stop losses from subsequent
             account changes. Check whether omitting the best sale quarter leaves a gain. Use window_extension
             for extra swing dates at the same cutoff. Do not pool the two schedules or count shared sales twice.
+            In date_controls separate the cash effect of skipped dates from filtering stocks on retained
+            dates. Quarterly rotations are retrospective comparisons and cannot establish timing skill.
             Ranking cannot establish calibration or profitability.
             Historical simulations cannot establish forward accuracy or change the picks.
             """
@@ -496,6 +498,9 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
             For stop_fill_review use the standard and intraday accounts for each policy. The intraday
             comparison keeps opening gaps and stresses later stop hits at the session low. Report
             direct and downstream effects separately. Withhold changes when either account stopped.
+            For date_controls compare original, matched and confirmed. Matched keeps original offers
+            on days with at least one confirmation. Multiple needs at least two confirmations.
+            Compare completed shifted schedules with matched. Never train or trade on rotations.
             Check account_dependence for repeated issuer dates and the effect of omitting an issuer or a
             signal quarter. Compare subtraction with full replay. Avoid pooling repeated settings as new evidence.
             Inspect false negatives, calibration and sale outcomes before interpreting accuracy.
