@@ -98,7 +98,9 @@ def parser():
     importer.add_argument("inputs", type=Path, nargs="+")
     importer.add_argument("--output", type=Path, required=True)
     importer.add_argument("--ticker", help="Assign EXCHANGE:SYMBOL to single-instrument files")
-    importer.add_argument("--reuse", action="store_true", help="Accept an identical existing output")
+    importer.add_argument("--reuse", action="store_true",
+                          help="Accept an existing output only if its bars match. "
+                               "Duplicate input bars still fail.")
     extend = commands.add_parser("extend-evidence", help="Combine overlapping or incremental local evidence")
     extend.add_argument("--base", type=Path, required=True)
     extend.add_argument("--batch", type=Path, required=True)
@@ -470,7 +472,13 @@ def run(args):
         from .outcome_links import review_outcomes
         return review_outcomes(args.input)
     if args.command == "collect":
-        return collect(args.inputs, args.output, args.ticker, reuse=args.reuse)
+        try:
+            return collect(args.inputs, args.output, args.ticker, reuse=args.reuse)
+        except FileExistsError as exc:
+            raise ValueError(
+                f"Output '{args.output}' already exists. Use --reuse to check that the bars "
+                "match or choose a new --output path to keep both versions."
+            ) from exc
     if args.command == "extend-evidence":
         from .collection import extend_evidence
         return extend_evidence(args.base, args.batch, args.output)
