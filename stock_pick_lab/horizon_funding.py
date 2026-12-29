@@ -162,11 +162,28 @@ class FundingOptions:
     review: str = "first_close"
     split_on: date | None = None
     grid: bool = False
+    stop_fill_review: bool = False
 
     def __post_init__(self):
         _require(self.allocation in _ALLOCATIONS and self.stop in _STOPS and self.review in _REVIEWS
                  and type(self.grid) is bool, "Invalid funded scenario")
         _require(self.review == "first_close" or self.notices is not None, "Review delay requires issuer notices")
+        _require(type(self.stop_fill_review) is bool and (not self.stop_fill_review or self.stop == "standard"),
+                 "Stop fill review requires the standard stop as its baseline")
+
+
+def _stop_fill_id(scenarios):
+    """Bind every eligible scenario, including empty and interrupted accounts."""
+    digests = []
+    for case in scenarios:
+        expected = case["stop"] == "standard"
+        _require(("stop_fill_review" in case) == expected, "Missing or unexpected stop fill review")
+        if expected:
+            review = case["stop_fill_review"]
+            _require(isinstance(review, dict) and isinstance(review.get("digest"), str),
+                     "Missing stop fill digest")
+            digests.append(review["digest"])
+    return _digest(["intraday-stop-accounts-v1", digests])
 
 
 def _cohorts(days, schedule, split):
@@ -201,6 +218,8 @@ class _Pair:
                  methods, quantity_pools, first_year, order_review=False, dependence=False, *, stress_study=False,
                  through=None):
         allocation, stop, review = scenario
+        _require(stop in (*_STOPS, "intraday") and (stop != "intraday" or methods == _BASELINE),
+                 "Expected a supported stop scenario and comparison accounts")
         self.settings = {"cohort": cohort, "horizon": horizon, "costs": costs, "allocation": allocation,
                          "stop": stop, "review": review, "first_signal": str(days[indexes[0]]),
                          "last_signal": str(days[indexes[-1]]), "planned_dates": len(indexes)}
@@ -234,6 +253,7 @@ class _Pair:
         self.books = {
             name: Account(capital, terms, allocation, stop == "adverse", notices,
                           "original" if name in self.filters or name in self.slots else name, detail,
+                          intraday_stop=stop == "intraday",
                           omission=self.filters[name].veto if name in self.filters else None,
                           slot_repricing=name in self.slots,
                           order_review=order_review or (dependence and name == "spaced"),
@@ -311,7 +331,7 @@ class _Pair:
                 _require(key not in self.forecasts, "Duplicate funded forecast")
                 self.forecasts[key] = row
         revised = {}
-        if "feedback" in self.books or self.forecasts is not None:
+        if "feedback" in self.books or self.forecasts is not None or self.settings["stop"] == "intraday":
             # The book sees frozen votes only. Even the allocator for a
             # different control must never receive a later isolated outcome.
             excluded = {"feedback_models", "isolated", "deviation_models", "deviation_adjusted",
@@ -571,15 +591,37 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
     primary = (options.allocation, options.stop, options.review if options.notices else "none")
     variants = list(product(_ALLOCATIONS, _STOPS, active)) if options.grid else [primary]
     initial = _decimal(capital)
+    companions = {}
 
     def new_pairs(group, name, indexes, through=None):
-        return [
+        requested = [
             _Pair(days, group, indexes, name, lengths[name], cost, model, initial, variant, active[variant[2]],
                   detail_limit if variant == primary else 0, methods, quantity_pools, days[schedule[0]].year,
                   order_review, account_dependence and variant[0] == "rank", stress_study=slots is not None,
                   through=through)
             for cost, model in terms.items() for variant in variants
         ]
+        if options.stop_fill_review:
+            for pair in requested:
+                settings = pair.settings
+                if settings["stop"] != "standard":
+                    continue
+                review, cost = settings["review"], settings["costs"]
+                companions[pair] = _Pair(
+                    days, group, indexes, name, lengths[name], cost, terms[cost], initial,
+                    (settings["allocation"], "intraday", review), active[review], 0, _BASELINE,
+                    None, days[schedule[0]].year, through=through)
+        return requested
+
+    def reports(group):
+        cases = []
+        for pair in group:
+            case = pair.report()
+            if pair in companions:
+                from .stop_fill_review import stop_fill_review
+                case["stop_fill_review"] = stop_fill_review(pair, companions[pair], case)
+            cases.append(case)
+        return cases
 
     pairs = [p for group, dates in cohorts.items() for name in lengths for p in new_pairs(group, name, dates)]
     released = []
@@ -617,7 +659,10 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
                 for cost, model in terms.items()
             )
         audit = Dependence(market, days, offers, schedule, notices, detail_limit)
-    timeline = runs + released + controls
+    # Replay each companion against the same dated view. Keep the release
+    # boundary separate from any partially observed final session.
+    ordinary = runs + [companions[p] for p in pairs if p in companions]
+    timeline = ordinary + released + controls + [companions[p] for p in released if p in companions]
     last = min(len(market.sessions), len(days), max(pair.end for pair in timeline) + 1)
     mature = len(_mature_sessions(market))
     for i in range(schedule[0], last):
@@ -646,7 +691,7 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
         cache = {}
         # Suppress a partial final close for the release study. Its books never
         # contribute to the original signal cohorts or dependence analysis.
-        for pair in timeline if i < mature else runs:
+        for pair in timeline if i < mature else ordinary:
             if pair.first <= i <= pair.end:
                 name = pair.settings["horizon"]
                 pair.step(i, view, offers[name], periods[name], opened, cache, observation, selections.get(name))
@@ -656,7 +701,7 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
             cost_history.observe(i, view.as_of)
     for model in terms.values():
         model.check(market, None, capital)
-    scenarios = [pair.report() for pair in pairs]
+    scenarios = reports(pairs)
     if quantity_model:
         attach_stress(pairs, scenarios)
     if opening_cap:
@@ -708,8 +753,15 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
     }
     if account_dependence:
         report["account_dependence"] = dependence
+    if options.stop_fill_review:
+        report["stop_fill_id"] = _stop_fill_id(scenarios)
+        report["comparison_id"] = _digest([identity, report["stop_fill_id"]])
+        report["limitations"].insert(
+            -1,
+            "A stop reached after opening above it sells at the session low in a separate account. "
+            "Opening gaps keep the opening price. Daily bars cannot verify either execution.")
     if release_before is not None:
-        cases = [pair.report() for pair in released]
+        cases = reports(released)
         if quantity_model:
             attach_stress(released, cases)
         if opening_cap:
@@ -720,6 +772,8 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
             "notice_input_supplied": options.notices is not None,
             "verified_accuracy": False, "automatic_promotion": False, "trading_authority": False,
         }
+        if options.stop_fill_review:
+            report["release_review"]["stop_fill_id"] = _stop_fill_id(cases)
         if extension is not None:
             extra = extension.report()
             if extra["status"] == "no_swing_windows":

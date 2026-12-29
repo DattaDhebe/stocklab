@@ -201,6 +201,12 @@ def _extension(review):
 def _accounts(funded, review):
     if funded is None:
         return None
+    enabled = "stop_fill_id" in funded
+    if enabled:
+        from .horizon_funding import _stop_fill_id
+        from .stop_fill_review import checked_stop_fill_review
+        _require(_stop_fill_id(funded["scenarios"]) == funded["stop_fill_id"],
+                 "Changed account stop comparisons")
     cases = []
     for case in funded["scenarios"]:
         # Include every configured cohort and cost variant. Never choose the best account.
@@ -213,6 +219,9 @@ def _accounts(funded, review):
             **{k: book["sales"][k] for k in ("completed", "wins", "wilson_95_pct", "net_pnl", "profit_factor")},
             "calendar": checked_calendar(book),
         })
+        if "stop_fill_review" in case:
+            _require(enabled, "Unexpected stop fill review")
+            cases[-1]["stop_fill_review"] = checked_stop_fill_review(case)["original"]
     return {"comparison_id": funded["comparison_id"], "initial_cash": funded["initial_cash"],
             "split_on": funded["split_on"], "policy": "original", "cases": cases,
             "window_extension": _extension(review)}
@@ -250,6 +259,10 @@ def benchmark_summary(replay):
             "Historical results cannot establish future accuracy or authorize a trade.",
         ],
     }
+    if "stop_fill_id" in replay.get("funded", {}):
+        result["limitations"].append(
+            "Stop fill comparisons replay the original account. A session low is a stress assumption. "
+            "Only completed comparisons can report changes to cash or drawdown.")
     if "two_stage_cash" in replay or "participation_cash" in replay:
         from .cash_replay import cash_summary
         cash = cash_summary(replay)

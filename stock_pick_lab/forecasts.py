@@ -741,12 +741,16 @@ def review_forecasts(market: EvidenceMarket, book: Path, study_id: str, *,
 
 def write_forecast_demo(output: Path, venue: str, *, funded=False, joint=False, stops=False, horizons=False,
                         replay=False, interrupted=False, compress=False, market_filter=False, slot_study=False,
-                        bonus_replay=False, paired=False, participation=False) -> dict:
+                        bonus_replay=False, paired=False, participation=False, stop_fills=False) -> dict:
     """Create a complete fictional book. Accept only the built-in market generator."""
     from .demo import write_evidence_demo
     from .evidence import load_evidence
     from .study import _outside_forecast_book
 
+    _require(type(stop_fills) is bool and not (stop_fills and (
+        interrupted or market_filter or slot_study or bonus_replay or participation)),
+        "Choose one fictional stop-fill study")
+    paired = paired or stop_fills
     slot_study = slot_study or participation
     replay = replay or interrupted or market_filter or slot_study or bonus_replay or paired
     _require(not (replay and stops), "Choose one fictional study")
@@ -763,7 +767,8 @@ def write_forecast_demo(output: Path, venue: str, *, funded=False, joint=False, 
         cadence, last_date = HORIZON, demo["as_of"]
     else:
         demo = write_evidence_demo(evidence, venue, interrupted=interrupted, market_filter=market_filter,
-                                   slot_study=slot_study, bonus_replay=bonus_replay, paired=paired)
+                                   slot_study=slot_study, bonus_replay=bonus_replay, paired=paired,
+                                   stop_fills=stop_fills)
         cadence, last_date = HORIZON if paired else 1, demo["last_date"]
     market = load_evidence(evidence, _day(last_date)).market(selector="full")
     _require(market.evidence._source.profile["synthetic"] is True, "Expected built-in fictional evidence")
@@ -844,6 +849,7 @@ def write_forecast_demo(output: Path, venue: str, *, funded=False, joint=False, 
         _save(receipt, _marker(market, days, i, record, decision, storage))
     return {"synthetic": True, "study_id": result["study_id"], "as_of": last_date, **cash_demo,
             **({"gap_date": demo["gap_date"]} if interrupted else {}),
+            **({"stop_sessions": demo["stop_sessions"]} if stop_fills else {}),
             **({"release_before": str(days[base + 1 + 5 * cadence])} if paired else {}),
             **({"first_signal": str(days[base + 1]), "last_signal": str(days[base + 1 + (windows - 1) * cadence]),
                 "windows": windows} if replay else {}),

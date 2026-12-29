@@ -207,7 +207,8 @@ Keep the original assumptions and reservation ID with the report.
 | `--allocation rank` | What happens when an earlier eligible name keeps its correlation slot even after failing the size or cost test? This is the default. |
 | `--allocation skip` | What changes if only funded reservations consume correlation slots? |
 | `--allocation optimize` | Which of at most six possible allocation orders maximizes projected net gain under the skip rule? Ties preserve original rank order. |
-| `--stop-case adverse` | What if the stop fills at the daily low before slippage? The standard case uses the stop or a worse opening. |
+| `--stop-case adverse` | What if every triggered stop fills at the session low before slippage, including opening gaps? |
+| `--stop-fill-review` | How does a lower [intraday stop fill](#compare-stop-execution-prices) affect cash, later orders and drawdown? |
 | `--notices FILE` | How would [dated issuer notices](notices.md) block purchases and cause an attempted sale at the next opening, capped at the target? |
 | `--review-delay second_close` | What changes if notice review waits until the second eligible close? The first close is the default. |
 | `--split-on YYYY-MM-DD` | Compare signals before the date and signals from it onward with fresh cash. Each side follows its own exits. Their observation windows can overlap. Earlier errors remain available according to the original learning clock. |
@@ -218,3 +219,34 @@ only for the selected allocation, stop and review settings. All scenarios
 retain their totals. Choose the main assumptions before evaluation.
 The grid is a sensitivity check. Picking the strongest result afterward
 would give an unreliable estimate of future performance.
+
+## Compare stop execution prices
+
+Run `replay-horizons` with `--funded-horizons --stop-fill-review` and
+the default standard stop. The review runs a separate account for each
+policy. The prices below apply before slippage to exits triggered by a stop.
+
+| Setting | Opens at or below the stop | Opens above the stop and reaches it later |
+| --- | --- | --- |
+| Standard | Opening price | Stop price |
+| Intraday review | Opening price | Session low |
+| Adverse | Session low | Session low |
+
+Use `--scenario-grid` to include adverse scenarios alongside the review.
+The CLI rejects `--stop-case adverse` combined with `--stop-fill-review`.
+Daily bars cannot establish the actual execution price.
+
+For each standard case in `funded.scenarios`, inspect
+`stop_fill_review.original` and `stop_fill_review.confirmed` separately.
+The [dashboard example](order_review.md#compare-intraday-stop-fills)
+shows how to skip cases without a review. The same paths apply under
+`release_review.funded.scenarios` when using `--release-before`.
+In `--benchmark-summary`, `accounts.cases[].stop_fill_review` covers
+the original account only.
+
+Check `complete` for each comparison. If either side is unfinished,
+inspect `halt_reason` and `last_valued` under `standard` and `intraday`.
+Changes and `bridge` stay null. For settled accounts, `net_change`
+is intraday minus standard in local currency. It equals the sum of
+`bridge.direct.net_change` and `bridge.downstream.net_change` before
+rounding. A skipped or unfilled purchase contributes no sale.

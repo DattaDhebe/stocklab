@@ -196,7 +196,7 @@ def _entry_demo(evidence):
 
 
 def write_evidence_demo(output: Path, market: str, *, interrupted=False, market_filter=False, slot_study=False,
-                        bonus_replay=False, entry_review=False, paired=False) -> dict:
+                        bonus_replay=False, entry_review=False, paired=False, stop_fills=False) -> dict:
     """Wrap the same raw demo panel in a fictional receipt and disclosure history."""
     from .study import _outside_forecast_book
 
@@ -211,6 +211,10 @@ def write_evidence_demo(output: Path, market: str, *, interrupted=False, market_
     venue = _PROFILES[market][0]
     sessions, bars, listings, filings, sentiment = [], [], [], [], []
     receipts = {}
+    # Two predetermined shocks apply to every stock, independent of rank or
+    # any later simulated fill. The fictional index follows its original path.
+    stop_sessions = {"intraday": "2025-07-11", "opening_gap": "2025-08-08"} if stop_fills else {}
+    paired = paired or stop_fills
     days = _PAIRED_DAYS if paired else _DAYS
     for day in days:
         start = datetime.combine(day, opening, zone)
@@ -241,6 +245,12 @@ def write_evidence_demo(output: Path, market: str, *, interrupted=False, market_
             "open": bar.open, "high": bar.high, "low": bar.low, "close": bar.close,
             "volume": bar.volume,
         })
+        if stop_sessions and bar.exchange != "INDEX":
+            row = bars[-1]
+            if row["date"] == stop_sessions["intraday"]:
+                row["low"] = round(bar.low * .85, 4)
+            elif row["date"] == stop_sessions["opening_gap"]:
+                row.update(open=round(bar.open * .88, 4), low=round(bar.low * .83, 4))
         if bar.date != days[0] or bar.exchange == "INDEX":
             continue
         i = len(listings)
@@ -300,6 +310,7 @@ def write_evidence_demo(output: Path, market: str, *, interrupted=False, market_
         file.write("\n")
     return {**_summary(output, market), "format": "evidence", "currency": currency,
             "listings": len(listings), "rows": len(bars), "sessions": len(days),
+            **({"stop_sessions": stop_sessions} if stop_sessions else {}),
             "first_date": str(days[0]), **bonus, **entry_info,
             **({"gap_date": _DAYS[-11].isoformat()} if interrupted else {}),
             "unit_scale": scale, "lot_size": lot, "cost_bps": costs}

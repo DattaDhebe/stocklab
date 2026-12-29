@@ -117,6 +117,32 @@ halted account shows results through its last known valuation.
   positive quarterly net result, if any. **Net without it** subtracts
   that contribution while keeping every other fill fixed.
 
+## Compare intraday stop fills
+
+Reuse `lab` and `inputs` from the example above.
+
+```python
+stops = lab("replay-horizons", *inputs, "--funded-horizons", "--stop-fill-review",
+            "--scenario-grid", "--order-dashboard", "stop-fills.stocklab.html")
+for case in stops["funded"]["scenarios"]:
+    if "stop_fill_review" in case:
+        review = case["stop_fill_review"]["original"]
+        change = review["net_change"] if review["complete"] else "incomplete"
+        print(case["horizon"], case["costs"], case["allocation"], change)
+```
+
+Open **stop-fills.stocklab.html**. Choose a **Standard stop** scenario
+and the **Original** or **Confirmed** account. **Intraday stop fills**
+shows counts from standard to the [session low replay](confirmation.md#compare-stop-execution-prices).
+The panel stays hidden for adverse stops and other accounts.
+
+**Matched intraday stops** shows the net cash change on equal quantities.
+**Same price** counts stops where the low equaled the trigger.
+**Other sales** includes later purchases that changed size, appeared or
+disappeared as available cash changed. A positive drawdown change means
+a deeper loss. If either account is pending or halted, the panel shows
+observed counts and withholds the changes.
+
 ## Follow a refusal
 
 ```mermaid

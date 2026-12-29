@@ -29,6 +29,12 @@ Use a separate environment and follow the [source installation
 example](../README.md#try-the-development-checkout). For v0.2.0, use
 the release links above.
 
+The [stop execution example](benchmarks.md#what-if-stops-fill-at-the-session-low)
+uses `stocklab demo --format stop-fills` and `--stop-fill-review` to
+compare two funded accounts. The dashboard separates the effect of
+worse intraday stop prices from changes to later purchases. Stop
+sales are checked against the recorded opening price and low.
+
 The [funded benchmark](benchmarks.md#what-did-the-extra-dates-add)
 compares swing results on dates shared with the longer study and on
 all eligible dates. The [order dashboard](order_review.md) now shows

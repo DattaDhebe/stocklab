@@ -409,7 +409,8 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
             prevalence, and recall with all_positive_recall. Quote positive_abstentions separately.
             Use profit_by_direction to test whether higher rise scores also rank net winners higher.
             In accounts.cases compare realized net by sale year with the equity change including open
-            positions. Check whether omitting the best sale quarter leaves a gain. Use window_extension
+            positions. Use stop_fill_review to separate matched intraday stop losses from subsequent
+            account changes. Check whether omitting the best sale quarter leaves a gain. Use window_extension
             for extra swing dates at the same cutoff. Do not pool the two schedules or count shared sales twice.
             Ranking cannot establish calibration or profitability.
             Historical simulations cannot establish forward accuracy or change the picks.
@@ -492,6 +493,9 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
             A null effect means at least one account is incomplete. Never infer a fill from a projection.
             For stop_review compare stop_fit with both spaced and gross_fit. Report adjusted sales,
             paired errors and after-cost changes separately. The stop and target rules stay fixed.
+            For stop_fill_review use the standard and intraday accounts for each policy. The intraday
+            comparison keeps opening gaps and stresses later stop hits at the session low. Report
+            direct and downstream effects separately. Withhold changes when either account stopped.
             Check account_dependence for repeated issuer dates and the effect of omitting an issuer or a
             signal quarter. Compare subtraction with full replay. Avoid pooling repeated settings as new evidence.
             Inspect false negatives, calibration and sale outcomes before interpreting accuracy.

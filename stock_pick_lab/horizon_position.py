@@ -9,7 +9,7 @@ from itertools import pairwise
 from .arithmetic import research_arithmetic
 from .economics import _GAP, _SALE_PRECISION, _decimal, _lot, _reservation_cost
 from .evidence import EvidenceMarket, _require
-from .horizon_sale import _Position, _validate_offer
+from .horizon_sale import _check_stop_mode, _Position, _validate_offer
 
 
 def _check_reservation(row, terms, plan, levels):
@@ -37,17 +37,18 @@ class HorizonPosition:
     """Track one lot. Only a completed sale releases proceeds, including cash income."""
 
     @research_arithmetic()
-    def __init__(self, row, signal, period, terms, plan, levels, *, adverse=False, opening_cap=False):
+    def __init__(self, row, signal, period, terms, plan, levels, *, adverse=False, intraday_stop=False,
+                 opening_cap=False):
         _require(type(signal) is date and type(period) is tuple and len(period) in (15, 90)
                  and all(type(d) is date for d in period)
                  and all(a < b for a, b in pairwise((signal,) + period)),
                  "Expected a signal followed by 15 or 90 ordered sessions")
-        _require(type(adverse) is bool, "Expected an explicit stop stress flag")
+        _check_stop_mode(adverse, intraday_stop)
         _check_reservation(row, terms, plan, levels)
         self._lot = _Position(None, row, signal, period, terms, plan["reserved"], levels,
                               fixed_quantity=plan["quantity"], opening_cap=opening_cap)
         self._signal, self._period, self._issuer = signal, period, row["issuer"]
-        self._adverse = adverse
+        self._adverse, self._intraday_stop = adverse, intraday_stop
         self._index, self._done = 0, False
         self._value = self._cost = self._proceeds = Decimal(0)
 
@@ -109,8 +110,8 @@ class HorizonPosition:
         else:
             lot.view = view
             try:
-                result = lot.session(previous, day, first, day == self._period[-1],
-                                     adverse=self._adverse, notice_exit=notice_exit)
+                result = lot.session(previous, day, first, day == self._period[-1], adverse=self._adverse,
+                                     intraday_stop=self._intraday_stop, notice_exit=notice_exit)
             finally:
                 lot.view = None
 

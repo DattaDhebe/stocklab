@@ -1125,6 +1125,61 @@ class BenchmarkAccount(_Fields):
     calendar: AccountCalendar
 
 
+class StopFillCounts(_Fields):
+    gap: int
+    at_open: int
+    intraday: int
+
+
+class StopFillAccount(_Fields):
+    ledger_id: str
+    complete: bool
+    halt_reason: str | None
+    last_valued: str | None
+    reserved: int
+    completed: int
+    wins: int
+    wilson_95_pct: list[float] | None
+    net: str | None
+    return_pct: float | None
+    max_drawdown_pct: float | None
+    stop_counts: StopFillCounts
+    affected: int
+    zero_spread: int
+
+
+class StopFillEffect(_Fields):
+    count: int
+    gross_change: str
+    charges_change: str
+    net_change: str
+
+
+class StopFillBridge(_Fields):
+    direct: StopFillEffect
+    other_shared: StopFillEffect
+    removed: StopFillEffect
+    added: StopFillEffect
+    downstream: StopFillEffect
+    total: StopFillEffect
+    resized: int
+    reconciled: Literal[True]
+
+
+class StopFillComparison(_Fields):
+    complete: bool
+    standard: StopFillAccount
+    intraday: StopFillAccount
+    net_change: str | None
+    return_change_pp: float | None
+    max_drawdown_change_pp: float | None
+    bridge: StopFillBridge | None
+
+
+class StopFillBenchmark(BenchmarkAccount):
+    stop_fill_review: StopFillComparison
+
+
 class SwingChange(_Fields):
     complete: bool
     extra_offers: int | None
@@ -1158,7 +1213,7 @@ class SwingWindows(_Fields):
 class BenchmarkAccounts(_Fields):
     comparison_id: str
     policy: Literal["original"]
-    cases: list[BenchmarkAccount]
+    cases: list[StopFillBenchmark | BenchmarkAccount]
     window_extension: SwingWindows | None
 
 
@@ -1752,6 +1807,22 @@ class ReviewedFundedPair(FundedPair):
     lot_comparison: dict[str, LotComparison]
 
 
+class StopFillReview(_Fields):
+    complete: bool
+    benchmark_return_pct: float | None
+    original: StopFillComparison
+    confirmed: StopFillComparison
+    digest: str
+    verified_accuracy: Literal[False]
+    automatic_promotion: Literal[False]
+    trading_authority: Literal[False]
+
+
+class StopFillPair(FundedPair):
+    stop: Literal["standard"]
+    stop_fill_review: StopFillReview
+
+
 class StressAccounts(_Fields):
     policy: Literal["shortlist-stress-v1"]
     digest: str
@@ -1776,7 +1847,7 @@ class FundedStudy(_Fields):
     comparison_id: str
     initial_cash: float
     currency: str
-    scenarios: list[ReviewedFundedPair | FundedPair]
+    scenarios: list[StopFillPair | ReviewedFundedPair | FundedPair]
     verified_accuracy: Literal[False]
     trading_authority: Literal[False]
     automatic_promotion: Literal[False]

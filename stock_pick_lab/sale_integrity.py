@@ -8,6 +8,7 @@ from sys import float_info
 from .arithmetic import research_arithmetic
 from .economics import _GAP, _REFUSALS, _UNKNOWN, _sensitivity_bill, _Terms
 from .evidence import _clock, _day, _require, share_factor
+from .horizon_sale import _check_stop_mode
 from .sale_labels import _reported, _same, sale_labels
 
 _BLOCKERS = ("locked", "volume", "price_limit", "target_retry_not_yet_known")
@@ -437,7 +438,7 @@ def check_receipt(sale, *, funded=False):
     _trail(sale, start, end, funded, _shares(sale, start, end, scale, income))
 
 
-def _execution(lot, sale, period, funded, adverse):
+def _execution(lot, sale, period, funded, adverse, *, intraday_stop=False):
     """Use exact protected levels, including recurring prices, for the final trigger."""
     start, end = _date(sale["entry_day"]), _date(sale["day"])
     reason = sale["reason"]
@@ -507,7 +508,9 @@ def _execution(lot, sale, period, funded, adverse):
     if reason == "target":
         valid = raw == lot.target
     elif reason == "stop":
-        valid = raw <= min(at_open, lot.stop) if adverse else raw == min(at_open, lot.stop)
+        category, stop, observed, low = lot.stop_fill()
+        expected = low if adverse or (intraday_stop and category == "intraday") else min(observed, stop)
+        valid = at_open == observed and raw == expected
     elif reason in ("target_retry", "issuer_notice_exit"):
         valid = raw == min(at_open, lot.target)
     else:
@@ -516,11 +519,12 @@ def _execution(lot, sale, period, funded, adverse):
 
 
 @research_arithmetic()
-def verify_sale(position, result, period, *, funded=False, adverse=False):
+def verify_sale(position, result, period, *, funded=False, adverse=False, intraday_stop=False):
     """Bind a receipt to its exact execution and recompute both bills before grading."""
+    _check_stop_mode(adverse, intraday_stop)
     check_receipt(result, funded=funded)
     lot = position
-    _execution(lot, result, period, funded, adverse)
+    _execution(lot, result, period, funded, adverse, intraday_stop=intraday_stop)
     terms = lot.terms
     amount = lot.executed_price * lot.shares * Fraction(terms.scale)
     billed = Decimal(amount.numerator) / amount.denominator
@@ -549,7 +553,8 @@ def verify_funded(position, result):
              and position.value == 0 and _same(result.get("held_quantity"), 0)
              and result.get("day") == position._period[position._index - 1].isoformat(),
              "Completed sale retains exposure or has a different settlement date")
-    verify_sale(position._lot, result, position._period, funded=True, adverse=position._adverse)
+    verify_sale(position._lot, result, position._period, funded=True, adverse=position._adverse,
+                intraday_stop=position._intraday_stop)
     _require(position.cost == Fraction(position.buy_gross) + Fraction(position._lot.buy_fee)
              and position.proceeds == (Fraction(position.sale_gross) - Fraction(position.sale_charges)
                                        + Fraction(position.distributions)), "Changed exit cash ledger")

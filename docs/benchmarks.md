@@ -103,6 +103,51 @@ profitable quarter, `net_without_best_quarter` subtracts the strongest
 quarter by sale date and keeps all other fills fixed. A blank means the
 comparison is unavailable.
 
+## What if stops fill at the session low?
+
+Try a separate fictional US example with a July 11 intraday drop and
+an August 8 opening gap. Use a fresh output directory. Both accounts
+sell at the opening price when a stock opens at or below its stop.
+If the stock starts above the stop and reaches it later, one account
+uses the stop price and the other uses the day's low. Both then apply
+slippage and costs. Each account sizes later purchases with its own cash.
+
+```powershell
+$s = stocklab demo --market us --format stop-fills --output stop-demo | ConvertFrom-Json
+$stopInputs = @(
+  "--evidence", $s.evidence, "--as-of", $s.as_of, "--selector", "full",
+  "--book", $s.book, "--study-id", $s.study_id, "--funded-horizons"
+)
+$stops = stocklab replay-horizons @stopInputs --stop-fill-review --benchmark-summary --order-dashboard stop-demo/stops.html | ConvertFrom-Json
+$check = $stops.accounts.cases[0].stop_fill_review
+$check.standard.stop_counts
+if ($check.complete) {
+  $check.bridge.direct.net_change
+  $check.bridge.downstream.net_change
+  $check.net_change
+  $check.max_drawdown_change_pp
+}
+```
+
+In **stop-demo/stops.html**, select the original 15-session account
+and find **Intraday stop fills**. With normal costs, three stops
+triggered below the stop at the open and two triggered intraday.
+The original account closed ten sales. Its net loss grew from
+$2,780.45 to $4,620.18 under the lower fill assumption.
+
+| Costs | Matched intraday stops | Other sales | Total cash change | Deeper drawdown |
+| --- | ---: | ---: | ---: | ---: |
+| Normal | −$1,878.26 | +$38.53 | −$1,839.73 | 1.83 pp |
+| Doubled | −$1,854.06 | +$35.29 | −$1,818.77 | 1.81 pp |
+
+The first column of changes compares sales of equal quantities.
+Other sales include resized, added or displaced purchases. The doubled
+cost account closed eleven sales, so its smaller change reflects a
+different set of trades. The 90-session accounts had no sales and
+no measurable win rate. Daily bars cannot tell us the actual fill.
+See [how stop prices are compared](confirmation.md#compare-stop-execution-prices)
+for the separate adverse scenario and how to handle incomplete accounts.
+
 ## Did higher scores find winners?
 
 Start with `$sample.profit.ranking`. In the fictional example the one winner

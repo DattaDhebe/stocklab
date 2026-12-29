@@ -445,6 +445,18 @@ startup book and evidence. The [fictional benchmark](benchmarks.md)
 shows how to build the inputs. Add `--funded-horizons` at startup to
 include the original funded account for every scenario.
 
+For a [stop execution comparison](benchmarks.md#what-if-stops-fill-at-the-session-low),
+start the server with `--horizon-replay --funded-horizons --stop-fill-review`.
+In `review_benchmarks()`, read `accounts.cases[].stop_fill_review` for
+the original account. In `replay_horizons()`, read `funded.scenarios[]`
+and check `stop_fill_review.original` and `stop_fill_review.confirmed`
+separately for standard stops.
+
+> Keep opening gaps at the opening price. How much cash changed on
+> matched intraday stops? Did later purchases change size or disappear?
+> Show the drawdown change in percentage points at each cost level.
+> If either account is incomplete, explain where the comparison stopped.
+
 > Compare the direction and after-cost profit forecasts with the prior
 > and the always-negative rule. How many winners did each model miss?
 > Show the win rate for completed sales, the interval, missing opening

@@ -134,6 +134,12 @@ fits only after their usual release.
   rules. Check completion before interpreting a return or drawdown.
   `through` is the scheduled endpoint. A report run sooner can still
   be pending. No position is assigned an invented liquidation price.
+- Add `--stop-fill-review` with standard stops to compare
+  [intraday fills](confirmation.md#compare-stop-execution-prices) on the
+  earlier dates. Read `release_review.funded.scenarios[].stop_fill_review`
+  for each standard case. Check `complete` independently for `original`
+  and `confirmed` before reporting changes. The ordinary `funded` results
+  can include later signals and describe a different cash history.
 - With `--profit-review`, the [swing exit comparison](profit_review.md)
   uses the same frozen decisions on each side of the boundary. The
   ordinary reports, including any `--split-on` account cohorts, stay

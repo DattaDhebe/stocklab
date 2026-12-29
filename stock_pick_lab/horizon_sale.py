@@ -35,6 +35,11 @@ def _signed(value):
     return number
 
 
+def _check_stop_mode(adverse, intraday_stop):
+    _require(type(adverse) is bool and type(intraday_stop) is bool and not (adverse and intraday_stop),
+             "Expected mutually exclusive boolean stop stress flags")
+
+
 def _validate(view, row, signal, period, terms, capital, levels):
     _require(isinstance(view, EvidenceMarket) and type(signal) is date and signal in view.sessions,
              "Expected an original signal session in dated evidence")
@@ -69,6 +74,7 @@ class _Position:
         _require(type(opening_cap) is bool, "Expected an explicit opening price flag")
         self.opening_cap = opening_cap
         self.entry_open = self.executed_price = self.exit_reason = None
+        self.stop_bar = None
         self.execution_trace = []
         self.retry_after_receipt = retry_after_receipt
         self.refusal = None
@@ -235,7 +241,19 @@ class _Position:
         self.sale_gross, self.sale_charges = gross, bill.total
         return result
 
-    def try_exit(self, bar, first, final, *, adverse=False, notice_exit=False):
+    def stop_fill(self):
+        """Exact adjusted protection and the original session quote, before slippage."""
+        bar = self.stop_bar
+        _require(bar is not None and bar.key == self.ticker and bar.date.isoformat() == self.result["day"]
+                 and self.exit_reason == "stop" and _valid_ohlc(bar), "Missing stop execution quote")
+        opening, low = Fraction(str(bar.open)), Fraction(str(bar.low))
+        _require(type(self.stop) is Fraction and low <= self.stop and opening < self.target,
+                 "Stop conflicts with the session quote")
+        category = "intraday" if opening > self.stop else "gap" if opening < self.stop else "at_open"
+        return category, self.stop, opening, low
+
+    def try_exit(self, bar, first, final, *, adverse=False, intraday_stop=False, notice_exit=False):
+        _check_stop_mode(adverse, intraday_stop)
         opening, low, high = (Fraction(str(x)) for x in (bar.open, bar.low, bar.high))
         stamp = bar.date.isoformat()
         if notice_exit:
@@ -246,7 +264,8 @@ class _Position:
         elif opening >= self.target:
             raw, reason = self.target, "target"
         elif low <= self.stop:
-            raw, reason = low if adverse else min(opening, self.stop), "stop"
+            use_low = adverse or (intraday_stop and opening > self.stop)
+            raw, reason = low if use_low else min(opening, self.stop), "stop"
         elif high >= self.target:
             raw, reason = self.target, "target"
         elif final:
@@ -291,8 +310,9 @@ class _Position:
             return self.end(blocker if blocker == "target_retry_not_yet_known" else "exit_capacity_or_limit")
         return None
 
-    def session(self, previous, day, first, final, *, adverse=False, notice_exit=False):
+    def session(self, previous, day, first, final, *, adverse=False, intraday_stop=False, notice_exit=False):
         """Consume only this session's observation, inventory and execution capacity."""
+        _check_stop_mode(adverse, intraday_stop)
         self.result["day"] = day.isoformat()
         bar = _bar_at(self.view.series.get(self.ticker, {}), self.ticker, day)
         received = self.view.evidence.received.get(self.ticker, {}).get(day)
@@ -310,7 +330,12 @@ class _Position:
             return self.end("invalid_ohlc")
         elif not _valid_volume(bar.volume):
             return self.end("invalid_volume")
-        return self.try_exit(bar, first, final, adverse=adverse, notice_exit=notice_exit)
+        result = self.try_exit(bar, first, final, adverse=adverse, intraday_stop=intraday_stop, notice_exit=notice_exit)
+        if result is not None and result["status"] == "completed" and result["reason"] == "stop":
+            # The funded position discards its view at this close. Retain only
+            # the frozen bar, independently of the rounded execution attempt.
+            self.stop_bar = bar
+        return result
 
 
 def _sale_request(view, row, signal, period, terms, capital, levels, retry):

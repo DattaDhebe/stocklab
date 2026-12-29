@@ -159,9 +159,9 @@ class HistoricalBenchmarkTests(unittest.TestCase):
         from mcp import ClientSession, StdioServerParameters
         from mcp.client.stdio import stdio_client
 
-        expected = self.case.replay("--funded-horizons", "--benchmark-summary")
+        expected = self.case.replay("--funded-horizons", "--stop-fill-review", "--benchmark-summary")
         params = StdioServerParameters(command=sys.executable, args=[
-            "-B", "-m", "stock_pick_lab", "serve", "--horizon-replay", "--funded-horizons",
+            "-B", "-m", "stock_pick_lab", "serve", "--horizon-replay", "--funded-horizons", "--stop-fill-review",
             *self.case.inputs, "--as-of", self.case.demo["as_of"]])
 
         async def check():
@@ -172,7 +172,8 @@ class HistoricalBenchmarkTests(unittest.TestCase):
                 self.assertFalse(tool.annotations.openWorldHint)
                 self.assertEqual(tool.inputSchema["properties"], {})
                 self.assertIn("cases", tool.outputSchema["required"])
-                for field in ("opening_equity", "carried_sales", "net_without_best_quarter"):
+                for field in ("opening_equity", "carried_sales", "net_without_best_quarter",
+                              "stop_fill_review", "zero_spread", "downstream"):
                     self.assertIn(field, json.dumps(tool.outputSchema))
                 result = await client.call_tool(tool.name, {})
                 self.assertFalse(result.isError)

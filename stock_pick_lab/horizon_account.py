@@ -12,6 +12,7 @@ from .evidence import _require
 from .horizon_account_metrics import concentration, sales_summary
 from .horizon_allocation import allocate
 from .horizon_position import HorizonPosition
+from .horizon_sale import _check_stop_mode
 from .order_review import OrderReview
 from .quantity_metrics import reprice
 from .sale_integrity import check_incomplete, verify_funded
@@ -60,7 +61,8 @@ class Account:
 
     def __init__(self, initial, terms, allocation, adverse, notices, method, detail, *, track=False,
                  quantity_audit=None, openings=None, order_review=False, omission=None, lot_filter=False,
-                 slot_repricing=False, stress_hurdle=False):
+                 slot_repricing=False, stress_hurdle=False, intraday_stop=False):
+        _check_stop_mode(adverse, intraday_stop)
         _require(type(order_review) is bool, "Invalid order review flag")
         _require(type(slot_repricing) is bool, "Invalid shortlist repricing flag")
         _require(type(stress_hurdle) is bool and (not stress_hurdle or (
@@ -81,6 +83,8 @@ class Account:
         self.initial = self.cash = self.equity = self.peak = initial
         self.terms, self.allocation = terms, allocation
         self.adverse, self.notices = adverse, notices
+        self.intraday_stop = intraday_stop
+        self.stop_fills = {}
         self.confirmation = {"confirmed": "score", "refit": "refit", "rsi": "rsi", "feedback": "feedback",
                              "delayed": "delayed", "spaced": "spaced", "gross_fit": "spaced", "stop_fit": "spaced",
                              "deviation": "deviation", "recent": "recent", "quantity": "refit", "breadth": "breadth",
@@ -180,14 +184,16 @@ class Account:
                     self._event(day, lot.row, "entry", signal_date=lot.signal.isoformat(),
                                 quantity=result["quantity"], debit=float(position.cost))
                 if status == "completed":
+                    _require(position._adverse is self.adverse and position._intraday_stop is self.intraday_stop,
+                             "Position stop policy differs from the funded account")
                     sale = lot.sale(result)
+                    key = sale["signal_date"], sale["ticker"], sale["issuer"]
                     if self.terms.multiple == 1 and (
                             self.slot_repricing or self.quantity_audit is not None or self.openings is not None):
                         sale["repriced"] = reprice(position, result, self.terms)
                     if self._slot_sales is not None:
                         # A resized invoice needs the exact turnovers before the
                         # original recurring exit price was rounded for billing.
-                        key = sale["signal_date"], sale["ticker"], sale["issuer"]
                         _require(key not in self._slot_sales, "Duplicate shortlist purchase")
                         slip = Fraction(self.terms.slip)
                         doubled = Fraction(replace(self.terms, multiple=2).slip)
@@ -195,6 +201,9 @@ class Account:
                         raw_sale = position._lot.executed_price * sale["exit_quantity"] * Fraction(self.terms.scale)
                         self._slot_sales[key] = (raw_buy * (1 + doubled), raw_sale * (1 - doubled) / (1 - slip),
                                                  Fraction(position.distributions))
+                    if reason == "stop":
+                        _require(key not in self.stop_fills, "Duplicate funded stop")
+                        self.stop_fills[key] = position._lot.stop_fill()
                     self.sales.append(sale)
                     self.price_returns.append(Decimal(str(result["gross_return"])))
                     self.cash += position.proceeds
@@ -275,7 +284,7 @@ class Account:
             commitment += Fraction(plan["reserved"])
             _require(commitment <= self.cash, "Overcommitted cash")
             position = HorizonPosition(row, day, period, self.terms, plan, row["levels"],
-                                       adverse=self.adverse, opening_cap=self.capped)
+                                       adverse=self.adverse, intraday_stop=self.intraday_stop, opening_cap=self.capped)
             if self.openings is not None:
                 self.openings.reserve(day, row, plan)
             self.lots.append(_Lot(row, plan, day, position))

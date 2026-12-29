@@ -85,7 +85,7 @@ def parser():
                                           "quotes", "risk", "risk-sizing", "risk-trades", "risk-volume",
                                           "risk-correlation", "risk-window", "entry-review", "sales", "forecast-sales", "sale-chain",
                                           "sale-approvals", "minute-panel", "renames", "market-replay",
-                                          "slot-replay", "bonus-replay", "paired-replay", "participation",
+                                          "slot-replay", "bonus-replay", "paired-replay", "participation", "stop-fills",
                                           "ranking", "trial"),
                       default="csv")
     minutes = commands.add_parser("audit-intraday", help="Verify a recorded setup against local minute bars")
@@ -315,6 +315,8 @@ def parser():
             sub.add_argument("--notices", type=Path, help="Optional dated issuer notices for funded accounts")
             sub.add_argument("--allocation", choices=("rank", "skip", "optimize"))
             sub.add_argument("--stop-case", choices=("standard", "adverse"))
+            sub.add_argument("--stop-fill-review", action="store_true",
+                             help="Replay intraday stops at the session low while preserving opening gaps")
             sub.add_argument("--review-delay", choices=("first_close", "second_close"))
             sub.add_argument("--split-on", type=_session_date, help="Start a second signal cohort with fresh cash")
             sub.add_argument("--scenario-grid", action="store_true",
@@ -467,7 +469,7 @@ def run(args):
     if args.command == "demo":
         forecast_demo = args.format in ("forecasts", "funded", "joint", "stop-controls", "horizons",
                                         "horizon-replay", "interrupted", "market-replay", "slot-replay", "bonus-replay",
-                                        "paired-replay", "participation")
+                                        "paired-replay", "participation", "stop-fills")
         if args.compress and not forecast_demo:
             raise ValueError("Use --compress with a forecast book demo")
         if args.format == "trial":
@@ -508,6 +510,7 @@ def run(args):
                                        slot_study=args.format == "slot-replay",
                                        participation=args.format == "participation",
                                        paired=args.format == "paired-replay",
+                                       stop_fills=args.format == "stop-fills",
                                        bonus_replay=args.format == "bonus-replay",
                                        interrupted=args.format == "interrupted", compress=args.compress)
         if args.format == "minute-panel":
@@ -759,9 +762,10 @@ def run(args):
                 from .horizon_funding import FundingOptions
                 funding = FundingOptions(allocation=args.allocation or "rank", stop=args.stop_case or "standard",
                                          review=args.review_delay or "first_close", notices=args.notices,
-                                         split_on=args.split_on, grid=args.scenario_grid)
+                                         split_on=args.split_on, grid=args.scenario_grid,
+                                         stop_fill_review=args.stop_fill_review)
             elif any((args.opening_cap, args.market_filter, args.slot_study, args.scenario_grid, args.notices,
-                      args.allocation, args.review_delay,
+                      args.allocation, args.review_delay, args.stop_fill_review,
                       args.stop_case, args.split_on, args.order_review, args.account_dependence, dashboard)):
                 raise ValueError("Use --funded-horizons with shared account options")
         comparison = None

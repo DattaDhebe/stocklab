@@ -1042,6 +1042,58 @@ The selected account keeps its original quantities. {intro}</p>
 </div>{replay}</div></section>"""
 
 
+_STOP_FILL_STYLE = """
+.stop-fill{margin:16px 0}
+.stop-fill .mark-bars p+.line{margin-top:12px}
+"""
+
+
+def _stop_fill_panel(case, name, currency):
+    if name not in ("original", "confirmed") or "stop_fill_review" not in case:
+        return ""
+    from .stop_fill_review import checked_stop_fill_review
+
+    comparison = checked_stop_fill_review(case)[name]
+    books = (comparison["standard"], comparison["intraday"])
+    counts = [
+        (title, " → ".join(f'{_count(book[key]):,}' for book in books))
+        for title, key in (("Reservations", "reserved"), ("Completed sales", "completed"))
+    ]
+    counts.extend(
+        (title, " → ".join(f'{_count(book["stop_counts"][key]):,}' for book in books))
+        for title, key in (("Opened below stop", "gap"), ("Opened at stop", "at_open"), ("Intraday stops", "intraday"))
+    )
+    result = ('<p class="warning">Comparison incomplete. Counts cover each account’s observed history. '
+              'Both accounts must settle before cash and drawdown changes are available.</p>')
+    if comparison["complete"]:
+        bridge = comparison["bridge"]
+        direct, other = (_net(bridge[key]["net_change"]) for key in ("direct", "downstream"))
+        net = _net(comparison["net_change"])
+        if Fraction(direct) + Fraction(other) != Fraction(net):
+            raise ValueError("Inconsistent stop fill changes")
+        scale = max(abs(Fraction(direct)), abs(Fraction(other))) or 1
+        change = _number(comparison["max_drawdown_change_pp"], signed=True, suffix=" pp")
+        returns = _number(comparison["return_change_pp"], signed=True, suffix=" pp")
+        result = f"""<div class="mark-bars">
+<div class="line"><b>Net cash change · {escape(currency)}</b><b>{_lot_cash(net) if net else 'No change'}</b></div>
+<p>Return change {returns} · Drawdown change {change}</p>
+<div class="line"><span>Matched intraday stops · {bridge["direct"]["count"]:,}</span>
+<b>{_lot_cash(direct)}</b></div>{_mark_axis(direct, scale)}
+<p>Lower fills {bridge["affected"]:,} · Same price {bridge["zero_spread"]:,}</p>
+<div class="line"><span>Other sales</span><b>{_lot_cash(other)}</b></div>{_mark_axis(other, scale)}
+<p>Resized {bridge["resized"]:,} · Removed {bridge["removed"]["count"]:,} · Added {bridge["added"]["count"]:,}</p>
+<p class="hint">Changes use the session low case minus standard. Zero is at the center.
+A positive drawdown change means a deeper loss.</p></div>"""
+    return f"""<section class="stop-fill"><div class="line"><h3>Intraday stop fills</h3>
+<span class="pill">Historical sensitivity</span></div>
+<p>When the price opens above the stop and then reaches it, the replay uses the session low.
+An opening at or below the stop keeps its opening price. Both cases apply slippage afterward.
+Daily bars cannot establish the actual fill.</p>
+<div class="mark-grid"><div><b>Standard stop → Intraday low</b>{_facts(counts)}
+<p class="hint">Matched stops use the same quantity. A lower fill can leave less cash for later reservations
+and change other sales.</p></div>{result}</div></section>"""
+
+
 def _panel(case, name, currency, benchmark, first, preview="", costs="", stress="", proposal=""):
     order, book = case["order_review"][name], case[name]
     if (order["reconciled"] is not True or order["completed"] != book["sales"]["completed"]
@@ -1063,6 +1115,7 @@ def _panel(case, name, currency, benchmark, first, preview="", costs="", stress=
 <div class="line"><h2>{heading}</h2>{badge}</div><p>{escape(span)}</p>{warning}
 <div class="grid">{_flow(order)}{_performance(case, book, benchmark)}</div>
 {_account_calendar(book, currency)}
+{_stop_fill_panel(case, name, currency)}
 {proposal}
 {_market_panel(case, name, currency)}
 {preview}
@@ -2087,6 +2140,14 @@ def _page(report):
     cases = funded["scenarios"]
     if not cases or funded.get("order_review") is not True:
         raise ValueError("Supply a funded order review")
+    stop_fills = "stop_fill_id" in funded
+    if stop_fills:
+        from .horizon_funding import _stop_fill_id
+
+        if _stop_fill_id(cases) != funded["stop_fill_id"]:
+            raise ValueError("Changed account stop comparisons")
+    elif any("stop_fill_review" in case for case in cases):
+        raise ValueError("Unexpected stop fill review")
     names = sorted(cases[0]["order_review"], key=lambda key: key != "original")
     if not names or any(set(case["order_review"]) != set(names) for case in cases):
         raise ValueError("Expected matching accounts in each order review")
@@ -2113,9 +2174,11 @@ def _page(report):
     if any(stress):
         style += _STRESS_STYLE
     calendars = any("calendar" in case[name] for case in cases for name in names)
-    if (calendars or any(proposals) or any(costs)
+    if (calendars or stop_fills or any(proposals) or any(costs)
             or any("affordable_vs_original" in (c.get("slot_marks") or {}) for c in cases)):
         style += _MARK_STYLE
+    if stop_fills:
+        style += _STOP_FILL_STYLE
     if calendars:
         style += _CALENDAR_STYLE
     if any("lot_test" in order for case in cases for order in case["order_review"].values()):
