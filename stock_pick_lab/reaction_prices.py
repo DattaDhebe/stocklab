@@ -53,7 +53,7 @@ def _path(view, ticker, issuer, days):
     index = [_raw_quote(view, view.benchmark, day)[0] for day in days]
     if None in index:
         return "benchmark_unavailable", stock, None
-    return None, stock, _change(index[0].close, index[-1].close)
+    return None, stock, index
 
 
 def _baseline(market, ticker, issuer, published, cache):
@@ -67,7 +67,8 @@ def _baseline(market, ticker, issuer, published, cache):
     for pair in pairwise(market.sessions[max(0, stop - _BASELINE - 1):stop]):
         _, stock, benchmark = _path(prior, ticker, issuer, pair)
         if benchmark is not None:
-            changes.append(abs(_change(stock[0].close, stock[1].close) - benchmark))
+            changes.append(abs(_change(stock[0].close, stock[1].close)
+                               - _change(benchmark[0].close, benchmark[1].close)))
             volumes.append((pair[1], stock[1].volume))
     return changes, volumes
 
@@ -85,6 +86,21 @@ def _relative_volume(view, ticker, first, volumes):
     return float(first.volume / usual) if usual else None
 
 
+def _opening(stock, index):
+    # The gap and the remaining return must use the same prices as the
+    # terminal decision's close comparison, including visible revisions.
+    gap = _change(stock[0].close, stock[1].open)
+    reference_gap = _change(index[0].close, index[1].open)
+    move = _change(stock[1].open, stock[-1].close)
+    reference = _change(index[1].open, index[-1].close)
+    return {
+        "stock_gap_pct": float(gap), "benchmark_gap_pct": float(reference_gap),
+        "gap_excess_pp": float(gap - reference_gap),
+        "stock_from_open_pct": float(move), "benchmark_from_open_pct": float(reference),
+        "open_excess_pp": float(move - reference),
+    }
+
+
 def _window(market, ticker, issuer, start, horizon, cache, withheld):
     end = start + horizon - 1
     item = {
@@ -93,20 +109,23 @@ def _window(market, ticker, issuer, start, horizon, cache, withheld):
         "stock_return_pct": None, "benchmark_return_pct": None, "excess_pp": None,
     }
     if end >= len(_mature_sessions(market)):
-        return item, None, None
+        return item, None, None, None
     if withheld or not start:
         item.update(status="unavailable", reason="disclosure_conflict" if withheld else "missing_previous_close")
-        return item, None, None
+        return item, None, None, None
     view = _view(market, end, cache)
     reason, stock, index = _path(view, ticker, issuer, market.sessions[start - 1:end + 1])
+    opening = None
     if stock is None:
         item.update(status="unavailable", reason=reason)
     else:
         move = _change(stock[0].close, stock[-1].close)
         item.update(status="priced", reason=reason, stock_return_pct=float(move))
         if index is not None:
-            item.update(benchmark_return_pct=float(index), excess_pp=float(move - index))
-    return item, stock, view
+            reference = _change(index[0].close, index[-1].close)
+            item.update(benchmark_return_pct=float(reference), excess_pp=float(move - reference))
+            opening = _opening(stock, index)
+    return item, stock, view, opening
 
 
 def reaction_prices(market: EvidenceMarket, ticker: str, issuer: str, start: int, published: date,
@@ -128,10 +147,11 @@ def reaction_prices(market: EvidenceMarket, ticker: str, issuer: str, start: int
     _require(isinstance(cache, dict), "Expected a session cache")
     changes, volumes = ([], []) if withheld else _baseline(market, ticker, issuer, published, cache)
     usual = float(median(changes)) if len(changes) >= _MINIMUM else None
-    results = {}
+    results, pairs = {}, {}
     gap = intraday = relative = None
     for horizon in _HORIZONS:
-        item, stock, view = _window(market, ticker, issuer, start, horizon, cache, withheld)
+        item, stock, view, opening = _window(market, ticker, issuer, start, horizon, cache, withheld)
+        pairs[str(horizon)] = opening
         results[str(horizon)] = item
         if horizon == 1 and stock is not None:
             gap = float(_change(stock[0].close, stock[1].open))
@@ -139,6 +159,6 @@ def reaction_prices(market: EvidenceMarket, ticker: str, issuer: str, start: int
             if usual is not None:
                 relative = _relative_volume(view, ticker, stock[1], volumes)
     return {
-        "horizons": results, "opening_gap_pct": gap, "open_to_close_pct": intraday,
+        "horizons": results, "opening_pairs": pairs, "opening_gap_pct": gap, "open_to_close_pct": intraday,
         "usual_abs_excess_pp": usual, "relative_volume": relative, "baseline_pairs": len(changes),
     }

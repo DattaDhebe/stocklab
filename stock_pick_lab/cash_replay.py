@@ -8,7 +8,7 @@ from itertools import pairwise
 
 from .arithmetic import research_arithmetic
 from .cash_fit import CashFit, Inputs
-from .cash_metrics import CashMetrics
+from .cash_metrics import CashMetrics, error_summary
 from .cash_ordering import CashOrdering, checked_ordering
 from .data import _valid_ohlc, _valid_volume
 from .economics import _GAP, _bar_at, _decimal, _mature_sessions
@@ -318,11 +318,7 @@ def compare_cash(market, history, terms, panel, start, split, calendar, lengths,
 
 
 def _errors(top):
-    return {
-        **{key: top[key] for key in ("positive_quantity", "scored", "scored_dates", "missing_forecast",
-                                     "missing_outcome", "mse_change")},
-        "date_rmse": {k: v["date_rmse"] for k, v in top["models"].items()},
-    }
+    return {**error_summary(top), "mse_change": top["mse_change"]}
 
 
 def _summary_case(name, period, cost, window, challenger):

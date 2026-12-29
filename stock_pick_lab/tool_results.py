@@ -923,14 +923,74 @@ class PaperSales(_Report):
     trading_authority: Literal[False]
 
 
+class OpeningPair(_Fields):
+    stock_gap_pct: float
+    benchmark_gap_pct: float
+    gap_excess_pp: float
+    stock_from_open_pct: float
+    benchmark_from_open_pct: float
+    open_excess_pp: float
+
+
+class ReactionGroup(_Fields):
+    start: str
+    ticker: str
+    issuer: str
+    opening_pairs: dict[str, OpeningPair | None]
+
+
+class OpeningComparison(_Fields):
+    issuers: int
+    start_dates: int
+    median_gap_excess_pp: float | None
+    median_open_excess_pp: float | None
+    beat_on_gap: int
+    beat_from_open: int
+    gained_lead: int
+    lost_lead: int
+
+
+class ReactionHorizon(_Fields):
+    priced: int
+    pending: int
+    unavailable: int
+    paired: int
+    beat_benchmark: int
+    median_excess_pp: float | None
+    opening_comparison: OpeningComparison
+
+    @model_validator(mode="after")
+    def reconcile(self):
+        pair = self.opening_comparison
+        n, prior = self.paired, self.beat_benchmark
+        if not (0 <= prior <= n <= self.priced and 0 <= pair.beat_on_gap <= n
+                and 0 <= pair.lost_lead <= prior and 0 <= pair.gained_lead <= n - prior
+                and prior + pair.gained_lead - pair.lost_lead == pair.beat_from_open
+                and all(int(n > 0) <= count <= n for count in (pair.issuers, pair.start_dates))
+                and all((v is None) == (n == 0) for v in
+                        (self.median_excess_pp, pair.median_gap_excess_pp, pair.median_open_excess_pp))):
+            raise ValueError("Inconsistent counts or medians in opening comparison")
+        return self
+
+
+class ReactionSubset(_Fields):
+    groups: int
+    horizons: dict[str, ReactionHorizon]
+
+
+class ReactionSpacing(_Fields):
+    kept: ReactionSubset
+    excluded: ReactionSubset
+
+
 class ReactionSample(_Fields):
     reports: int
     groups: int
     before_calendar: int
     awaiting_start: int
-    spacing: dict
+    spacing: dict[str, ReactionSpacing]
     follow_ups: dict
-    details: list[dict]
+    details: list[ReactionGroup]
     details_omitted: int
     detail_digest: str
 
@@ -1725,7 +1785,19 @@ class ObservedCashSales(_Fields):
     wilson_95_pct: list[float] | None
 
 
-class CashCase(_Fields):
+class CashErrors(_Fields):
+    positive_quantity: int
+    scored: int
+    scored_dates: int
+    multi_order_dates: int
+    missing_forecast: int
+    missing_outcome: int
+    date_rmse: dict[str, float | None]
+    level_rmse: dict[str, float | None]
+    within_date_rmse: dict[str, float | None]
+
+
+class CashCase(CashErrors):
     horizon: Literal["swing", "positional"]
     period: Literal["released", "later"]
     cost: Literal["normal", "doubled"]
@@ -1733,12 +1805,6 @@ class CashCase(_Fields):
     states: dict[str, int]
     mature_dates: int
     incomplete: bool
-    positive_quantity: int
-    scored: int
-    scored_dates: int
-    missing_forecast: int
-    missing_outcome: int
-    date_rmse: dict[str, float | None]
     mse_change: dict
     changes: dict
     observed_sales: dict[str, ObservedCashSales]
@@ -1761,7 +1827,13 @@ class CashRankModel(CashRankScore):
     missed_winners: int
 
 
+class CommonCashErrors(_Fields):
+    normal: CashErrors
+    doubled: CashErrors
+
+
 class CashRanking(_Fields):
+    common_errors: CommonCashErrors
     mature_dates: int
     empty_dates: int
     unscored_dates: int

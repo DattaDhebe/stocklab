@@ -338,6 +338,13 @@ evidence and `--reactions --reaction-limit 10`. This enables
 `review_reactions()`. The limit applies separately to each source and
 clock. The aggregate results include every group.
 
+> For each clock and source show how often the stock beat the benchmark
+> from the previous close and from the first opening. Use the same
+> one-, three- or five-session spacing as the horizon. In
+> `opening_comparison`, count lost and gained leads. Include the
+> number of paired groups, issuers and opening dates. Keep unavailable
+> prices and pending sessions visible.
+
 > Which news items and filings were available before the move? Compare
 > publication with receipt and review time. Show first-session excess
 > returns, the price gap and relative volume. Recheck the five-session
@@ -527,6 +534,10 @@ Ask for `review_cash_forecasts()` first. It returns the same eight cases
 as `--cash-summary`. Match `review_id` before opening the full report.
 Each horizon also includes a [ranking comparison](two_stage_cash.md#when-a-better-ranking-keeps-the-same-leader)
 across both costs. Try these prompts in the two-stage example.
+
+> Under each period's `common_errors`, did the model improve its estimate
+> of the daily average or its estimates of differences between stocks?
+> Show the count of dates with multiple scores under each cost schedule.
 
 > Compare `swing.ordering.released` with `swing.ordering.later`. How
 > many dates had both a known winner and a known nonwinner? How often

@@ -40,6 +40,19 @@ def _report(challenger):
 
 
 class CashOrderingChartTests(unittest.TestCase):
+    def test_error_components_keep_support_visible_even_without_mixed_winners(self):
+        report = _report("two_stage")
+        html, _ = _cash_chart(report, "USD", "two_stage")
+        text = " ".join(" ".join(_Page(html).text).split())
+        for label in ("Cash forecast errors", "Daily average", "Within date",
+                      "3/4 orders scored", "Dates with multiple scores 0 of 1",
+                      "No same-day comparison", "Doubled costs"):
+            self.assertIn(label, text)
+        later = report["two_stage_cash"]["swing"]["later"]["ordering"]
+        later["common_errors"]["doubled"]["within_date_rmse"]["direct"] = 12.
+        with self.assertRaisesRegex(ValueError, "cash errors"):
+            _cash_chart(report, "USD", "two_stage")
+
     def test_legacy_reports_are_unchanged_and_partial_comparisons_fail(self):
         report = {"participation_cash": _comparison()}
         html, _ = _cash_chart(report, "USD", "participation")

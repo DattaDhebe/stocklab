@@ -1916,6 +1916,27 @@ def _cash_order_scores(row, *, difference=False):
     return display(row["within_date_auc"]), possible
 
 
+def _cash_errors(common, challenger, label):
+    output = []
+    for cost, title in (("normal", "Normal costs"), ("doubled", "Doubled costs")):
+        row = common[cost]
+        output.append(f"""<p><b>{title}</b> · {row["scored"]:,}/{row["positive_quantity"]:,} orders scored
+<br>Dates with multiple scores {row["multi_order_dates"]:,} of {row["scored_dates"]:,}
+<br>Missing forecasts {row["missing_forecast"]:,} · Missing outcomes {row["missing_outcome"]:,}</p>""")
+        if row["scored"]:
+            for name, key in (("Direct", "direct"), (label, challenger)):
+                output.append(f"""<b>{name}</b>""")
+                output.append(_facts([(title, _number(row[metric][key])) for title, metric in
+                                      (("Total", "date_rmse"), ("Daily average", "level_rmse"),
+                                       ("Within date", "within_date_rmse"))]))
+            if not row["multi_order_dates"]:
+                output.append("<p>No same-day comparison. A single order contributes zero within its date.</p>")
+    return f"""<details><summary>Cash forecast errors</summary>
+<p>Root mean squared error on the pool sized at both costs. A lower daily average error can hide
+worse differences between stocks. Add the squared components to get the squared total.
+Each date with a known forecast and outcome gets equal weight.</p>{''.join(output)}</details>"""
+
+
 def _cash_order_window(title, window, challenger, label):
     from .cash_ordering import checked_ordering
 
@@ -1929,8 +1950,9 @@ def _cash_order_window(title, window, challenger, label):
                f'No scored dates · {count("mature_dates", "mature date")}')
     head = f"""<div class="period"><div class="line"><h5>{title}</h5><b>{support}</b></div>
 <p>Empty dates {row["empty_dates"]:,} · Dates missing forecasts {row["unscored_dates"]:,}</p>"""
+    errors = _cash_errors(row["common_errors"], challenger, label)
     if not scored:
-        return head + '<p>Within-date AUC unavailable</p></div>'
+        return head + '<p>Within-date AUC unavailable</p>' + errors + '</div>'
 
     models = []
     for name, key in (("Direct", "direct"), (label, challenger)):
@@ -1948,7 +1970,8 @@ def _cash_order_window(title, window, challenger, label):
 · {row["unknown"]:,} unknown<br>Mixed dates · {row["mixed_dates"]:,} observed · {row["possible_mixed_dates"]:,} possible</p>
 {''.join(models)}
 <div class="line change"><b>Difference {difference}</b><span>Possible {limits}</span></div>
-<p>Leader changed on {row["changed_leader_dates"]:,} of {count("scored_dates", "scored date")}.</p></div>"""
+<p>Leader changed on {row["changed_leader_dates"]:,} of {count("scored_dates", "scored date")}.</p>
+{errors}</div>"""
 
 
 def _cash_order_chart(review, challenger, label):

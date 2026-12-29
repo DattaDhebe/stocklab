@@ -24,7 +24,8 @@ _VERSION = rf"{_PART}\.{_PART}\.{_PART}(?:(?:a|b|rc){_PART})?(?:\.post{_PART})?(
 _AUXILIARY = {
     "__main__", "choice_dashboard", "collection", "dashboard", "dashboard_chart", "exposure", "forecast_capacity", "levels",
     "model_check", "order_dashboard", "paired_dashboard", "pick_affordability", "pick_dashboard", "picks",
-    "ranking_dashboard", "release", "server", "setup", "stop_demo", "tool_results", "trial_dashboard",
+    "ranking_dashboard", "reaction_dashboard", "release", "server", "setup", "stop_demo", "tool_results",
+    "trial_dashboard",
 }
 _REQUIRED_METADATA = ("METADATA", "WHEEL", "RECORD")
 _OPTIONAL_METADATA = ("licenses/LICENSE", "LICENSE", "entry_points.txt", "top_level.txt")

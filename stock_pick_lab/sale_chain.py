@@ -159,12 +159,14 @@ def reconcile_chain(market, source, lots, *, settled):
     opened = {lot["id"]: lot for _, _, lot in lots}
     closed = {lot["id"]: lot for _, last, lot in lots if last}
     fills, repeated_fills, extra_fills, claims = _inventory(source, "executions", cutoff, closed)
-    # Check every visible position before reducing the receipts by lot. A
-    # repeated holding must not mask a linked execution by appearing last.
-    executed_positions = {
-        row["lot_id"] for row in source["positions"]
-        if isinstance(row, dict) and isinstance(row.get("id"), str) and isinstance(row.get("lot_id"), str)
+    # A restored position can retain the original purchase under a different
+    # lot ID. Follow every visible holding named by an execution before reducing
+    # duplicates. These links can dispute an open lot but cannot certify a sale.
+    execution_links = claims.keys() | {
+        key for row in source["positions"]
+        if isinstance(row, dict) and isinstance(row.get("id"), str)
         and ("position_id", row["id"]) in claims and _clock(row.get("received_at")) <= cutoff
+        for key in _keys(row, False)
     }
     holds, repeated_holds, extra_holds, _ = _inventory(source, "positions", cutoff, opened)
     counts = Counter(key for _, _, lot in lots for key in _lot_keys(lot))
@@ -190,8 +192,9 @@ def reconcile_chain(market, source, lots, *, settled):
         buy = lot["entry"]
         if code in issues:
             conflicts[code] = issues.pop(code)
-        elif (code in executed_positions or ("lot_id", code) in claims or ("entry_id", buy["id"]) in claims
-              or ("opened_at", lot["ticker"], _clock(buy["received_at"])) in claims):
+        elif (("lot_id", code) in execution_links or ("entry_id", buy["id"]) in execution_links
+              or ("opened_at", lot["ticker"], _clock(buy["received_at"])) in execution_links
+              or ("entry_at", lot["ticker"], _clock(buy["filled_at"])) in execution_links):
             conflicts[code] = "execution_without_exit"
     disputes = Counter(item["purchase_conflict"] for item in details.values() if "purchase_conflict" in item)
     return issues | conflicts, details, {

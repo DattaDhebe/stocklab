@@ -3,8 +3,8 @@
 from calendar import isleap
 from datetime import date, timedelta
 
-from .calendar_receipts import document_receipts
-from .evidence import _clock, _day, _require
+from .calendar_receipts import _identifier, document_receipts
+from .evidence import _clock, _day, _on_local_day, _require
 from .validation import _digest
 
 
@@ -34,7 +34,64 @@ def _annual(row):
     return candidates | special, pending
 
 
-def _tables(sheet, receipts):
+def _hours(row, day, zone):
+    classes = row["closes"]
+    _require(type(classes) is dict and 1 <= len(classes) <= 96, "Expected continuous closing hours by class")
+    opened, ready = (_clock(row[k], zone=zone) for k in ("open", "history_ready_at"))
+    closes = tuple(sorted((_identifier(k), _clock(v, zone=zone)) for k, v in classes.items()))
+    try:
+        _require(all(opened < end <= ready for _, end in closes) and _on_local_day(opened, ready, day, zone),
+                 "Check special opening, class closes and daily history time on the local date")
+    except OverflowError:
+        raise ValueError("Special session outside the local calendar") from None
+    return opened, closes, ready
+
+
+def _hours_report(day, claims, session, zone):
+    if len(claims) != 1:
+        return {"date": str(day), "status": "disputed" if claims else "missing"}
+    opened, classes, ready = next(iter(claims))
+    times = [end for _, end in classes]
+    # A shorter class cannot establish the end of the whole session.
+    status = "outside_calendar"
+    if session is not None:
+        agrees = (session.opening == opened and session.close == max(times) and session.decision >= ready
+                  and session.history_ready_at in (None, ready))
+        status = "matched" if agrees else "schedule_mismatch"
+
+    def local(instant):
+        return instant.astimezone(zone).isoformat()
+
+    return {"date": str(day), "status": status, "classes": len(times), "open_local": local(opened),
+            "earliest_close_local": local(min(times)), "latest_close_local": local(max(times)),
+            "history_ready_local": local(ready)}
+
+
+def _specials(rows, citation, years, terms, editions, calendar, zone):
+    _require(type(rows) is list and len(rows) <= 366, "Expected a list of special hours")
+    notices = {_date(d): {} for year in terms.values() for d in year["special"]}
+    normalized = []
+    for row in rows:
+        digest = citation(row, {"source_id", "date", "open", "closes", "history_ready_at"})
+        day = _date(row["date"])
+        _require(day in notices and digest not in editions[day.year] and digest not in notices[day],
+                 "Use a separate cited hours notice for a declared special date")
+        notices[day][digest] = _hours(row, day, zone)
+        opened, classes, ready = notices[day][digest]
+        normalized.append((str(day), row["source_id"], opened.isoformat(),
+                           [(name, end.isoformat()) for name, end in classes], ready.isoformat()))
+    summaries = []
+    for day, claims in sorted(notices.items()):
+        summary = _hours_report(day, set(claims.values()), calendar.get(day), zone)
+        summaries.append(summary)
+        if summary["status"] not in ("matched", "outside_calendar"):
+            candidates, pending = years[day.year]
+            candidates.remove(day)
+            pending.add(day)
+    return summaries, sorted(normalized)
+
+
+def _tables(sheet, receipts, calendar, zone):
     notices, trades = sheet["years"], sheet["trade_dates"]
     _require(type(notices) is list and 1 <= len(notices) <= 96
              and type(trades) is list and len(trades) <= 366, "Expected annual notices and trade tables")
@@ -72,8 +129,12 @@ def _tables(sheet, receipts):
         _require(not any(start <= d <= end for d in pending)
                  and days == {d for d in candidates if start <= d <= end}, "Trade dates disagree with annual notice")
         checked.update(days)
+    # A confirmed trade date alone cannot settle missing or disputed hours.
+    hours = None
+    if sheet["version"] == 2:
+        hours = _specials(sheet["special_hours"], citation, years, terms, editions, calendar, zone)
     _require(cited == documents.keys(), "Uncited calendar document")
-    return years, checked
+    return years, checked, hours
 
 
 def _check_history(calendar, cutoff, receipts):
@@ -105,15 +166,18 @@ def _extension(last, years, required):
 def reconcile(sheet, evidence, report):
     """Compare supplied sessions first. Only project new dates beyond their end."""
     keys = {"version", "exchange", "timezone", "calendar_id", "assembled_at", "documents", "years", "trade_dates"}
+    if type(sheet) is dict and sheet.get("version") == 2:
+        keys.add("special_hours")
     _require(type(sheet) is dict and sheet.keys() == keys and type(sheet["version"]) is int
-             and sheet["version"] == 1 and all(sheet[k] == report[k] for k in ("exchange", "timezone", "calendar_id")),
-             "Expected a version 1 worksheet for this venue, time zone and calendar")
+             and sheet["version"] in (1, 2)
+             and all(sheet[k] == report[k] for k in ("exchange", "timezone", "calendar_id")),
+             "Expected a version 1 or 2 worksheet for this venue, time zone and calendar")
     assembled = _clock(sheet["assembled_at"])
     _require(assembled <= evidence.cutoff, "Worksheet assembled after the decision")
     receipts = document_receipts(sheet["documents"], assembled)
     calendar = evidence._source.calendar
     _check_history(calendar, evidence.cutoff, receipts)
-    years, checked = _tables(sheet, receipts)
+    years, checked, hours = _tables(sheet, receipts, calendar, evidence._source.zone)
     first, last = next(iter(calendar)), next(reversed(calendar))
     summaries, missing, extra, unresolved = [], [], [], []
     supplied = {}
@@ -138,7 +202,9 @@ def reconcile(sheet, evidence, report):
     normalized = dict(sheet, assembled_at=assembled.isoformat(), documents=receipts,
                       years=sorted(sheet["years"], key=lambda r: (r["year"], r["source_id"])),
                       trade_dates=sorted(sheet["trade_dates"], key=lambda r: (r["from"], r["through"], r["source_id"])))
-    return {
+    if hours is not None:
+        normalized["special_hours"] = hours[1]
+    result = {
         "status": "conflict" if conflict else "review_required",
         "planning_only": True, "verified_calendar": False, "trading_authority": False,
         "digest": _digest([report["calendar_digest"], normalized]), "years": summaries,
@@ -153,3 +219,9 @@ def reconcile(sheet, evidence, report):
         "limitations": ["Only supplied annual declarations and trade dates are compared.",
                         "Candidate dates have no hours and cannot create sessions or extend a review."],
     }
+    if hours is not None:
+        result["special_hours"] = hours[0]
+        result["limitations"] = ["Only supplied declarations, trade dates and special hours are compared.",
+                                 "Class cutoffs do not establish eligibility or delivery.",
+                                 "Hours in a notice cannot create a session or extend a review."]
+    return result

@@ -15,6 +15,8 @@ from .validation import paired_uncertainty
 _CONTROLS = ("zero", "mean", "conditional", "direct")
 _STATES = ("unallocated", "unfilled", "unresolved", "completed")
 _SCORED = ("completed", "unfilled")
+_SUPPORT = ("positive_quantity", "scored", "scored_dates", "multi_order_dates", "missing_forecast", "missing_outcome")
+_ERRORS = ("date_rmse", "level_rmse", "within_date_rmse")
 
 
 class _Order(NamedTuple):
@@ -70,6 +72,12 @@ def _rmse(squared, n):
     return _value((Decimal(squared.numerator) / (squared.denominator * n)).sqrt())
 
 
+def error_summary(scores):
+    """Keep the denominators next to the date-weighted errors for every model."""
+    return {**{key: scores[key] for key in _SUPPORT},
+            **{key: {name: values[key] for name, values in scores["models"].items()} for key in _ERRORS}}
+
+
 class _Scores:
     def __init__(self, challenger):
         self.challenger = challenger
@@ -77,11 +85,13 @@ class _Scores:
         self.bias = Counter()
         self.squared = Counter()
         self.date_mse = Counter()
+        self.level_mse = Counter()
+        self.within_mse = Counter()
         self.scored = Counter()
         self.contributions = Counter()
 
     def add(self, orders):
-        n, squares, change = 0, Counter(), Counter()
+        n, sums, squares, change = 0, Counter(), Counter(), Counter()
         for order in orders:
             self.counts["orders"] += 1
             self.counts[order.status] += 1
@@ -97,6 +107,7 @@ class _Scores:
             for name, forecast in order.forecasts.items():
                 error = forecast - order.cash
                 squared = error * error
+                sums[name] += error
                 self.bias[name] += error
                 squares[name] += squared
                 if name == self.challenger:
@@ -106,15 +117,25 @@ class _Scores:
         if n:
             self.counts["scored"] += n
             self.counts["scored_dates"] += 1
+            self.counts["multi_order_dates"] += n > 1
             # Use all scored orders that day, including the other disposition.
             for state, difference in change.items():
                 self.contributions[state] += difference / n
             for name, squared in squares.items():
+                # The mean squared deviation is E[e²] - E[e]². Subtract
+                # exact fractions before any rounding. A singleton contributes
+                # zero deviation but keeps its full date weight in both terms.
+                level = (sums[name] / n) ** 2
+                self.level_mse[name] += level
+                self.within_mse[name] += squared / n - level
                 self.squared[name] += squared
                 self.date_mse[name] += squared / n
 
     def report(self):
         n, dates = self.counts["scored"], self.counts["scored_dates"]
+        models = (*_CONTROLS, self.challenger)
+        _require(all(0 <= self.level_mse[k] <= self.date_mse[k] == self.level_mse[k] + self.within_mse[k]
+                     for k in models), "Inconsistent daily cash errors")
         parts = {k: self.contributions[k] for k in _SCORED}
         total = self.date_mse[self.challenger] - self.date_mse["direct"]
         _require(sum(parts.values()) == total and sum(self.scored[k] for k in _SCORED) == n
@@ -122,14 +143,15 @@ class _Scores:
                  "Inconsistent paired cash error contributions")
         change = {k: _value(value / dates) if dates else None for k, value in {**parts, "total": total}.items()}
         change["scored"] = {k: self.scored[k] for k in _SCORED}
-        keys = ("orders", "positive_quantity", *_STATES, "missing_forecast", "missing_outcome",
-                "scored", "scored_dates")
+        keys = ("orders", *_STATES, *_SUPPORT)
         return {**{key: self.counts[key] for key in keys},
                 "mse_change": change,
                 "models": {name: {"date_rmse": _rmse(self.date_mse[name], dates),
+                                  "level_rmse": _rmse(self.level_mse[name], dates),
+                                  "within_date_rmse": _rmse(self.within_mse[name], dates),
                                   "order_rmse": _rmse(self.squared[name], n),
                                   "bias": _value(self.bias[name] / n) if n else None}
-                           for name in (*_CONTROLS, self.challenger)}}
+                           for name in models}}
 
 
 class _List:

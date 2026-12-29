@@ -4,8 +4,9 @@ from collections import Counter
 from datetime import date
 from fractions import Fraction
 from itertools import accumulate, groupby
+from math import hypot, isclose, isfinite
 
-from .cash_metrics import _orders
+from .cash_metrics import _CONTROLS, _ERRORS, _SUPPORT, _orders, _Scores, error_summary
 from .evidence import _require
 
 _COUNTS = ("mature_dates", "empty_dates", "unscored_dates", "scored_dates", "mixed_dates",
@@ -84,6 +85,7 @@ class CashOrdering:
         self.counts = Counter()
         self.choices = {name: Counter() for name in ("direct", challenger)}
         self.scores = {name: _Comparison() for name in (*self.choices, "difference")}
+        self.common = {cost: _Scores(challenger) for cost in ("normal", "doubled")}
 
     def add(self, day, normal, doubled):
         _require(type(day) is date and (self.last is None or day > self.last), "Expected ordered ranking dates")
@@ -97,6 +99,10 @@ class CashOrdering:
         if not common:
             self.counts["empty_dates"] += 1
             return
+        # Freeze membership at sizing. Each cost scores its own observed
+        # outcomes even when the other cost cannot supply a full ranking.
+        self.common["normal"].add(a[t] for t in common)
+        self.common["doubled"].add(b[t] for t in common)
         if any(a[t].forecasts is None or b[t].forecasts is None for t in common):
             self.counts["unscored_dates"] += 1
             return
@@ -132,6 +138,7 @@ class CashOrdering:
 
     def report(self):
         data = {k: self.counts[k] for k in _COUNTS}
+        data["common_errors"] = {cost: error_summary(stats.report()) for cost, stats in self.common.items()}
         for name, comparison in self.scores.items():
             data[name] = comparison.report()
             if name in self.choices:
@@ -142,6 +149,54 @@ class CashOrdering:
 def _counts(data, keys):
     _require(isinstance(data, dict) and all(type(data.get(k)) is int and data[k] >= 0 for k in keys),
              "Invalid cash ranking counts")
+
+
+def _check_errors(item, pool, challenger, nonempty):
+    _counts(item, _SUPPORT)
+    _require(set(item) == {*_SUPPORT, *_ERRORS}, "Unexpected cash error fields")
+    total, scored, days, multi, _, _ = (item[key] for key in _SUPPORT)
+
+    # Missing predictions and missing outcomes may overlap. Reconcile the
+    # four disjoint groups against the full pool, including excluded rows.
+    def groups(data):
+        n, paired, _, _, absent, pending = (data[k] for k in _SUPPORT)
+        both = paired + absent + pending - n
+        return paired, absent - both, pending - both, both
+
+    _require(nonempty <= total and bool(days) == bool(scored) and nonempty - days <= total - scored
+             and multi <= days <= min(nonempty, pool["scored_dates"])
+             and multi <= pool["multi_order_dates"] and days + multi <= scored and (multi or days == scored)
+             and all(0 <= part <= whole for part, whole in zip(groups(item), groups(pool), strict=True)),
+             "Inconsistent common cash coverage")
+    models = {*_CONTROLS, challenger}
+    _require(all(isinstance(item[k], dict) and set(item[k]) == models for k in _ERRORS),
+             "Unexpected cash error models")
+    for name in models:
+        values = [item[k][name] for k in _ERRORS]
+        if not days:
+            _require(all(v is None for v in values), "Unexpected errors without cash scores")
+            continue
+        overall, level, within = values
+        _require(all(type(v) is float and isfinite(v) and v >= 0 for v in values)
+                 and (multi or within == 0) and isclose(overall, hypot(level, within), rel_tol=1e-14),
+                 "Inconsistent daily cash errors")
+    if total == pool["positive_quantity"]:
+        _require(item == error_summary(pool), "Common cash errors disagree with identical pool")
+
+
+def _check_common(row, pools, challenger):
+    common = row["common_errors"]
+    _require(isinstance(common, dict) and set(common) == {"normal", "doubled"}, "Expected both cash error reports")
+    a, b = common["normal"], common["doubled"]
+    for item, pool in zip((a, b), pools, strict=True):
+        _check_errors(item, pool, challenger, row["mature_dates"] - row["empty_dates"])
+    unranked = a["positive_quantity"] - row["orders"]
+    _require(a["positive_quantity"] == b["positive_quantity"]
+             and bool(unranked) == bool(row["unscored_dates"])
+             and row["unscored_dates"] <= min(unranked, a["missing_forecast"] + b["missing_forecast"])
+             and max(a["missing_forecast"], b["missing_forecast"]) <= unranked
+             and row["unknown"] <= a["missing_outcome"] + b["missing_outcome"],
+             "Common cash errors disagree with ranking coverage")
 
 
 def checked_ordering(window, challenger):
@@ -162,7 +217,9 @@ def checked_ordering(window, challenger):
              and unknown <= sum(p["missing_outcome"] for p in pools)
              and row["unscored_dates"] <= sum(p["missing_forecast"] for p in pools),
              "Ranking coverage exceeds the cash pool")
-    _require(set(row) == {*_COUNTS, "direct", challenger, "difference"}, "Unexpected cash ranking fields")
+    _require(set(row) == {*_COUNTS, "direct", challenger, "difference", "common_errors"},
+             "Unexpected cash ranking fields")
+    _check_common(row, pools, challenger)
     for name in ("direct", challenger, "difference"):
         item = row[name]
         keys = () if name == "difference" else _CHOICES

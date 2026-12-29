@@ -315,7 +315,8 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
         def review_reactions() -> schema.Reactions:
             """Compare publication and first availability of local filings and news.
 
-            Inspect missing prices and pending sessions. Use follow_ups for later news,
+            Compare paired previous-close and first-open excess in opening_comparison
+            under each spacing horizon. Check missing prices and pending sessions. Use follow_ups for later news,
             single-report groups and issuer concentration. Never attribute a move to a headline.
             """
             return saved_reactions
@@ -386,7 +387,8 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
                 """Compare historical cash forecast error and results of positive selections.
 
                 Inspect both periods at each cost. Read checks.missing before interpreting a pass.
-                Compare each horizon's ordering by period. Check mixed dates, unknowns and how often
+                Use ordering.common_errors at each cost for daily average and within-date error.
+                Check multi_order_dates before comparing stocks. Check mixed dates, unknowns and how often
                 each model had multiple positive candidates before interpreting a ranking advantage.
                 Compare shared, added and removed orders with the paired cash difference. Observed sales
                 omit missing exits. No funded returns, verified accuracy or current recommendations.

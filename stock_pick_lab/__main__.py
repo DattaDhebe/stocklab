@@ -246,6 +246,9 @@ def parser():
             sub.add_argument("--trial-manifest", type=Path, help="Preload a separate frozen probability trial")
         if name in {"review-reactions", "serve"}:
             sub.add_argument("--reaction-limit", type=int, help="Latest 0 to 100 groups per sample (default 20)")
+        if name == "review-reactions":
+            sub.add_argument("--reaction-dashboard", type=Path, metavar="FILE.html",
+                             help="Write a new offline comparison of close and opening returns")
         if name in {"review-sales", "serve"}:
             sub.add_argument("--paper-sales", type=Path, required=name == "review-sales",
                              help="Local book of simulated fill receipts")
@@ -455,7 +458,8 @@ def parser():
 
 
 def run(args):
-    for name in ("output", "checkpoint", "pick_dashboard", "order_dashboard", "ranking_dashboard", "trial_dashboard"):
+    for name in ("output", "checkpoint", "pick_dashboard", "order_dashboard", "ranking_dashboard",
+                 "trial_dashboard", "reaction_dashboard"):
         if (output := getattr(args, name, None)) is not None:
             _outside_forecast_book(output)
     if args.command == "prepare-forecasts":
@@ -701,6 +705,9 @@ def run(args):
         from .reactions import review_reactions
         reactions = review_reactions(market, detail_limit=20 if args.reaction_limit is None else args.reaction_limit)
         if args.command == "review-reactions":
+            if args.reaction_dashboard is not None:
+                from .reaction_dashboard import write_reaction_dashboard
+                write_reaction_dashboard(reactions, args.reaction_dashboard)
             return reactions
     elif args.command == "serve" and args.reaction_limit is not None:
         raise ValueError("Enable --reactions to specify a reaction limit")

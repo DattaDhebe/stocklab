@@ -138,6 +138,30 @@ def _median(values):
     return median(values) if values else None
 
 
+def _opening_summary(rows, key):
+    gaps, moves, issuers, starts = [], [], set(), set()
+    gained = lost = 0
+    for row in rows:
+        previous = row["horizons"][key]["excess_pp"]
+        pair = row["opening_pairs"][key]
+        _require((previous is None) == (pair is None), "Unpaired disclosure response")
+        if pair is None:
+            continue
+        move = pair["open_excess_pp"]
+        gaps.append(pair["gap_excess_pp"])
+        moves.append(move)
+        issuers.add(row["issuer"])
+        starts.add(row["start"])
+        lost += previous > 0 >= move
+        gained += move > 0 >= previous
+    return {
+        "issuers": len(issuers), "start_dates": len(starts),
+        "median_gap_excess_pp": _median(gaps), "median_open_excess_pp": _median(moves),
+        "beat_on_gap": sum(v > 0 for v in gaps), "beat_from_open": sum(v > 0 for v in moves),
+        "gained_lead": gained, "lost_lead": lost,
+    }
+
+
 def _summary(rows):
     horizons = {}
     for width in _WINDOWS:
@@ -152,6 +176,7 @@ def _summary(rows):
             "median_return_pct": _median(prices), "paired": len(excess),
             "beat_benchmark": sum(x > 0 for x in excess), "median_excess_pp": _median(excess),
             "median_abs_excess_pp": _median([abs(x) for x in excess]),
+            "opening_comparison": _opening_summary(rows, str(width)),
         }
     comparisons = [r["larger_than_usual"] for r in rows if r["larger_than_usual"] is not None]
     multiples = [r["relative_volume"] for r in rows if r["relative_volume"] is not None]
@@ -223,10 +248,8 @@ def review_reactions(market: EvidenceMarket, *, detail_limit: int = 20) -> dict:
             kind: _sample(market, [r[1:] for r in records if r[0] == kind], clock, detail_limit, cache, timeline, kind)
             for kind in ("filings", "sentiment")
         }
-    identity = _digest([pin, context["input_id"], counts,
-                        {clock: {k: v["detail_digest"] for k, v in data.items()} for clock, data in samples.items()}])
-    return {
-        "kind": "disclosure_reactions", "review_id": identity, "implementation": pin, "context": context,
+    report = {
+        "kind": "disclosure_reactions", "implementation": pin, "context": context,
         "claims": counts, **samples, "verified_accuracy": False, "trading_authority": False,
         "automatic_promotion": False,
         "limitations": [
@@ -237,5 +260,15 @@ def review_reactions(market: EvidenceMarket, *, detail_limit: int = 20) -> dict:
              "cannot establish complete coverage or clear a proposed entry."),
             "Omitting one issuer at a time measures sensitivity to concentration. Sampling uncertainty remains.",
             "Raw price movements exclude execution, costs and income. Missing paths stay in the counts.",
+            "Daily opening prices do not imply simultaneous fills. Excess returns across intervals need not add.",
         ],
     }
+    return dict(report, review_id=review_id(report))
+
+
+def review_id(report):
+    """Bind the summaries and full detail digests independently of the display limit."""
+    samples = [[clock, kind, {k: v for k, v in report[clock][kind].items()
+                              if k not in ("details", "details_omitted")}]
+               for clock in ("publication", "available") for kind in ("filings", "sentiment")]
+    return _digest([report["implementation"], report["context"], report["claims"], samples])

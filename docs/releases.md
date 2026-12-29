@@ -29,6 +29,16 @@ Use a separate environment and follow the [source installation
 example](../README.md#try-the-development-checkout). For v0.2.0, use
 the release links above.
 
+The [news and filings dashboard](reactions.md#compare-the-first-open-with-the-previous-close)
+compares a stock with its benchmark from the prior close and first
+full opening. The [cash review](two_stage_cash.md#where-did-the-forecast-improve)
+separates daily average error from differences between stocks under
+each cost schedule. New [calendar worksheets](forecasts.md#check-special-hours)
+can check a cited special session against several closing times.
+When restoring a [simulated sale history](sale_chain.md), surviving
+executions can flag an apparently open lot even after its ID changes.
+Keep earlier forecast books with their original installation.
+
 Use [date controls](benchmarks.md#did-the-filter-pick-better-stocks)
 to see how much of a change in net cash came from skipped dates
 and how much came from filtering stocks on retained dates. The

@@ -95,6 +95,12 @@ to the full report before combining results.
 
 ### Explain a change in error
 
+Use [daily average and within-date errors](two_stage_cash.md#where-did-the-forecast-improve)
+to check whether participation mainly captures a market-wide move.
+Compare `direct` and `participation` under `common_errors` for each
+period and charge schedule. Single-order dates can only inform the
+daily average. A lower error alone cannot establish better selection.
+
 The brief report gives `mse_change` for the original three. In the full
 report check this field in both `top_3` and `full_pool`. It measures the
 change in **mean squared error**, in squared currency units, relative to

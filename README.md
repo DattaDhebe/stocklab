@@ -39,6 +39,15 @@ Open **stocklab.html** in your browser. Switch to **Doubled costs** and check wh
 
 **Did the model pick better stocks or just skip bad dates?** Run `stocklab demo --format date-controls --market us --output timing-demo` and open **timing-demo/dates.html**. In this [scripted example](docs/benchmarks.md#did-the-filter-pick-better-stocks), skipping two dates reduced losses. Filtering stocks on the remaining dates cost another $331.31. Compare schedules with the same number of dates per quarter.
 
+**Was the news already priced in at the open?** [Compare the stock and its benchmark](docs/reactions.md#compare-the-first-open-with-the-previous-close) from the same opening. This offline dashboard shows how the result changes when the clock starts at publication or when the report became available.
+
+```sh
+stocklab demo --market uk --format evidence --output news.json
+stocklab review-reactions --evidence news.json --as-of 2025-12-31 --reaction-dashboard openings.html
+```
+
+Open **openings.html**. In this fictional UK example the median first-session excess return from the open changes from +0.44 percentage points on the publication clock to −0.86 on the availability clock. The latter covers only two opening dates. Neither figure measures trading profits.
+
 **Could missing sales change the conclusion?** [Check the range of possible results](docs/benchmarks.md#could-missing-sales-change-the-conclusion). Compare the observed win rate with the range if unresolved sales went either way. See how many positive calls could be correct and whether the model could slip behind its prior forecast.
 
 **Can a more accurate cash forecast lead to worse picks?** The order dashboard puts forecast error beside the cash earned by the stocks each method kept. Compare 15 and 90 sessions, earlier and later dates, and normal and doubled costs. The [two-stage walkthrough](docs/two_stage_cash.md) separates the chance of buying from the cash earned after buying. The [participation study](docs/participation_cash.md) tests whether a broad market advance changes the result.
@@ -58,9 +67,10 @@ $options = @(
 $brief = stocklab replay-horizons @options --funded-horizons --order-dashboard practice-orders/orders.html --cash-summary | ConvertFrom-Json
 $brief.cases | Format-Table horizon, period, cost, scored, missing_forecast, passed
 $brief.swing.ordering.released | Format-List mature_dates, unscored_dates, mixed_dates
+$brief.swing.ordering.released.common_errors.normal
 ```
 
-Open **practice-orders/orders.html**. Expect eight cases and **insufficient evidence**. The six fictional dates demonstrate the cutoff rules. They cannot train a model or establish accuracy. With the same options, start `stocklab serve --horizon-replay @options` through your [MCP client](docs/agents.md#review-cash-forecasts) and ask for `review_cash_forecasts()`.
+Open **practice-orders/orders.html**. Expect eight cases and **insufficient evidence**. The six fictional dates demonstrate the cutoff rules. They cannot train a model or establish accuracy. Under **Cash forecast errors**, check whether a model [estimated the daily average better or distinguished stocks better](docs/two_stage_cash.md#where-did-the-forecast-improve). With the same options, start `stocklab serve --horizon-replay @options` through your [MCP client](docs/agents.md#review-cash-forecasts) and ask for `review_cash_forecasts()`.
 
 Other development guides cover [forecasts frozen at the start of the year](docs/release_review.md), [recovering damaged observations](docs/recovery.md), [how price ties affect trends and stops](docs/horizons.md#when-displayed-prices-tie) and [quote windows during clock changes](docs/quotes.md).
 

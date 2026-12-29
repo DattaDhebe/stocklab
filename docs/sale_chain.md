@@ -280,6 +280,12 @@ Unmatched executions lack a visible lot, entry and exit combination.
 If a visible execution points to a lot without a visible exit by lot ID,
 entry ID, position ID or the same ticker and opening receipt time, the
 lot is unavailable. Look for `execution_without_exit` in the lot reasons.
+After a partial restore, a surviving execution may name a position
+whose lot ID changed. Every visible copy of that position can link
+back through its lot or entry ID, or the same ticker and exact entry
+or opening receipt time. Matching instants with different UTC offsets
+count as equal. This evidence can dispute an open lot. A complete
+sale still needs its own verified exit.
 `chain.conflicted_open_lots` counts these and any open lots with failed
 purchase checks separately from checked sales.
 A later exit receipt can resolve the conflict only from its receipt time.

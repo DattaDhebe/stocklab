@@ -116,6 +116,37 @@ replay the corresponding path is `two_stage_cash.swing.released.ordering`.
 The ranking panel leaves the original top-three lists and all eight
 cash checks unchanged. It cannot establish returns for a funded account.
 
+## Where did the forecast improve?
+
+Under **Cash forecast errors**, compare the same orders at normal and
+doubled costs. For example, inspect `swing.ordering.released.common_errors`.
+The pool contains every proposed order with positive size at both costs,
+before checking whether a forecast or outcome exists. Read missing counts
+for each cost separately. Errors use the known pairs at that cost. A
+known refusal has zero cash. An unresolved order has no cash label.
+A ranking still requires forecasts for the entire date.
+
+Each date with scored orders has equal weight. First subtract actual
+net cash from each forecast. Split the error into two parts.
+
+* `level_rmse` measures error in the predicted daily average.
+* `within_date_rmse` measures how far individual errors stray from that
+  average error. Check `multi_order_dates` because a date with one
+  scored order contributes zero to this part.
+
+The sum of their squares equals `date_rmse` squared before rounding.
+All three root mean squared errors are in the account currency. They
+are unavailable without a scored date. In the brief report `cases`
+summarizes the original top three. The full report also covers each
+cost schedule's `full_pool`, which can include different orders.
+
+Consider one date with two errors of +2 each and a second date with
+one error of +4. The date-weighted mean squared error is 10. Replacing
+the first two errors with +1 and −1 lowers the total to 8.5. The daily
+average component falls from 10 to 8, while the within-date component
+rises from 0 to 0.5. Check ordering and realized net cash separately
+before concluding that the model picked better stocks.
+
 ## Follow an order
 
 ```mermaid

@@ -2,6 +2,7 @@
 
 import unittest
 from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
 from stock_pick_lab import paper_sales, shortlist
@@ -75,6 +76,48 @@ class OutcomeConflictTests(unittest.TestCase):
             with self.subTest(link=key):
                 case.book["executions"] = [unrelated, dict(unrelated, **{key: case.fill[key]})]
                 case.unavailable("execution_without_exit")
+
+    def test_executed_holding_retains_each_purchase_link_after_lot_ids_change(self):
+        case = self.example(test_sale_chain.SaleChainTests)
+        case.lot["exit"] = None
+        shifted = {key: test_sale_chain.stamp(case.hold[key], microseconds=1) for key in ("entry_at", "opened_at")}
+        unrelated = dict(case.hold, lot_id="restored", entry_id="another", **shifted)
+        case.fill.update(lot_id="restored", entry_id="another", opened_at=shifted["opened_at"])
+        case.book["positions"] = [unrelated]
+        self.assertEqual(case.audit()["states"], {"open": 1})
+        for field in ("entry_id", "entry_at", "opened_at"):
+            with self.subTest(link=field):
+                value = case.hold[field]
+                if field != "entry_id":
+                    offset = timezone(timedelta(hours=5, minutes=45))
+                    value = datetime.fromisoformat(value).astimezone(offset).isoformat()
+                    other = dict(unrelated, ticker="XNAS:OTHER", **{field: value})
+                    case.book["positions"] = [other]
+                    self.assertEqual(case.audit()["states"], {"open": 1})
+                case.book["positions"] = [dict(unrelated, **{field: value})]
+                case.unavailable("execution_without_exit")
+
+    def test_only_visible_executed_positions_dispute_a_restored_lot(self):
+        case = self.example(test_sale_chain.SaleChainTests)
+        case.lot["exit"] = None
+        case.hold.update(lot_id="other", received_at=case.days[5]["close"])
+        case.fill.update(lot_id="other", entry_id="other_buy", opened_at=case.days[2]["open"])
+        # This duplicate has no execution. Its order must never decide the outcome.
+        case.book["positions"].append(dict(case.hold, id="unclaimed", received_at=case.days[3]["close"]))
+        self.assertEqual(case.audit(4)["states"], {"open": 1})
+        case.fill["received_at"] = case.days[6]["close"]
+        self.assertEqual(case.audit(5)["states"], {"open": 1})
+        report = case.audit(6)
+        self.assertEqual(report["reasons"], {"execution_without_exit": 1})
+        self.assertEqual(report["chain"]["conflicted_open_lots"], 1)
+        self.assertEqual(report["chain"]["checked_sales"], 0)
+        self.assertEqual([report[k]["completed"] for k in ("price", "economic")], [0, 0])
+        case.book["positions"].reverse()
+        self.assertEqual(case.audit(6), report)
+        summary = case.audit(6, limit=0)
+        self.assertEqual(summary["details"], [])
+        for key in ("review_id", "chain", "states", "reasons"):
+            self.assertEqual(summary[key], report[key])
 
     def test_sales_summary_rejects_a_grade_on_an_unsettled_row(self):
         case = self.example(test_sale_chain.SaleChainTests)

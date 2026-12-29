@@ -3,6 +3,7 @@
 import hashlib
 import json
 import unittest
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -27,6 +28,134 @@ def worksheet(data):
         trade_dates=[{"source_id": "trade-table", "from": "2025-01-13", "through": "2025-01-18",
                       "dates": [f"2025-01-{i}" for i in range(14, 19)]}])
     return result
+
+
+def hours_sheet(data):
+    sheet = worksheet(data)
+    sheet["documents"].append(dict(sheet["documents"][0], source_id="session-notice", sha256="c"*64))
+    first = data["sessions"][0]
+
+    def notice(day):
+        def clock(key, minutes=0):
+            return (datetime.fromisoformat(day + first[key][10:]) + timedelta(minutes=minutes)).isoformat()
+
+        return {"date": day, "source_id": "session-notice", "open": clock("open"),
+                "closes": {"early": clock("close", -10), "late": clock("close")},
+                "history_ready_at": clock("decision")}
+
+    return dict(sheet, version=2, special_hours=[notice(day) for day in sheet["years"][0]["special"]])
+
+
+class SpecialHoursTests(unittest.TestCase):
+    def test_distinct_closes_and_daily_floor_leave_the_original_calendar_intact(self):
+        for profile in (("XNAS", "America/New_York", "USD"), ("XLON", "Europe/London", "GBP"),
+                        ("XTKS", "Asia/Tokyo", "JPY"), ("NSE", "Asia/Kolkata", "INR")):
+            with self.subTest(profile=profile):
+                data = fixture(*profile, count=6)
+                view = market(data, 1)
+                sheet = hours_sheet(data)
+                report = api.forecast_calendar(view, worksheet=sheet)
+                review = report.pop("worksheet")
+                self.assertEqual(report, api.forecast_calendar(view))
+                self.assertEqual(review["status"], "review_required")
+                self.assertFalse(review["verified_calendar"] or review["trading_authority"])
+                self.assertIn("2025-01-18", review["candidate_dates"])
+                first, upcoming = review["special_hours"]
+                self.assertEqual(upcoming["status"], "outside_calendar")
+                self.assertEqual(first["status"], "matched")
+                hours = sheet["special_hours"][0]
+                self.assertEqual(first["classes"], 2)
+                self.assertEqual(first["open_local"], hours["open"])
+                self.assertEqual(first["earliest_close_local"], hours["closes"]["early"])
+                self.assertEqual(first["latest_close_local"], hours["closes"]["late"])
+                self.assertEqual(first["history_ready_local"], hours["history_ready_at"])
+                self.assertNotIn("session-notice", json.dumps(review))
+                sheet["special_hours"].reverse()
+                hours["open"] = datetime.fromisoformat(hours["open"]).astimezone(UTC).isoformat()
+                self.assertEqual(review, api.forecast_calendar(view, worksheet=sheet)["worksheet"])
+                hours["closes"]["early"] = hours["closes"]["late"]
+                changed = api.forecast_calendar(view, worksheet=sheet)["worksheet"]
+                self.assertNotEqual(review["digest"], changed["digest"])
+
+    def test_earliest_close_cannot_cover_later_class_or_early_daily_decision(self):
+        data = fixture(count=6)
+        view = market(data, 1)
+        for field in ("open", "closes", "history_ready_at"):
+            sheet = hours_sheet(data)
+            row = sheet["special_hours"][0]
+            if field == "closes":
+                row[field]["late"] = row[field]["early"]
+            else:
+                row[field] = (datetime.fromisoformat(row[field]) + timedelta(microseconds=1)).isoformat()
+            result = api.forecast_calendar(view, worksheet=sheet)["worksheet"]
+            self.assertEqual(result["status"], "conflict")
+            self.assertEqual(result["special_hours"][0]["status"], "schedule_mismatch")
+            self.assertEqual(result["unresolved_dates"], [row["date"]])
+            self.assertFalse(result["candidate_dates"])
+        sheet = hours_sheet(data)
+        row = sheet["special_hours"][0]
+        row["history_ready_at"] = "2025-01-05T13:00:00-05:00"
+        data["sessions"][0]["history_ready_at"] = row["history_ready_at"]
+        self.assertEqual(api.forecast_calendar(market(data, 1), worksheet=sheet)["worksheet"]["status"],
+                         "review_required")
+        row["history_ready_at"] = data["sessions"][0]["decision"]
+        self.assertEqual(api.forecast_calendar(market(data, 1), worksheet=sheet)["worksheet"]["status"], "conflict")
+
+    def test_unconfirmed_hours_stop_at_the_gap_even_with_trade_date_evidence(self):
+        data = fixture(count=6)
+        view = market(data, 1)
+        sheet = hours_sheet(data)
+        extra = sheet["special_hours"].pop()
+        report = api.forecast_calendar(view, worksheet=sheet)["worksheet"]
+        self.assertEqual(report["special_hours"][1]["status"], "missing")
+        self.assertEqual(report["candidate_dates"][-1], "2025-01-17")
+        self.assertEqual(report["stopped_at"], extra["date"])
+        self.assertNotIn(extra["date"], report["candidates_in_trade_tables"])
+        sheet["special_hours"] = [extra]
+        report = api.forecast_calendar(view, worksheet=sheet)["worksheet"]
+        self.assertEqual(report["status"], "conflict")
+        self.assertEqual(report["unresolved_dates"], ["2025-01-05"])
+        self.assertFalse(report["candidate_dates"])
+
+    def test_preserve_disagreements_even_when_the_latest_close_matches(self):
+        data = fixture(count=6)
+        sheet = hours_sheet(data)
+        view = market(data, 1)
+        row = sheet["special_hours"][0]
+        sheet["documents"].append(dict(sheet["documents"][-1], source_id="amendment", sha256="d"*64))
+        other = dict(row, source_id="amendment", closes=dict(row["closes"]))
+        sheet["special_hours"].append(other)
+        self.assertEqual(api.forecast_calendar(view, worksheet=sheet)["worksheet"]["status"], "review_required")
+        other["closes"]["early"] = other["closes"]["late"]
+        result = api.forecast_calendar(view, worksheet=sheet)["worksheet"]
+        self.assertEqual(result["special_hours"][0], {"date": row["date"], "status": "disputed"})
+        self.assertFalse(result["candidate_dates"])
+        sheet["special_hours"].reverse()
+        self.assertEqual(result, api.forecast_calendar(view, worksheet=sheet)["worksheet"])
+
+    def test_require_unambiguous_citations_and_local_clocks(self):
+        data = fixture(count=6)
+        view = market(data, 1)
+        for change in (
+            lambda s, r: s.update(version=1), lambda s, r: s.pop("special_hours"),
+            lambda s, r: s["documents"][-1].update(received_at="2025-01-03T12:00:00.000000001Z"),
+            lambda s, r: s["documents"][-1].update(sha256=s["documents"][0]["sha256"]),
+            lambda s, r: s["special_hours"].append(r), lambda s, r: r.update(date="2025-01-06"),
+            lambda s, r: r.update(source_id="notice-0"), lambda s, r: r.update(source_id="absent"),
+            lambda s, r: r.update(open="2025-01-05T09:00:00-04:00"),
+            lambda s, r: r.update(open="2025-01-05T04:59:59Z"),
+            lambda s, r: r.update(history_ready_at="2025-01-06T05:00:00Z"),
+            lambda s, r: r.update(history_ready_at=r["closes"]["early"]),
+            lambda s, r: r.update(closes={}), lambda s, r: r.update(closes={"standard": r["open"]}),
+            lambda s, r: r.update(closes={"regular": "2025-01-05T11:15:00-04:00"}),
+            lambda s, r: r.update(closes={"invalid group": r["history_ready_at"]}),
+            lambda s, r: r.update(open="2025-01-05T09:00:00.0000001-05:00"),
+            lambda s, r: r.update(auction="2025-01-05T10:00:00-05:00"),
+        ):
+            sheet = hours_sheet(data)
+            change(sheet, sheet["special_hours"][0])
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                api.forecast_calendar(view, worksheet=sheet)
 
 
 class WorksheetTests(unittest.TestCase):

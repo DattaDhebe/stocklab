@@ -11,7 +11,7 @@ Run in an empty directory after [installation](../README.md).
 
 ```sh
 stock-pick-lab demo --market uk --format evidence --output news.json
-stock-pick-lab review-reactions --evidence news.json --as-of 2025-12-31 --reaction-limit 3 > responses.json
+stock-pick-lab review-reactions --evidence news.json --as-of 2025-12-31 --reaction-limit 3 --reaction-dashboard openings.html > responses.json
 ```
 
 The example news was published at the close and received at the next
@@ -41,6 +41,45 @@ and accepts no paths or other arguments. Restart to use a newer cutoff.
 Both interfaces accept `--reaction-limit` at startup, from 0 to 100,
 default 20. This limits the last displayed groups per clock and source.
 The totals, full detail digests and review ID stay fixed.
+
+## Compare the first open with the previous close
+
+Open **openings.html**. The optional chart uses all groups, even at
+`--reaction-limit 0`. Choose a new HTML file outside forecast books.
+Use the links to switch between news and filings under each clock.
+One-, three- and five-session cards use matching spacing. A later card
+can have fewer starts because it excludes more overlapping reports.
+
+Read `available.sentiment.spacing["3"].kept.horizons["3"]` for the
+three-session news result. Each row uses the same listing, issuer,
+session path, benchmark and final decision time for all three returns.
+
+| Interval | Measurement in percentage points |
+| --- | --- |
+| Previous close to final close | `median_excess_pp` |
+| Previous close to first full opening | `opening_comparison.median_gap_excess_pp` |
+| First full opening to final close | `opening_comparison.median_open_excess_pp` |
+
+Each excess subtracts the benchmark return from the stock return.
+For example, if both closed at 100, opened at 103 and 97 respectively
+and finished at 105 and 101, the stock led by 4 points from the close.
+It trailed by about 2.18 points from the open. Returns compound on each
+side. Adding the two excesses or their medians gives no reliable total.
+
+`paired` is the denominator throughout. `beat_benchmark` counts positive
+excess from the previous close. Subtract `lost_lead` and add `gained_lead`
+from `opening_comparison` to get `beat_from_open`. A tie never counts as
+a lead. Inspect `issuers` and `start_dates` before judging sample size.
+In the fictional UK example, 16 available news groups share two opening
+dates. Their median first-session excess from the open is −0.86 points.
+The publication clock gives +0.44 points.
+
+Individual groups expose `opening_pairs["1"]`, `["3"]` and `["5"]` with
+raw percentage moves for the stock and benchmark. A missing intermediate
+benchmark bar can leave a stock move visible with a null pair. The
+longer window can incorporate corrections that reached it after the
+first decision. Never borrow that later opening for the first window.
+The prices cannot prove simultaneous execution at either opening.
 
 ## Read the clocks and the counts
 

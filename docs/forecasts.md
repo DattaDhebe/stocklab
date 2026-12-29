@@ -352,6 +352,35 @@ calendar still ends on December 31.
   1,000,000 bytes. The output digest binds the worksheet and original
   calendar snapshot separately from the forecast registration.
 
+### Check special hours
+
+Version 1 checks dates only. To compare session times, set the worksheet
+version to 2 and add a `special_hours` list. For each date in an annual
+`special` list, cite a separate hours document in `documents`. The
+following fictional entry uses a shorter class and a later market close.
+
+```json
+{
+  "source_id": "hours-2025",
+  "date": "2025-12-24",
+  "open": "2025-12-24T09:00:00+00:00",
+  "closes": {
+    "early": "2025-12-24T12:00:00+00:00",
+    "regular": "2025-12-24T13:00:00+00:00"
+  },
+  "history_ready_at": "2025-12-24T13:15:00+00:00"
+}
+```
+
+Use UTC or the venue's actual offset on that local date. Supply at most
+366 rows and 1 to 96 class identifiers per row. Check
+`worksheet.special_hours` for missing or disputed hours. The session
+must match the opening and latest close. Its decision must allow time
+for daily data, and any explicit history time must agree. A mismatch
+inside the supplied span withholds projections. A future unresolved
+special date stops the projection before that date. Even a match
+remains planning evidence and cannot change the registered calendar.
+
 ## Check the next deadline
 
 Use `forecast-status` to check the next scheduled signal against the
