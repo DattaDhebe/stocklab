@@ -16,6 +16,7 @@ from .economics import _SALE_PRECISION, _venue_terms
 from .entry_history import EntryHistory
 from .entry_review import review_entries
 from .evidence import EvidenceMarket, _clock, _require, _unique
+from .holding_receipts import reconcile
 from .proposal_volume import ProposalVolume
 from .provenance import implementation_pin
 from .quotes import (
@@ -29,7 +30,7 @@ from .quotes import (
     _Protection,
     _threshold,
 )
-from .stop_budget import joint_check, stop_scenario
+from .stop_budget import joint_check, stop_scenario, valid_reservation
 from .stop_budget import money as _money
 from .trade_bars import TradeAudit
 
@@ -56,7 +57,10 @@ def _validate(data, market):
     sizing = data["format"] == 2
     caps = _CAPS if sizing else set()
     required = _FIELDS | caps
-    _require(required <= data.keys() <= required | {"proposal", "prior_balances"} and type(data["synthetic"]) is bool,
+    extras = {"proposal", "prior_balances"}
+    if sizing:
+        extras.add("purchase_history")
+    _require(required <= data.keys() <= required | extras and type(data["synthetic"]) is bool,
              "Invalid paper risk book fields")
     _require(data["session"] == str(market.as_of) and data["currency"] == evidence.currency,
              "Use the selected session and its settlement currency")
@@ -69,7 +73,9 @@ def _validate(data, market):
              type(opening) in (int, Decimal) and 0 < opening <= data["prior_peak"]),
              "Expected a positive peak and a positive opening basis or explicit null")
     rows = data["positions"]
-    _require(isinstance(rows, list) and 1 <= len(rows) <= 1000, "Supply 1 to 1000 frozen long positions")
+    can_be_empty = "purchase_history" in data and "proposal" in data
+    _require(isinstance(rows, list) and len(rows) <= 1000 and (rows or can_be_empty),
+             "Supply 1 to 1000 frozen long positions or a restored book and proposal")
     _require(isinstance(data["snapshots"], list) and 1 <= len(data["snapshots"]) <= 100,
              "Supply 1 to 100 paired snapshots in comparison order")
     requested = {}
@@ -80,9 +86,11 @@ def _validate(data, market):
             fields = _POSITION | ({"stop"} if proposal else set(_BASIS))
         optional = {"entry_history", "require_entry_review", "require_holding_reviews"} if proposal else set()
         if sizing and proposal:
-            optional.add("max_abs_correlation_bps")
+            optional.update(("max_abs_correlation_bps", "reservation"))
         if sizing and not proposal:
             optional = {"opened_at", "entry_print"}
+            if "purchase_history" in data:
+                optional.update(("lot_id", "carried_from"))
         _require(isinstance(row, dict) and fields <= row.keys() <= fields | optional,
                  "Invalid position or proposal fields")
         ticker, issuer = _listing(row, evidence.exchange)
@@ -193,7 +201,7 @@ def _balance(data, prices, peak, scale, proposal_available):
         price = prices[item["ticker"]]
         value = price * scale * item["quantity"]
         total += value
-        mark = {k: v for k, v in item.items() if k not in ("entry_print", "opened_at")}
+        mark = {k: v for k, v in item.items() if k not in ("entry_print", "opened_at", "lot_id", "carried_from")}
         marks.append({**mark, "raw_price": _money(price), "value": _money(value)})
     peak = max(peak, total)
     opening = data["opening_equity"]
@@ -388,7 +396,16 @@ def _review(market, data, prior_risk_id):
             "prior_session": str(evidence.sessions[-2]) if len(evidence.sessions) > 1 else None,
             "balances": len(data["prior_balances"]),
         }
-    if not issue and opening is not None:
+    first_at = _clock(data["snapshots"][0]["compared_at"])
+    reconciliation = None
+    proposal = data.get("proposal", {})
+    history = None
+    if "entry_history" in proposal:
+        history = EntryHistory(proposal, first_at, sizing=bool(fees), recover_refusals=True)
+    if "purchase_history" in data:
+        reconciliation = reconcile(data, evidence, first_at)
+    disputed_inventory = reconciliation and reconciliation["status"] == "withheld"
+    if not issue and not disputed_inventory and opening is not None:
         at = session.opening.isoformat()
         for path in history_by_side.values():
             path.observe(at, prior_peak, opening)
@@ -400,17 +417,23 @@ def _review(market, data, prior_risk_id):
     chain = _digest([implementation, evidence.input_id, terms])
     trades = None
     if fees and any("opened_at" in item or "entry_print" in item for item in data["positions"]):
-        trades = TradeAudit(data["positions"], session, _clock(data["snapshots"][0]["compared_at"]))
-        terms["positions"] = [{k: v for k, v in row.items() if k != "entry_print"} for row in data["positions"]]
-    proposal = data.get("proposal", {})
+        trades = TradeAudit(data["positions"], session, first_at)
+    if trades or reconciliation:
+        terms.pop("purchase_history", None)
+        terms["positions"] = [{k: v for k, v in row.items() if k not in ("entry_print", "lot_id", "carried_from")}
+                              for row in data["positions"]]
     proposal_ticker = proposal.get("ticker")
     shared = proposal.get("require_holding_reviews", False)
-    history = None
-    if "entry_history" in proposal:
-        history = EntryHistory(proposal, _clock(data["snapshots"][0]["compared_at"]),
-                               sizing=bool(fees), recover_refusals=True)
+    reservation = proposal.get("reservation")
+    if "reservation" in proposal and not valid_reservation(proposal, data["currency"], first_at, lot):
+        reservation = None
+        proposal_issues.append(f"{proposal_ticker}/reservation_invalid")
+    reserved_at = _clock(reservation["recorded_at"]) if reservation else None
+    if history or "reservation" in proposal:
         # Pin the complete input but do not publish raw retained decisions or IDs.
-        terms["proposal"] = {k: v for k, v in proposal.items() if k != "entry_history"}
+        terms["proposal"] = {k: v for k, v in proposal.items() if k not in ("entry_history", "reservation")}
+        if reservation:
+            terms["proposal"]["reservation"] = reservation
     volume = ProposalVolume(proposal, history, session) if fees and proposal else None
     correlation = (ProposalCorrelation(market, holdings, proposal)
                    if "max_abs_correlation_bps" in proposal else None)
@@ -421,7 +444,7 @@ def _review(market, data, prior_risk_id):
             absent = [k for k in _BASIS if holding[k] is None]
             if absent:
                 missing[holding["ticker"]] = absent
-    incomplete_at = session.opening.isoformat() if issue or missing or hold else None
+    incomplete_at = session.opening.isoformat() if issue or disputed_inventory or missing or hold else None
 
     for snapshot in data["snapshots"]:
         plain, sizes, bars = trades.split(snapshot) if trades else (snapshot, {}, [])
@@ -450,6 +473,8 @@ def _review(market, data, prior_risk_id):
         reasons = eligibility.copy()
         proposal_reasons = proposal_issues.copy()
         diagnostics = {}
+        if reconciliation:
+            diagnostics["purchase_reconciliation"] = reconciliation
         receipt = [chain, snapshot]
         if correlation:
             diagnostics["correlation"] = correlation.review(compared, proposal_reasons)
@@ -475,6 +500,8 @@ def _review(market, data, prior_risk_id):
                         unavailable = {**row, "status": "withheld"}
                         row["protection"] = _Protection(market, compared).audit(unavailable, levels[ticker])
         prices, protection = _observations(pair, requested, holdings, reasons, proposal_reasons)
+        if reserved_at and any(events.get((proposal_ticker, side), reserved_at) <= reserved_at for side in _SIDES):
+            proposal_reasons.append(f"{proposal_ticker}/reservation_quote_stale")
         for ticker, review in checks.items():
             if review["status"] != "covered":
                 continue
@@ -513,13 +540,15 @@ def _review(market, data, prior_risk_id):
                     protected.add(ticker)
                     proposal_reasons.append(f"{ticker}/different_stop")
                 # A missing opening basis cannot erase a reached stop on a valid pair.
-                if (issue or invalid) and not reasons and any(
+                if (issue or disputed_inventory or invalid) and not reasons and any(
                     (ticker, side) not in invalid and ticker in prices[side]
                     and prices[side][ticker] <= holding["stop"] for side in _SIDES
                 ):
                     protected.add(ticker)
         if issue:
             reasons.append(issue)
+        if disputed_inventory:
+            reasons.extend(reconciliation["reasons"])
         balances = dict.fromkeys(_SIDES)
         if not reasons and not invalid:
             for side in _SIDES:
@@ -527,7 +556,7 @@ def _review(market, data, prior_risk_id):
                 balances[side], peaks[side] = _balance(data, prices[side], peaks[side], scale, available)
                 history_by_side[side].observe(pair["compared_at"], peaks[side], Decimal(balances[side]["equity"]))
                 if fees:
-                    stop_scenario(data, prices[side], balances[side], fees, lot, available)
+                    stop_scenario(data, prices[side], balances[side], fees, lot, available, reservation=reservation)
                     protected.update(m["ticker"] for m in balances[side]["positions"] if m["stop_reached"])
             a, b = (set(balances[side]["breaches"]) for side in _SIDES)
             for name in sorted((a & b) - first.keys()):
@@ -582,6 +611,8 @@ def _review(market, data, prior_risk_id):
         "limitations": [
             "Retrospective checks on frozen opening balances and current-unit positions for one session.",
             "Source independence, opening balances, costs and completeness of supplied observations are unverified.",
+            *(["Purchase reconciliation checks only supplied receipts. A wholly missing purchase cannot be detected."]
+              if reconciliation else []),
             "Drawdowns cover observed valuations only. Missing prices can conceal a higher peak or a worse decline.",
             *(["Opening equity unknown. Daily loss and entry sizing are withheld until reconciliation."] if hold else []),
             ("Whole lots use the supplied venue costs and five basis points of slippage per future leg. "

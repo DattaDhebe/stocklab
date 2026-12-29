@@ -561,6 +561,18 @@ across both costs. Try these prompts in the two-stage example.
 > from completed sales and which came from unfilled orders. Did the
 > positive list earn more cash? Treat a missing result as unknown.
 
+For the [fifth-close review](hold_review.md), start a cash replay with
+`--cash-reservations --hold-review`. The read-only
+`review_holding_exits()` tool takes no arguments. Match `reservation_id`
+to the original cash comparison's `comparison_id`. The CLI equivalent is
+`--hold-summary`.
+
+> Would requesting a sale after five closes have reduced drawdown?
+> Separate swing and positional holdings. For each cost and stop case,
+> show how many requests actually sold, how often a price was missing
+> and how many forecasts lacked training support. Compare each strategy
+> with the unchanged account through the last common valuation.
+
 For the [issuer history comparison](qualification_history.md), add
 `--qualification-history` to either cash study at server startup.
 `review_qualification_history()` takes no arguments and returns the

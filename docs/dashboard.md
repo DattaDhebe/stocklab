@@ -12,6 +12,21 @@ stocklab dashboard --demo us --output example.stocklab.html
 
 ![Fictional top-three stock returns, eligible pool and index over 50 windows](assets/benchmark.svg)
 
+## Reproduce the README figures
+
+The [four-market comparison](../README.md#compare-four-fictional-markets) uses the
+same fictional CSV runs as `stocklab dashboard --demo us` and its `uk`, `japan` and
+`india` variants. The first chart compounds the top three at 20 and 40 basis points
+per round trip. The second subtracts each eligible pool's cumulative return from
+the corresponding top-three return before rounding. A positive difference can
+coexist with a lower fraction of profitable fills.
+
+From the development checkout, run `python -m tools.readme_charts --check` to
+compare the generated charts and table with the committed files. To update those
+files after changing the demo, run `python -m tools.readme_charts --write`.
+Check the surrounding summaries against the new sample too. This workflow
+reads only generated prices.
+
 ## Follow the selected orders
 
 In the development checkout, open **What happened to the selected orders?**

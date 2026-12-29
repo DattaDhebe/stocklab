@@ -74,6 +74,17 @@ Without those fields the reviewer makes no inference about the original pick.
 
 ## Check purchase approvals
 
+An approval alone leaves the purchase pending. A partial fill still leaves
+exposure to reconcile. Neither supplies a completed sale or a confirmed
+opening refusal. Keep the original records separate so that a later
+execution can resolve the decision.
+
+In historical comparisons, a confirmed refusal earns zero cash for that
+order. A pending order has no measured result. StockLab checks both cost
+cases before using their outcomes. It rejects contradictory order states,
+including those attached to a split or dividend on the opening date.
+An adjustment on a refused opening must show zero shares and no credit.
+
 Version 3 optionally checks whether the saved approval history agrees
 with each simulated purchase. This historical consistency check cannot
 verify a fill or grant trading authority. Omit `purchase_checks` to keep

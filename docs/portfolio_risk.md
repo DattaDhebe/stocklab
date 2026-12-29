@@ -160,8 +160,117 @@ the proposed new position.
 | `positions[]` | Add raw `entry` and `stop` prices in current share units and total paid `entry_cost` in settlement currency. A profitable holding can have a stop above its original entry. |
 | `proposal` | Supply `ticker`, `issuer`, requested `quantity` and raw `stop`. The requested whole lots cap the search. Omit the proposal to review existing risk alone. |
 | `proposal.max_abs_correlation_bps` | Optional integer from 1 to 10,000. Withhold sizing if any absolute correlation reaches this limit or cannot be measured. Omit the field to skip this check. |
+| `proposal.reservation` | Optional [saved paper limits](#recheck-a-saved-proposal) on quantity, debit and combined exposure. |
+| `purchase_history` | Optional [purchase and sale receipts](#reconcile-a-restored-inventory) for reconciling the frozen holdings. |
 | `max_trade_risk_bps`, `max_open_risk_bps`, `max_exposure_bps` | Three additional integer limits, each 1 to 10,000 basis points of current marked equity. |
 | Evidence manifest | Supply the [venue cost assumptions](economics.md) for future transactions. Include explicit zero rates when appropriate. Missing costs leave the stop budget unknown. |
+
+### Recheck a saved proposal
+
+Use the [UK sizing example](#size-a-new-position). Suppose an earlier
+paper reservation limited all holdings to 70% of marked equity. At
+GBP 20,000 equity and GBP 10,000 already invested, only GBP 4,000
+remains. Even if the current account limit is 90%, entry fees and
+slippage must fit inside that GBP 4,000.
+
+```python
+import json
+from pathlib import Path
+
+book = json.loads(Path("sizing.json").read_bytes())
+candidate = book["proposal"]
+candidate["reservation"] = {
+    "ticker": candidate["ticker"], "issuer": candidate["issuer"],
+    "stop": candidate["stop"], "currency": "GBP", "quantity": 200,
+    "cash": 10000, "equity": 20000, "marked": 10000, "max_debit": 4000,
+    "max_exposure_bps": 7000, "recorded_at": "2025-12-31T15:00:00Z",
+}
+with Path("reserved.json").open("x", encoding="utf8") as out:
+    json.dump(book, out)
+```
+
+```sh
+stocklab review-risk --evidence market.json --as-of 2025-12-31 --risk-book reserved.json
+```
+
+In this example, 98 shares fit both feeds.
+Check `reviews[0].secondary.exposure`. It shows the effective
+`limit_bps`, the sum of all marked positions, the cash ceiling and
+the remaining room. Each price source recalculates these amounts at
+each comparison. The lower of the current and saved exposure limits
+applies. Negative room prevents new purchases and leaves existing
+positions intact. Look for `reservation_debit` and
+`reservation_quantity` among the failed limits.
+
+The saved limit must be 1 to 8,000 whole basis points. Use the
+original paper account values, settlement currency, requested whole
+lots and raw stop. The maximum debit must be positive and fit both
+the saved cash and the original remaining exposure. The reservation
+must have been recorded by the first comparison. Both proposal trades
+must follow the reservation. A missing or earlier trade, or an exact
+tie, adds `reservation_quote_stale`. An invalid reservation
+adds `reservation_invalid` and withholds sizing. Existing stops remain
+visible. The report checks internal consistency only. It cannot
+authenticate an approval or reserve funds.
+
+### Reconcile a restored inventory
+
+If a restart lost a position, an unchanged cash figure can suggest
+there is room for another purchase. In format 2, supply all surviving
+fill receipts independently. Add a stable `lot_id` to each position
+and its original opening time in `opened_at` for today's purchases
+or `carried_from` for earlier sessions. Add a top-level
+`purchase_history` to the frozen book. For example, the following
+Python snippet extends the preceding UK example.
+
+```python
+position = book["positions"][0]
+position.update(lot_id="example-1", carried_from="2025-12-30T15:00:00Z")
+book["purchase_history"] = {
+    "fills": [{
+        "source": "decision", "lot_id": position["lot_id"],
+        "ticker": position["ticker"], "issuer": position["issuer"],
+        "quantity": position["quantity"], "opened_at": position["carried_from"],
+        "received_at": "2025-12-30T15:00:01Z",
+    }],
+    "sales": [],
+}
+with Path("restored.json").open("x", encoding="utf8") as out:
+    json.dump(book, out)
+```
+
+```sh
+stocklab review-risk --evidence market.json --as-of 2025-12-31 --risk-book restored.json
+```
+
+Check `reviews[].purchase_reconciliation` for counts and reasons.
+Only include actual simulated fills in `fills`. Use at most one record
+per lot from each source (`proposal`, `decision` or `evaluation`).
+An approval alone provides no purchase evidence. If a retained
+`entry_history` event records an accepted fill, its proposal ID
+must identify the corresponding lot.
+
+Each distinct purchase needs exactly one open holding or one full
+sale. In `sales`, use the same fields as a fill, omit `source`,
+add `sold_at`, and supply the sale's own `received_at`. A sale must
+follow its purchase. A sale of the same ticker from a different
+opening cannot release exposure. An empty `positions` array requires
+a proposal and the purchase history. Supply at least one fill and
+at most 10,000 rows across both lists.
+
+Use one venue's calendar and consistent current share units throughout.
+Both trading instants must be in known sessions. Use explicit offsets
+and receipt times no later than the first comparison. Matching opening
+times allow equivalent UTC offsets, compact or ISO week dates on
+journal records and extra zero fractional digits. A submicrosecond
+difference cannot be rounded away. For same-session positions,
+the stricter [trade checks](#check-reported-trades-against-intraday-bars) still apply.
+
+Conflicting, missing or repeated records withhold valuations and
+new sizes. Existing stop warnings remain visible on usable paired
+quotes. The risk ID covers the supplied history. The report omits
+raw receipts and lot IDs. This check cannot detect a purchase
+missing from every record or reconstruct the cash movements.
 
 ### Compare a proposal with each holding
 

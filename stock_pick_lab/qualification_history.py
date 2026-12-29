@@ -6,6 +6,7 @@ from fractions import Fraction
 
 from .arithmetic import research_arithmetic
 from .cash_fit import Ridge
+from .cash_metrics import check_cash_fields
 from .cash_reservations import Offer
 from .evidence import _require
 from .horizon_account_metrics import _value
@@ -85,6 +86,7 @@ def _labels(orders):
     for cost in _FEES:
         rows = result[cost] = {}
         for order in orders[cost]:
+            check_cash_fields(order, compact=True)
             ticker, status, net = (order[k] for k in ("ticker", "status", "net"))
             _require(ticker not in rows and (status == "completed" and isinstance(net, Decimal) and net.is_finite()
                      or status in {"unallocated", "pending", "unresolved", "unfilled"} and net is None),

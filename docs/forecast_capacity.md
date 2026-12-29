@@ -32,6 +32,55 @@ The seven 90-session windows overlap. They cannot establish seven independent
 results. Compare the estimate with a different budget, then check how
 [the actual book](forecasts.md) handles late records and unpriced sales.
 
+## Allow for temporary files
+
+A price update might need a working copy while an importer checks it.
+The copy can be deleted before the next forecast is recorded. A manifest
+kept with each update uses space for the rest of the study.
+
+Try the same fictional UK case with 50 bytes of retained metadata per
+update and 5,000 bytes of temporary workspace.
+
+```sh
+stocklab forecast-capacity --evidence planning.evidence.json --selector full --as-of 2025-06-30 --windows 40 --cadence 1 --reservation-bytes 30000 --source-bytes 200 --source-metadata-bytes 50 --source-scratch-bytes 5000 --free-bytes 250000
+```
+
+| Per-session assumptions | Forecasts that fit | Price updates that fit | 90-session terminals covered |
+| --- | ---: | ---: | ---: |
+| 200 bytes of prices | 7 | 102 | 7 |
+| Add 50 bytes of metadata | 7 | 102 | 7 |
+| Also reserve 5,000 temporary bytes | 7 | 82 | 0 |
+
+In the last case the seven forecasts and 82 updates use 244,836 bytes.
+The next update needs 5,250 bytes at once. Only 5,164 are free. The
+86-byte shortfall blocks price collection before the first long-term
+outcome, even though the final 250-byte file would fit.
+
+Both options require `--source-bytes`. Use nonnegative whole bytes.
+Include only costs you have not already reserved. Temporary space becomes
+available after each successful update, before the forecast and receipt.
+With `--source-free-bytes`, that space belongs to the separate evidence
+budget. Today's existing source costs nothing extra.
+
+With either option, inspect these fields in `projection`.
+
+- `source_growth_bytes` includes `source_metadata_growth_bytes`.
+  Temporary workspace adds no retained bytes.
+- `source_peak_bytes` is the most space occupied by new evidence and
+  workspace together. `combined_peak_bytes` includes new forecast
+  records and receipts present at the same time. Both peaks describe
+  successful steps only.
+- `source_limit_date` and `source_shortfall_bytes` identify the first
+  price update that cannot fit and how many more bytes that one update
+  needs. These fields are null if no price update ran out of space.
+  `first_limit_date` may be earlier if forecasts filled the book first.
+  Check `blocked_by` for `source_scratch_space` when only temporary space
+  is short, or `source_space` when even the retained files exceed the budget.
+
+For MCP, pass `source_metadata_bytes` and `source_scratch_bytes` to
+`forecast_capacity`. These inputs affect planning only. The tool cannot
+change the registered calendar or any retained forecast.
+
 ## Compare compressed storage
 
 Suppose the same 30,000-byte original fits in an 8,000-byte gzip file. Set

@@ -382,6 +382,19 @@ class SizedRiskObservation(RiskObservation):
     unresolved_holdings: list[str]
 
 
+class PurchaseReconciliation(_Fields):
+    status: Literal["consistent", "withheld"]
+    receipts: int
+    purchases: int
+    holdings: int
+    sales: int
+    reasons: list[str]
+
+
+class ReconciledRiskObservation(SizedRiskObservation):
+    purchase_reconciliation: PurchaseReconciliation
+
+
 class IncompleteHoldingObservation(SizedRiskObservation):
     missing_holding_fields: dict[str, list[Literal["entry", "entry_cost", "stop"]]]
 
@@ -504,7 +517,7 @@ class PortfolioRisk(_Report):
     first_incomplete_at: str | None
     reviews: list[SharedSizedRiskObservation | SharedEntryRiskObservation | SizedEntryRiskObservation | EntryRiskObservation
                   | CorrelationRiskObservation | VolumeRiskObservation | TradeRiskObservation | IncompleteHoldingObservation
-                  | SizedRiskObservation | RiskObservation]
+                  | ReconciledRiskObservation | SizedRiskObservation | RiskObservation]
     limitations: list[str]
 
 
@@ -2029,6 +2042,138 @@ class CashReservations(_Fields):
     comparison_id: str
     details_id: str
     limitations: list[str]
+
+
+class HoldSupport(_Fields):
+    dates: int
+    observations: int
+    span_days: int
+    sufficient: bool
+    ready: bool
+    cutoff: str
+    last_due: str | None
+    fit_id: str | None
+
+
+class HoldEffect(_Fields):
+    requests: int
+    better: int
+    worse: int
+    tied: int
+    unknown: int
+    different: int
+    changed_better: int
+    changed_worse: int
+    changed_tied: int
+    changed_unknown: int
+    net_change_bps: float | None
+    paired: CashUncertainty | None
+
+
+class HoldScores(_Fields):
+    dates: int
+    proposals: int
+    before_review: dict[str, int]
+    reviews: int
+    unsupported: int
+    unknown: int
+    at_cap: int
+    scored_dates: int
+    mean_absolute_error_bps: dict[str, float | None]
+    policies: dict[str, HoldEffect]
+
+
+class HoldMark(_Fields):
+    equity: float
+    realized: float
+    held: float
+    open_positions: int
+    completed: int
+    max_drawdown_pct: float
+    wins: int
+    rises: int
+
+
+class HoldClose(_Fields):
+    through: str
+    accounts: dict[str, HoldMark]
+
+
+class HoldAccount(_Fields):
+    complete: bool
+    halt: dict | None
+    last_valued: str | None
+    considered: int
+    reserved: int
+    unfilled: int
+    open_positions: int
+    pending_orders: int
+    unresolved: int
+    ending_cash: float | None
+    return_pct: float | None
+    excess_vs_benchmark_pp: float | None
+    max_drawdown_pct: float | None
+    mean_exposure_pct: float | None
+    turnover_pct: float | None
+    ledger_id: str
+    sales: ReservationSales
+    session_sharpe: float | None
+    open_at_fifth: int
+    ineligible: int
+    reviews: int
+    requests: int
+    unsupported: int
+    blocked_openings: int
+    review_sales: int
+    edge_vs_original_pp: float | None
+
+
+class HoldCase(_Fields):
+    benchmark_return_pct: float | None
+    common: HoldClose | None
+    accounts: dict[str, HoldAccount]
+
+
+class HoldDecision(_Fields):
+    signal_date: str
+    review_date: str
+    ticker: str
+    earliest_open: str
+    requested: bool
+    fit_id: str | None
+    rule: str
+    prediction_bps: float | None
+    stop_distance_pct: float
+    below_entry: bool
+    window: str
+    horizon: str
+    costs: str
+    stop_mode: str
+
+
+class HoldReview(_Report):
+    kind: Literal["hold_review"]
+    method: Literal["fifth-close-v1"]
+    study_id: str
+    reservation_id: str
+    review_id: str
+    details_id: str
+    pairs_id: str
+    history_id: str
+    initial_capital: float
+    currency: str
+    cash_from: str
+    release_before: str
+    control_count: Literal[16]
+    synthetic: bool
+    verified_accuracy: Literal[False]
+    automatic_promotion: Literal[False]
+    trading_authority: Literal[False]
+    support: dict[str, dict[str, dict[str, HoldSupport]]]
+    periods: dict[str, dict[str, dict[str, HoldScores]]]
+    funded: dict[str, dict[str, dict[str, dict[str, HoldCase]]]]
+    limitations: list[str]
+    last_reviews: list[HoldDecision]
 
 
 class QualificationOrder(_Fields):

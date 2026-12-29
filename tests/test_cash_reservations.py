@@ -316,6 +316,26 @@ class ReservationInterfaceTests(unittest.TestCase):
         self.options = ["--two-stage-cash", "--cash-from", self.case.demo["first_signal"],
                         "--release-before", "2025-12-25", "--cash-reservations", "--detail-limit", "0"]
 
+    def test_hold_review_is_opt_in_and_retains_the_unmodified_reservation_ledgers(self):
+        with self.assertRaisesRegex(ValueError, "cash-reservations"):
+            self.case.replay("--hold-review")
+        with self.assertRaisesRegex(ValueError, "hold-review"):
+            self.case.replay("--hold-summary")
+        with self.assertRaisesRegex(ValueError, "one summary"):
+            self.case.replay(*self.options, "--hold-review", "--hold-summary", "--cash-summary")
+        original = self.case.replay(*self.options)
+        page = self.case.root / "holding.html"
+        full = self.case.replay(*self.options, "--hold-review", "--funded-horizons", "--order-dashboard", str(page))
+        self.assertIn("Should a fifth close change the exit?", page.read_text(encoding="utf8"))
+        result = self.case.replay(*self.options, "--hold-review", "--hold-summary")
+        self.assertNotIn("hold_review", original)
+        self.assertEqual(full["cash_reservations"], original["cash_reservations"])
+        self.assertNotEqual(full["evidence_id"], original["evidence_id"])
+        self.assertEqual(full["hold_review"], result)
+        self.assertEqual(result["last_reviews"], [])
+        self.assertFalse(result["verified_accuracy"])
+        self.assertEqual(result["control_count"], 16)
+
     def test_cli_validation_and_consistent_empty_review(self):
         with self.assertRaisesRegex(ValueError, "two-stage-cash"):
             self.case.replay("--cash-reservations")
@@ -350,9 +370,10 @@ class ReservationInterfaceTests(unittest.TestCase):
         c = self.case
         expected = c.replay(*self.options, "--reservation-summary")
         selection = c.replay(*self.options, "--qualification-history", "--qualification-summary")
+        exits = c.replay(*self.options, "--hold-review", "--hold-summary")
         server = StdioServerParameters(command=sys.executable, args=[
             "-B", "-m", "stock_pick_lab", "serve", "--horizon-replay", *c.inputs,
-            "--as-of", c.demo["as_of"], *self.options, "--qualification-history"])
+            "--as-of", c.demo["as_of"], *self.options, "--qualification-history", "--hold-review"])
 
         async def check():
             async with stdio_client(server) as streams, ClientSession(*streams) as client:
@@ -374,5 +395,13 @@ class ReservationInterfaceTests(unittest.TestCase):
                 result = await client.call_tool(ranked.name, {})
                 self.assertFalse(result.isError)
                 self.assertEqual(result.structuredContent, selection)
+                exits_tool = next(t for t in (await client.list_tools()).tools if t.name == "review_holding_exits")
+                self.assertEqual(exits_tool.inputSchema["properties"], {})
+                self.assertTrue(exits_tool.annotations.readOnlyHint)
+                self.assertFalse(exits_tool.annotations.openWorldHint)
+                self.assertIn("blocked_openings", json.dumps(exits_tool.outputSchema))
+                result = await client.call_tool(exits_tool.name, {})
+                self.assertFalse(result.isError)
+                self.assertEqual(result.structuredContent, exits)
 
         asyncio.run(check())

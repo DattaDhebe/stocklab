@@ -8,6 +8,9 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from stock_pick_lab import deviation_metrics, spacing_metrics
+from stock_pick_lab.cash_metrics import CashMetrics
+from stock_pick_lab.cash_ordering import CashOrdering
+from stock_pick_lab.cash_replay import _bought, _view
 from stock_pick_lab.economics import _sensitivity_bill, _Terms
 from stock_pick_lab.gross_correction import GrossEstimate, match_returns
 from stock_pick_lab.horizon_account import Account
@@ -18,6 +21,8 @@ from stock_pick_lab.horizon_sale import replay_sale
 from stock_pick_lab.horizon_walk import WalkForward
 from stock_pick_lab.peer_learning import PeerWalk
 from stock_pick_lab.peer_metrics import _disposition
+from tests.test_cash_metrics import DAY, order
+from tests.test_cash_replay import order as priced_order
 from tests.test_deviation_metrics import offer as deviation_offer
 from tests.test_deviation_metrics import settled
 from tests.test_evidence import fixture
@@ -26,6 +31,7 @@ from tests.test_horizon_funding import market
 from tests.test_horizon_sale import action, bar, history, inputs, run_sale
 from tests.test_horizon_walk import FORECAST, VIEW
 from tests.test_peer_learning import features
+from tests.test_qualification_history import batch, project, proposal, track
 from tests.test_quantity_accounts import Pool, compare, row
 from tests.test_spacing_metrics import offer as spacing_offer
 
@@ -45,6 +51,90 @@ def _match(method, book):
         books = {"refit": book, "delayed": book, "spaced": book}
         return spacing_metrics.funded_sales({_KEY: spacing_offer()}, books)
     return deviation_metrics.funded_sales({_KEY: deviation_offer()}, {"refit": book, "deviation": book})
+
+
+class ApprovalEvidenceTests(unittest.TestCase):
+    def test_pending_approval_cannot_train_an_opening_miss(self):
+        data = history()
+        bar(data, 1, open=104, high=105)
+        view, pick, signal, period, terms, plan = priced_order(data, 2)
+        args = (_view(view, period[0]), pick, signal, period[0], terms, plan)
+        for update in ({"reason": "quote_pending"}, {"reason": "partial"}, {"day": str(signal)},
+                       {"stage": "approval"}, {"blockers": ["awaiting_execution"]}):
+            disputed = {"status": "unfilled", "reason": "open_gap", "day": str(period[0]), **update}
+            with self.subTest(disputed=disputed), patch("stock_pick_lab.cash_replay._Position.session",
+                                                       return_value=disputed), self.assertRaises(ValueError):
+                _bought(*args)
+        self.assertEqual(_bought(*args), 0)
+
+    def test_size_or_protection_cannot_encode_a_second_disposition(self):
+        data = history()
+        bar(data, 1, volume=1)
+        refusal = run_sale(data)
+        self.assertEqual(_disposition(refusal), ("unfilled", None))
+        for change in ({"planned_quantity": "approval_pending"}, {"prior_volume_cap": False},
+                       {"planned_quantity": refusal["prior_volume_cap"] + 1}, {"initial_target": "partial"},
+                       {"initial_stop": {"stage": "approval"}}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                _disposition(dict(refusal, **change))
+
+    def test_an_adjustment_cannot_hide_an_unsettled_order(self):
+        for terms in ({"kind": "split", "numerator": 2, "denominator": 1}, {"kind": "dividend", "amount": 1}):
+            data = history()
+            action(data, 1, **terms)
+            bar(data, 1, open=104, high=105)
+            refused = run_sale(data, multiple=2)
+            self.assertEqual(_disposition(refused), ("unfilled", None))
+            start = date.fromisoformat(data["sessions"][199]["date"])
+            maturity = date.fromisoformat(data["sessions"][-1]["date"])
+            for mutation in ({"reason": "waiting_for_execution"}, {"state": "partial"},
+                             {"approved": True}, {"reasons": ["awaiting_confirmation"]},
+                             {"shares_before": False}, {"date": str(maturity)}):
+                disputed = deepcopy(refused)
+                disputed["adjustments"][0].update(mutation)
+                with self.subTest(action=terms["kind"], mutation=mutation):
+                    walk = WalkForward()
+                    walk.begin(start)
+                    decision = walk.project(.55, .55, FORECAST)
+                    with self.assertRaises(ValueError):
+                        walk.record(decision, maturity, dict(VIEW, doubled=disputed))
+                    self.assertFalse(walk.report()["mature_forecasts"])
+                    with self.assertRaises(ValueError):
+                        summarize([(FORECAST, disputed, None)])
+                    with self.assertRaises(ValueError):
+                        _disposition(disputed)
+                    walk.record(decision, maturity, dict(VIEW, doubled=refused))
+                    walk.begin(maturity + timedelta(days=1))
+                    self.assertEqual(walk.fit.sales, 1)
+
+    def test_contradictory_cash_rows_do_not_consume_a_forecast_or_cost_date(self):
+        for status in ("unfilled", "completed"):
+            actual = order(status=status)
+            for extra in ({"stage": "approval"}, {"blockers": ["pending_quote"]}, {"outcome": "partial"}):
+                with self.subTest(status=status, extra=extra):
+                    disputed = dict(actual, **extra)
+                    scores, ranks = CashMetrics(), CashOrdering("participation")
+                    with self.assertRaises(ValueError):
+                        scores.add(DAY, [disputed], None)
+                    with self.assertRaises(ValueError):
+                        ranks.add(DAY, [order()], [disputed])
+                    scores.add(DAY, [actual], None)
+                    ranks.add(DAY, [order()], [actual])
+                    self.assertEqual(scores.report()["dates"], 1)
+                    self.assertEqual(ranks.report()["mature_dates"], 1)
+
+    def test_qualification_refusal_needs_a_consistent_label_under_both_costs(self):
+        study = track()
+        batch(study, 1400, [], [])
+        project(study, 1500, [proposal("A", 1)])
+        label = {"ticker": "A", "status": "unfilled", "net": None}
+        with self.assertRaises(ValueError):
+            study.settle(1500, {"normal": [label], "doubled": [dict(label, event="approval_pending")]})
+        study.settle(1500, {"normal": [label], "doubled": [dict(label, status="pending")]})
+        report = study.periods()["released"]["costs"]
+        self.assertEqual(report["normal"]["rules"]["history"]["unfilled"], 1)
+        stress = report["doubled"]["rules"]["history"]
+        self.assertEqual((stress["unfilled"], stress["unknown"], stress["net_on_known"]), (0, 1, None))
 
 
 class SaleRefusalTests(unittest.TestCase):

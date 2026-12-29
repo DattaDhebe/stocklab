@@ -274,6 +274,8 @@ def parser():
             sub.add_argument("--two-stage-cash", action="store_true",
                              help="Compare direct cash with purchase probability times net cash on completed sales "
                                   "using --cash-from and --release-before")
+            sub.add_argument("--hold-review", action="store_true",
+                             help="Compare fifth-session exit requests with --cash-reservations")
             sub.add_argument("--qualification-history", action="store_true",
                              help="Compare positional picks using prior qualifications over 90 sessions")
             sub.add_argument("--cash-reservations", action="store_true",
@@ -301,6 +303,8 @@ def parser():
             if name == "replay-horizons":
                 sub.add_argument("--benchmark-summary", action="store_true",
                                  help="Compare direction and profit calls with baselines, sales and optional accounts")
+                sub.add_argument("--hold-summary", action="store_true",
+                                 help="Show only the fifth-close comparison from --hold-review")
                 sub.add_argument("--qualification-summary", action="store_true",
                                  help="Show only the ranking comparison from --qualification-history")
                 sub.add_argument("--reservation-summary", action="store_true",
@@ -424,6 +428,10 @@ def parser():
             sub.add_argument("--stored-bytes", type=int, help="Projected compressed bytes per reservation")
             sub.add_argument("--free-bytes", type=int, help="Usable additional space after existing files and reserve")
             sub.add_argument("--source-bytes", type=int, help="Price and evidence growth per future venue session")
+            sub.add_argument("--source-metadata-bytes", type=int,
+                             help="Extra bytes kept with each future price update, such as a manifest")
+            sub.add_argument("--source-scratch-bytes", type=int,
+                             help="Temporary bytes for one price update, released before recording a forecast")
             sub.add_argument("--source-free-bytes", type=int, help="Optional separate space for evidence growth")
         if name in {"review-forecasts", "serve"}:
             sub.add_argument("--receipts", type=Path)
@@ -612,12 +620,17 @@ def run(args):
                                              "demo": None, "as_of": args.as_of or _day(demo["last_date"])}))
     if args.command == "dashboard" and args.as_of is None:
         raise ValueError("Specify --as-of for local data")
+    if args.command == "replay-horizons" and args.hold_summary and not args.hold_review:
+        raise ValueError("Use --hold-summary with --hold-review")
+    if args.command in {"replay-horizons", "serve"} and args.hold_review and not args.cash_reservations:
+        raise ValueError("Use --hold-review with --cash-reservations")
     if args.command == "replay-horizons" and args.qualification_summary and not args.qualification_history:
         raise ValueError("Use --qualification-summary with --qualification-history")
     if args.command == "replay-horizons" and args.reservation_summary and not args.cash_reservations:
         raise ValueError("Use --reservation-summary with --cash-reservations")
     if args.command == "replay-horizons" and sum((args.benchmark_summary, args.cash_summary,
-                                                 args.reservation_summary, args.qualification_summary)) > 1:
+                                                 args.reservation_summary, args.qualification_summary,
+                                                 args.hold_summary)) > 1:
         raise ValueError("Choose one summary per replay")
     if (args.command in {"replay-horizons", "serve"} and args.qualification_history
             and not args.two_stage_cash and args.participation_panel is None):
@@ -707,6 +720,8 @@ def run(args):
                                  candidate_rows=args.candidate_rows, reservation_bytes=args.reservation_bytes,
                                  stored_bytes=args.stored_bytes,
                                  free_bytes=args.free_bytes, source_bytes=args.source_bytes,
+                                 source_metadata_bytes=args.source_metadata_bytes,
+                                 source_scratch_bytes=args.source_scratch_bytes,
                                  source_free_bytes=args.source_free_bytes)
     sales = None
     if args.command in ("serve", "review-sales"):
@@ -820,6 +835,7 @@ def run(args):
                                          participation_panel=panel, cash_from=args.cash_from,
                                          participation_pin=args.participation_pin, two_stage_cash=args.two_stage_cash,
                                          cash_reservations=args.cash_reservations,
+                                         hold_review=args.hold_review,
                                          qualification_history=args.qualification_history,
                                          forecast_deviation=args.forecast_deviation,
                                          training_spacing=args.training_spacing,
@@ -837,6 +853,9 @@ def run(args):
                 if dashboard is not None:
                     from .order_dashboard import write_order_dashboard
                     write_order_dashboard(comparison, dashboard)
+                if args.hold_summary:
+                    from .hold_review import checked_hold
+                    return checked_hold(comparison)
                 if args.qualification_summary:
                     from .qualification_history import checked_history
                     return checked_history(comparison)

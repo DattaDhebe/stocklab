@@ -3,6 +3,7 @@
 from decimal import Decimal
 
 from .economics import _reservation_cost
+from .evidence import _clock
 
 
 def money(value):
@@ -36,6 +37,33 @@ def _holding(mark, terms, *, opened_today):
     return reserve, downside
 
 
+def valid_reservation(proposal, currency, first, lot):
+    """A prior paper ceiling may only narrow today's size and spend limits."""
+    saved = proposal["reservation"]
+    if type(saved) is not dict or saved.keys() != {
+            "ticker", "issuer", "stop", "currency",
+            "max_exposure_bps", "cash", "equity", "marked", "max_debit", "quantity", "recorded_at"}:
+        return False
+    if (saved["currency"] != currency or type(saved["stop"]) not in (int, Decimal)
+            or any(saved[k] != proposal[k] for k in ("ticker", "issuer", "stop"))):
+        return False
+    cap, quantity = saved["max_exposure_bps"], saved["quantity"]
+    if not (type(cap) is int and 1 <= cap <= 8000
+            and type(quantity) is int and 0 < quantity <= 10**12 and quantity % lot == 0):
+        return False
+    try:
+        if _clock(saved["recorded_at"]) > first or saved["recorded_at"].endswith("-00:00"):
+            return False
+    except ValueError:
+        return False
+    if not all(type(saved[k]) in (int, Decimal) and 0 <= saved[k] <= 10**30
+               for k in ("cash", "equity", "marked", "max_debit")):
+        return False
+    marked, cash = Decimal(saved["marked"]), Decimal(saved["cash"])
+    equity = Decimal(saved["equity"])
+    return marked + cash <= equity and 0 < saved["max_debit"] <= min(cash, equity * cap / 10000 - marked)
+
+
 def _proposal(proposal, price, terms, limits, lot):
     quantity = proposal["quantity"]
     stop = Decimal(proposal["stop"])
@@ -48,7 +76,9 @@ def _proposal(proposal, price, terms, limits, lot):
     def check(qty):
         cost, loss = _reservation_cost(terms, slipped, qty, stop)
         failed = [name for name, cap in limits.items()
-                  if (cost if name in ("cash", "exposure") else loss) > cap]
+                  if (cost if name in ("cash", "exposure", "reservation_debit") else loss) > cap]
+        if "reservation" in proposal and qty > proposal["reservation"]["quantity"]:
+            failed.append("reservation_quantity")
         return {"quantity": qty, "cash_required": money(cost), "loss_at_stop": money(loss),
                 "failed_limits": failed}
 
@@ -73,7 +103,7 @@ def _proposal(proposal, price, terms, limits, lot):
             "capacity": capacity, "sized": sized, "next_lot_limits": next_limits}
 
 
-def stop_scenario(data, prices, balance, terms, lot, available):
+def stop_scenario(data, prices, balance, terms, lot, available, *, reservation=None):
     """Price all current stops first. Retain missing costs as an unknown reserve."""
     holdings = balance["positions"]
     reserve = downside = Decimal(0) if terms.bps is not None else None
@@ -92,14 +122,23 @@ def stop_scenario(data, prices, balance, terms, lot, available):
     if reserve is None or balance["daily_margin"] is None:
         return
     equity = Decimal(balance["equity"])
+    marked = sum(Decimal(m["value"]) for m in holdings)
+    cap = data["max_exposure_bps"]
+    if reservation:
+        cap = min(cap, reservation["max_exposure_bps"])
+    ceiling = equity * cap / 10000
     limits = {
         "cash": Decimal(data["cash"]),
-        "exposure": equity * data["max_exposure_bps"] / 10000 - sum(Decimal(m["value"]) for m in holdings),
+        "exposure": ceiling - marked,
         "trade_risk": equity * data["max_trade_risk_bps"] / 10000,
         "open_risk": equity * data["max_open_risk_bps"] / 10000 - reserve,
         "daily_loss": Decimal(balance["daily_margin"]) - downside,
         "drawdown": Decimal(balance["drawdown_margin"]) - downside,
     }
+    if reservation:
+        limits["reservation_debit"] = Decimal(reservation["max_debit"])
+        balance["exposure"] = {"limit_bps": cap, "marked": money(marked), "ceiling": money(ceiling),
+                               "remaining": money(ceiling - marked)}
     balance["limits"] = {k: money(v) for k, v in limits.items()}
     if available and (item := data.get("proposal")):
         balance["proposal"] = _proposal(item, prices[item["ticker"]], terms, limits, lot)

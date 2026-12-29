@@ -149,6 +149,7 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
             when present, joint_quantity and each available next_lot_limits. Null means unknown.
             Use first_breach_details for the original trigger and drawdown_history for the worst
             observed loss on each path. With opening_equity_missing, withhold daily loss and sizing.
+            Report purchase_reconciliation when supplied. An unmatched purchase can leave exposure unknown.
             Later quote changes require a fresh startup review. This tool returns the saved snapshot.
             When proposal_window is present, use only its quantity at checked_at. Report the exclusive
             expires_at deadline, limiting inputs and changed listings. A saved joint_quantity describes
@@ -213,7 +214,9 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
                               candidate_rows: StrictInt | None = None, reservation_bytes: StrictInt | None = None,
                               stored_bytes: StrictInt | None = None, free_bytes: StrictInt | None = None,
                               source_bytes: StrictInt | None = None,
-                              source_free_bytes: StrictInt | None = None) -> schema.ForecastCapacity:
+                              source_free_bytes: StrictInt | None = None,
+                              source_metadata_bytes: StrictInt | None = None,
+                              source_scratch_bytes: StrictInt | None = None) -> schema.ForecastCapacity:
             """Estimate how many full forecast records and later price dates might fit.
 
             For a new study supply windows (1 to 2000) and optionally cadence (1 or 5 sessions).
@@ -221,12 +224,15 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
             For an existing book omit both. Candidate rows include exclusions. Use reservation_bytes for
             the original record. For a new or compressed book, stored_bytes estimates the gzip file on
             disk. Both exclude the receipt. Free bytes are additional space. Source bytes accrue per venue session
-            on the same budget unless a separate source budget is given. Never infer trades or accuracy.
+            on the same budget unless a separate source budget is given. With source_bytes, include
+            source_metadata_bytes for extra retained files per update and source_scratch_bytes for
+            temporary space released before each reservation. Never infer trades or accuracy.
             """
             return schema.ForecastCapacity.model_validate(project(
                 market, history=history, windows=windows, cadence=cadence, candidate_rows=candidate_rows,
                 reservation_bytes=reservation_bytes, stored_bytes=stored_bytes, free_bytes=free_bytes,
                 source_bytes=source_bytes,
+                source_metadata_bytes=source_metadata_bytes, source_scratch_bytes=source_scratch_bytes,
                 source_free_bytes=source_free_bytes))
 
     if forecast_review is not None:
@@ -400,6 +406,22 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
                 The frozen comparison cannot change a pick, promote a model or place an order.
                 """
                 return saved_reservations
+
+        if "hold_review" in horizon_replay:
+            from .hold_review import checked_hold
+            replay_schema = create_model("Holding" + replay_schema.__name__, __base__=replay_schema,
+                                         hold_review=(schema.HoldReview, ...))
+            saved_hold = schema.HoldReview.model_validate(checked_hold(horizon_replay))
+
+            @server.tool(annotations=readonly)
+            def review_holding_exits() -> schema.HoldReview:
+                """Compare holding with requests to sell after the fifth close in the saved historical replay.
+
+                Report training coverage, unresolved pairs and executed sales separately from requests.
+                Use common closes when accounts end early. Keep costs, stop cases and restarts separate.
+                These results cannot validate future accuracy or authorize a trade.
+                """
+                return saved_hold
 
         if "qualification_history" in horizon_replay:
             from .qualification_history import checked_history

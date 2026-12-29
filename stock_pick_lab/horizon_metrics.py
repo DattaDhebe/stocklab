@@ -78,7 +78,8 @@ def _check_exit(sale, *, funded=False):
     """Require a simulator exit, including the last execution attempt when supplied."""
     reason = sale.get("reason")
     _require(sale.get("status", "completed" if funded else None) == "completed" and type(reason) is str
-             and (reason in ("target", "stop", "target_retry", "time") or funded and reason == "issuer_notice_exit"),
+             and (reason in ("target", "stop", "target_retry", "time")
+                  or funded and reason in ("issuer_notice_exit", "review_exit")),
              "Invalid exit reason for completed sale")
     # A compact observation has no instruction or execution metadata.
     # Never ignore a competing status or a partial simulator trail.

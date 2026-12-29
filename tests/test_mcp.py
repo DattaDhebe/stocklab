@@ -745,8 +745,10 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
         path = Path(self.snapshot[1]).parent / "schedule.json"
         await cli("demo", "--format", "evidence", "--market", "uk", "--output", str(path))
         args = ["--evidence", str(path), "--as-of", "2025-06-30", "--selector", "full"]
-        expected = await cli("forecast-capacity", *args, "--windows", "40", "--cadence", "1",
-                             "--reservation-bytes", "30000", "--source-bytes", "200", "--free-bytes", "250000")
+        plan = ("forecast-capacity", *args, "--windows", "40", "--cadence", "1",
+                "--reservation-bytes", "30000", "--source-bytes", "200", "--free-bytes", "250000")
+        expected = await cli(*plan)
+        capture = await cli(*plan, "--source-metadata-bytes", "50", "--source-scratch-bytes", "5000")
         params = StdioServerParameters(command=CLI[0], args=[*CLI[1:], "serve", *args, "--forecast-capacity"])
         async with stdio_client(params) as streams, ClientSession(*streams) as client:
             await client.initialize()
@@ -761,6 +763,17 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
             result = await client.call_tool(tool.name, options)
             self.assertFalse(result.isError)
             self.assertEqual(result.structuredContent, expected)
+            projected = await client.call_tool(tool.name, {**options, "source_metadata_bytes": 50,
+                                                           "source_scratch_bytes": 5000})
+            self.assertFalse(projected.isError)
+            self.assertEqual(projected.structuredContent, capture)
+            self.assertEqual(capture["projection"]["source_peak_bytes"],
+                             capture["projection"]["source_sessions"] * 250 + 5000)
+            self.assertEqual(capture["projection"]["blocked_by"], ["book_space", "source_scratch_space"])
+            self.assertEqual(capture["projection"]["source_shortfall_bytes"], 86)
+            self.assertEqual(expected["horizons"]["positional"]["with_terminal"], 7)
+            self.assertEqual(capture["horizons"]["positional"]["with_terminal"], 0)
+            self.assertTrue((await client.call_tool(tool.name, {**options, "source_scratch_bytes": -1})).isError)
             self.assertLess(expected["schedule"]["additional"], 40)
             higher = await client.call_tool(tool.name, {**options, "free_bytes": 500000})
             self.assertGreater(higher.structuredContent["schedule"]["additional"], expected["schedule"]["additional"])

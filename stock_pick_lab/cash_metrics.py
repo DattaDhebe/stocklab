@@ -14,6 +14,8 @@ from .validation import paired_uncertainty
 
 _CONTROLS = ("zero", "mean", "conditional", "direct")
 _STATES = ("unallocated", "unfilled", "unresolved", "completed")
+_LABEL = {"ticker", "status", "net"}
+_ORDER = _LABEL | {"rank", "quantity", "forecasts", "selected"}
 _SCORED = ("completed", "unfilled")
 _SUPPORT = ("positive_quantity", "scored", "scored_dates", "multi_order_dates", "missing_forecast", "missing_outcome")
 _ERRORS = ("date_rmse", "level_rmse", "within_date_rmse")
@@ -27,15 +29,19 @@ class _Order(NamedTuple):
     selected: dict | None
 
 
+def check_cash_fields(row, *, compact=False):
+    """A second execution state cannot turn a pending order into zero cash or a sale."""
+    _require(isinstance(row, dict) and (row.keys() == _ORDER or compact and row.keys() == _LABEL),
+             "Incomplete or disputed cash order")
+
+
 def _orders(rows, challenger):
     """Validate a complete date before updating either the pool or the lists."""
     _require(type(rows) is list, "Supply a list of dated orders")
     tickers, ranks = set(), set()
     models, lists = {*_CONTROLS, challenger}, {"direct", challenger}
     for row in rows:
-        _require(isinstance(row, dict) and row.keys() >= {
-            "ticker", "rank", "quantity", "status", "net", "forecasts", "selected"
-        }, "Incomplete cash order")
+        check_cash_fields(row)
         ticker, rank = row["ticker"], row["rank"]
         _require(type(ticker) is str and ticker.strip() and ticker not in tickers,
                  "Invalid or duplicate cash order")

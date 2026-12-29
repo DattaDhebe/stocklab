@@ -63,6 +63,19 @@ def _compressed_sizes(inventory, assumptions, stored_bytes):
                        stored_limit_bytes=ceiling + STORED_OVERHEAD)
 
 
+def _capture_sizes(assumptions, metadata, scratch):
+    """Retain metadata alongside each payload, but reuse the capture workspace."""
+    if metadata is None and scratch is None:
+        return
+    _amount("source metadata bytes", metadata)
+    _amount("source scratch bytes", scratch)
+    _require(assumptions["source_bytes"] is not None, "Supply the source size for capture estimates")
+    required = assumptions["source_bytes"] + (metadata or 0) + (scratch or 0)
+    _amount("source capture bytes", required)
+    assumptions.update(source_metadata_bytes=metadata or 0, source_scratch_bytes=scratch or 0,
+                       source_capture_bytes=required)
+
+
 def _project(market, days, indexes, history, inventory, assumptions, limits):
     """Retain each new decision's source first. Prices can continue after the last feasible reservation."""
     current = len(market.sessions) - 1
@@ -73,7 +86,11 @@ def _project(market, days, indexes, history, inventory, assumptions, limits):
     rows, size = assumptions["candidate_rows"], assumptions["reservation_bytes"]
     stored = assumptions.get("stored_bytes", size)
     storage = stored + _RECEIPT_BYTES
-    source = assumptions["source_bytes"] or 0
+    metadata = assumptions.get("source_metadata_bytes", 0)
+    scratch = assumptions.get("source_scratch_bytes", 0)
+    source = (assumptions["source_bytes"] or 0) + metadata
+    source_peak = combined_peak = 0
+    source_limit_date = shortfall = None
     future, missed, unavailable = set(), 0, 0
     for i in indexes:
         if i in recorded:
@@ -102,10 +119,16 @@ def _project(market, days, indexes, history, inventory, assumptions, limits):
             break
         if i != current:
             room = free if dedicated is None else dedicated
-            if room is not None and source > room:
-                blocked.append("source_space")
-                first_failure = first_failure or str(days[i])
+            if room is not None and source + scratch > room:
+                blocked.append("source_space" if source > room else "source_scratch_space")
+                source_limit_date = str(days[i])
+                shortfall = source + scratch - room
+                first_failure = first_failure or source_limit_date
                 break
+            # All previous reservations remain. This session's temporary files
+            # can be released before checking space for its reservation.
+            source_peak = (i - current) * source + scratch
+            combined_peak = source_peak + len(accepted) * storage
             if dedicated is not None:
                 dedicated -= source
             elif free is not None:
@@ -151,6 +174,14 @@ def _project(market, days, indexes, history, inventory, assumptions, limits):
     }
     if "stored_bytes" in assumptions:
         projection["new_stored_bytes"] = stored * extra
+    if "source_capture_bytes" in assumptions:
+        # The last reservation can exceed the previous capture peak. In an
+        # existing study, today's reservation needs no new source capture.
+        combined_peak = max(combined_peak, projection["book_growth_bytes"] + projection["source_growth_bytes"])
+        _amount("combined peak bytes", combined_peak)
+        projection.update(source_metadata_growth_bytes=metadata * (through - current),
+                          source_peak_bytes=source_peak, combined_peak_bytes=combined_peak,
+                          source_limit_date=source_limit_date, source_shortfall_bytes=shortfall)
     return counts, projection, recorded | accepted, through
 
 
@@ -193,7 +224,8 @@ def forecast_capacity(market: EvidenceMarket, *, history: ForecastHistory | None
                       windows: int | None = None, cadence: int | None = None,
                       candidate_rows: int | None = None, reservation_bytes: int | None = None,
                       stored_bytes: int | None = None, free_bytes: int | None = None,
-                      source_bytes: int | None = None, source_free_bytes: int | None = None) -> dict:
+                      source_bytes: int | None = None, source_free_bytes: int | None = None,
+                      source_metadata_bytes: int | None = None, source_scratch_bytes: int | None = None) -> dict:
     """Count possible recording dates and terminal data dates, never outcomes or independent trials."""
     _require(isinstance(market, EvidenceMarket), "Supply dated market evidence")
     market = market.reproject()
@@ -229,6 +261,7 @@ def forecast_capacity(market: EvidenceMarket, *, history: ForecastHistory | None
     if compressed:
         inventory["largest_stored_bytes"] = book.largest_stored_bytes if book else 0
         _compressed_sizes(inventory, assumptions, stored_bytes)
+    _capture_sizes(assumptions, source_metadata_bytes, source_scratch_bytes)
     days = list(market.evidence._source.calendar)
     limits = _terminal_limits(indexes, days, history)
     schedule, projection, accepted, through = _project(market, days, indexes, history, inventory, assumptions, limits)
@@ -256,4 +289,8 @@ def forecast_capacity(market: EvidenceMarket, *, history: ForecastHistory | None
         report["limitations"].append(
             "Gzip affects disk space only. Future stored sizes may differ. Without a supplied size, use the "
             "largest observed gzip file or allow 65,536 extra bytes for a new original size estimate.")
+    if "source_capture_bytes" in assumptions:
+        report["limitations"].append(
+            "Source growth includes retained metadata. Capture workspace is released before each reservation. "
+            "Peaks count successful steps only. Keep space for backups and other temporary files separately.")
     return {**report, "projection_id": _digest(report)}

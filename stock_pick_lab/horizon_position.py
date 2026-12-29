@@ -50,7 +50,15 @@ class HorizonPosition:
         self._signal, self._period, self._issuer = signal, period, row["issuer"]
         self._adverse, self._intraday_stop = adverse, intraday_stop
         self._index, self._done = 0, False
+        self._review_bars = []
         self._value = self._cost = self._proceeds = Decimal(0)
+
+    def request_review(self):
+        """Freeze an optional fifth-close request for a later opening."""
+        from .hold_review import observe
+        _require(self._lot.review_day is None and observe(self) is not None,
+                 "Review requires an eligible fifth-session holding")
+        self._lot.review_day = self._period[4]
 
     @property
     def cost(self) -> Decimal:
@@ -123,6 +131,10 @@ class HorizonPosition:
         with localcontext(prec=_SALE_PRECISION):
             self._cost = lot.buy + lot.buy_fee
             if not self._done:
+                if self._index <= 5:
+                    self._review_bars.append(view.series[lot.ticker][day])
+                elif self._review_bars:
+                    self._review_bars.clear()
                 close = _decimal(view.series[lot.ticker][day].close)
                 self._value = close * lot.shares * terms.scale + lot.paid
             elif result["status"] == "completed":

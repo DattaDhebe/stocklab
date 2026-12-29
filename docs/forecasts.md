@@ -53,6 +53,10 @@ Gzip offers no confidentiality. Store the directory privately.
 The 16 MB file limit and 4 GB book limit apply to the full JSON, including
 its final newline. Use the [capacity planner](forecast_capacity.md) to
 budget separately for receipts and the prices needed to evaluate outcomes.
+If collecting prices requires temporary files, include
+[`--source-scratch-bytes` and `--source-metadata-bytes`](forecast_capacity.md#allow-for-temporary-files)
+in the projection. A full set of forecasts can still run out of space
+before the last outcome is due.
 
 ## Try an offline example
 

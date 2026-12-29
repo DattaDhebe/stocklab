@@ -139,6 +139,98 @@ class CapacityTests(unittest.TestCase):
         for name in ("swing", "positional"):
             self.assertEqual(report["horizons"][name]["outside_calendar"], 2)
 
+    def test_shared_space_reuses_the_capture_workspace_before_writing_the_reservation(self):
+        market = self.c.view(252)
+        options = {"windows": 1, "reservation_bytes": 4000, "stored_bytes": 1000,
+                   "source_bytes": 1000, "source_metadata_bytes": 64, "source_scratch_bytes": 3048}
+        # The workspace happens to equal one stored reservation and its receipt.
+        at_limit = forecast_capacity(market, **options, free_bytes=4112)
+        self.assertEqual(at_limit["schedule"]["additional"], 1)
+        p = at_limit["projection"]
+        self.assertEqual((p["source_peak_bytes"], p["combined_peak_bytes"]), (4112, 4112))
+        self.assertEqual((p["book_growth_bytes"], p["source_growth_bytes"]), (3048, 1064))
+        self.assertEqual((p["source_metadata_growth_bytes"], p["remaining_free_bytes"]), (64, 0))
+        self.assertEqual(p["first_limit_date"], str(self.c.days[254]))
+        self.assertEqual(p["blocked_by"], ["source_space"])
+        short = forecast_capacity(market, **options, free_bytes=4111)
+        self.assertEqual(short["projection"]["blocked_by"], ["source_scratch_space"])
+        self.assertEqual(short["projection"]["first_limit_date"], str(self.c.days[253]))
+        self.assertEqual(short["projection"]["source_limit_date"], str(self.c.days[253]))
+        self.assertEqual(short["projection"]["source_shortfall_bytes"], 1)
+        self.assertEqual(short["schedule"]["additional"], 0)
+        self.assertEqual(short["projection"]["source_sessions"], 0)
+        self.assertEqual(short["projection"]["remaining_free_bytes"], 4111)
+        self.assertEqual(short["projection"]["combined_peak_bytes"], 0)
+
+    def test_running_out_of_source_space_after_the_book_fills_keeps_both_dates(self):
+        options = {"windows": 2, "cadence": 1, "reservation_bytes": 4000, "source_bytes": 100,
+                   "source_metadata_bytes": 10, "source_scratch_bytes": 50}
+        report = forecast_capacity(self.c.view(252), **options, free_bytes=6048 + 5 * 110 + 50)
+        p = report["projection"]
+        self.assertEqual(report["schedule"]["additional"], 1)
+        self.assertEqual(p["blocked_by"], ["book_space", "source_space"])
+        self.assertEqual(p["first_limit_date"], str(self.c.days[254]))
+        self.assertEqual(p["source_limit_date"], str(self.c.days[258]))
+        self.assertEqual(p["source_shortfall_bytes"], 110)
+        self.assertEqual(p["source_sessions"], 5)
+        self.assertEqual(report["horizons"]["direction"]["missing_source"], 1)
+        unlimited = forecast_capacity(self.c.view(252), **options)["projection"]
+        self.assertIsNone(unlimited["source_limit_date"])
+        self.assertIsNone(unlimited["source_shortfall_bytes"])
+
+    def test_one_more_metadata_byte_per_session_can_exclude_a_positional_terminal(self):
+        c = self.c
+        data = fixture("XTKS", "Asia/Tokyo", "JPY", lot_size=100, count=350)
+        c.evidence.write_text(json.dumps(data), encoding="utf8")
+        market = load_evidence(c.evidence, c.days[252]).market(selector="full")
+        options = {"windows": 1, "reservation_bytes": 4000, "free_bytes": 6048, "source_bytes": 1000,
+                   "source_free_bytes": 91 * 1001 + 2000, "source_scratch_bytes": 2000}
+        ids = set()
+        for metadata, sessions, terminal in ((1, 91, 1), (2, 90, 0)):
+            result = forecast_capacity(market, **options, source_metadata_bytes=metadata)
+            ids.add(result["projection_id"])
+            self.assertEqual(result["schedule"]["additional"], 1)
+            self.assertEqual(result["horizons"]["positional"]["with_terminal"], terminal)
+            self.assertEqual(result["horizons"]["positional"]["missing_source"], 1 - terminal)
+            p = result["projection"]
+            retained = sessions * (1000 + metadata)
+            self.assertEqual(p["source_sessions"], sessions)
+            self.assertEqual(p["source_growth_bytes"], retained)
+            self.assertEqual(p["source_metadata_growth_bytes"], sessions * metadata)
+            self.assertEqual(p["source_peak_bytes"], retained + 2000)
+            self.assertEqual(p["combined_peak_bytes"], retained + 2000 + 6048)
+            self.assertEqual(p["remaining_source_free_bytes"], options["source_free_bytes"] - retained)
+            self.assertEqual(p["remaining_free_bytes"], 0)
+        self.assertEqual(len(ids), 2)
+
+    def test_only_new_source_updates_consume_space_and_retained_records_stay_frozen(self):
+        c = self.c
+        c.prepare("NSE", "Asia/Kolkata", "INR", cadence=1)
+        c.reserve(253)
+        original = {p: p.read_bytes() for p in c.book.iterdir()}
+        market = c.view(254)
+        with patch.object(forecasts, "_now", return_value=market.evidence.cutoff):
+            history = self.history(254)
+        baseline = forecast_capacity(market, history=history)
+        report = forecast_capacity(market, history=history, source_bytes=100, source_metadata_bytes=20,
+                                   source_scratch_bytes=80, source_free_bytes=199)
+        self.assertEqual(report["reservation_set_id"], baseline["reservation_set_id"])
+        self.assertEqual(report["inventory"], baseline["inventory"])
+        self.assertEqual((report["schedule"]["recorded"], report["schedule"]["additional"]), (1, 1))
+        self.assertEqual(report["projection"]["source_sessions"], 0)
+        self.assertEqual(report["projection"]["first_limit_date"], str(c.days[255]))
+        self.assertEqual(report["projection"]["combined_peak_bytes"], report["projection"]["book_growth_bytes"])
+        self.assertEqual(original, {p: p.read_bytes() for p in c.book.iterdir()})
+
+    def test_capture_options_require_a_source_size_and_exact_nonnegative_byte_totals(self):
+        market = self.c.view(252)
+        for name in ("source_metadata_bytes", "source_scratch_bytes"):
+            for values in ({name: 0}, *({name: n, "source_bytes": 1} for n in (-1, True, 0.1, 2**53 - 1))):
+                with self.subTest(values=values), self.assertRaises(ValueError):
+                    forecast_capacity(market, windows=1, **values)
+        with self.assertRaises(ValueError):
+            forecast_capacity(market, windows=1, source_bytes=10, source_scratch_bytes=2**53 - 100)
+
     def test_open_registration_checks_signal_decision_and_the_next_five_openings(self):
         c = self.c
         sessions = c.data["sessions"]

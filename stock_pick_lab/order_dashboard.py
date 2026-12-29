@@ -2681,6 +2681,174 @@ Incomplete valuations leave full returns unavailable. These historical results c
 {accounts}</div></section>"""
 
 
+_HOLD_STYLE = """
+.hold-board{margin:18px 0}
+.hold-board h3{margin:18px 0 8px}
+.hold-board h4{margin:0;color:#153567}
+.hold-board details{margin:10px 0}
+.hold-board summary{cursor:pointer;color:#214aab;font-weight:650}
+.hold-board summary:focus-visible{outline:3px solid #375ee6;outline-offset:2px}
+.hold-pairs{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(min(100%,395px),1fr));margin:12px 0}
+.hold-pairs>div{background:#f3f6fb;border-radius:12px;padding:14px;min-width:0}
+.hold-pairs p{font-size:13px;margin-top:5px}
+.hold-pairs .decision{padding-top:10px;margin-top:10px;border-top:1px solid #d8e2ee}
+.hold-pairs .decision strong{font-size:14px}
+.hold-pairs .distribution{margin-top:7px;height:10px}
+.hold-pairs .better{background:#007c70}.hold-pairs .worse{background:#bc442e}
+.hold-pairs .tied{background:#6f82a1}
+.hold-pairs .unknown{background:repeating-linear-gradient(120deg,#d5deea 0 4px,#9fb0c6 4px 6px)}
+@media print{.hold-pairs .decision{break-inside:avoid;print-color-adjust:exact}}
+"""
+
+_HOLD_NAMES = {"original": "Original", "all": "Request every exit", "weak": "Below entry",
+               "ordinary": "Ordinary", "downside": "Downside", "distance": "Distance",
+               "distance_downside": "Distance + downside"}
+
+
+def _hold_policy(key, policy, supported):
+    counts = ("better", "worse", "tied", "unknown")
+    requests = _count(policy["requests"], supported)
+    different = _count(policy["different"], supported)
+    outcomes = {k: _count(policy[k], requests) for k in counts}
+    changes = {k: _count(policy["changed_" + k], different) for k in counts}
+    if sum(outcomes.values()) != requests or sum(changes.values()) != different:
+        raise ValueError("Fifth-close decisions do not reconcile")
+    gain = _number(policy["net_change_bps"], signed=True, suffix=" bp")
+    line = f'<div class="decision"><strong>{_HOLD_NAMES[key]} · Mean change {gain}</strong>'
+    line += f'<p>{requests:,} requests · ' + " · ".join(f"{v:,} {k}" for k, v in outcomes.items()) + "</p>"
+    if requests:
+        bar = "".join(f'<i class="{k}" style="width:{100 * v / requests:.6f}%"></i>' for k, v in outcomes.items() if v)
+        line += f'<div class="distribution" aria-hidden="true">{bar}</div>'
+    if key != "ordinary":
+        base = "Downside" if key == "distance_downside" else "Ordinary"
+        line += f'<p>{different:,} changed vs {base}'
+        if different:
+            line += " · " + " · ".join(f"{v:,} {k}" for k, v in changes.items())
+        line += "</p>"
+    paired = policy["paired"]
+    if paired and paired["blocks"]:
+        intervals = " · ".join(f'{_count(b["length"])} dates {_number(b["lower"])} to {_number(b["upper"])}'
+                               for b in paired["blocks"])
+        line += f'<p>95% intervals in bp · {intervals}</p>'
+    else:
+        line += "<p>95% intervals unavailable</p>"
+    return line + "</div>"
+
+
+def _hold_pairs(score, horizon, cost):
+    dates, n = _count(score["dates"]), _count(score["reviews"])
+    total = _count(score["proposals"])
+    before = {k: _count(score["before_review"][k]) for k in
+              ("pending", "unallocated", "unfilled", "completed", "unresolved", "ineligible")}
+    if n + sum(before.values()) != total:
+        raise ValueError("Unreconciled fifth-close proposals")
+    unsupported = _count(score["unsupported"], n)
+    unknown, cap = _count(score["unknown"], n), _count(score["at_cap"], n)
+    scored = _count(score["scored_dates"], min(dates, n - unsupported, n - unknown))
+    heading = f"""<div><h4>{_name(horizon)} · {_name(cost)}</h4>
+<p>{total:,} proposals · {n:,} reviews · {unsupported:,} unsupported · {unknown:,} unknown · {cap:,} at the cap</p>
+<p>{dates:,} signal dates · {scored:,} scored dates</p>"""
+    if total > n:
+        heading += "<p>Before review · " + " · ".join(f"{v:,} {k}" for k, v in before.items() if v) + "</p>"
+    if not scored:
+        warning = ("No eligible fifth closes" if not n else "Insufficient training history" if n == unsupported
+                   else "No supported pair with both exits known")
+        return heading + f'<p class="warning">{warning}</p></div>'
+    policies = score["policies"]
+    rows = "".join(_hold_policy(k, policies[k], n - unsupported) for k in
+                   ("ordinary", "downside", "distance", "distance_downside"))
+    errors = " · ".join(f'{_name(k)} {_number(score["mean_absolute_error_bps"][k])}'
+                        for k in ("zero", "mean", "ordinary", "distance"))
+    return heading + f"<p>Mean absolute error in bp · {errors}</p>{rows}</div>"
+
+
+def _hold_case(scenario, stop, fee):
+    accounts, common = scenario["accounts"], scenario["common"]
+    benchmark = _number(scenario["benchmark_return_pct"], suffix="%", signed=True)
+    title = f'<div><h4>{_name(stop)} · {_name(fee)}</h4><p>Benchmark {benchmark}</p>'
+    if common:
+        through = date.fromisoformat(common["through"]).isoformat()
+        title += f"<p>Common close {through}</p>"
+    active = any(_count(row["reviews"]) for row in accounts.values())
+    if not active:
+        title += '<p class="warning">No eligible fifth closes · Original plan retained</p>'
+    lines = []
+    for name, label in _HOLD_NAMES.items():
+        row = accounts[name]
+        n = _count(row["reviews"])
+        if type(row["complete"]) is not bool or n + _count(row["ineligible"]) != _count(row["open_at_fifth"]):
+            raise ValueError("Invalid funded review coverage")
+        requests = _count(row["requests"], n - _count(row["unsupported"], n))
+        completed = _count(row["sales"]["completed"])
+        sold = _count(row["review_sales"], min(requests, completed))
+        wins = _count(row["sales"]["wins"], completed)
+        gain = _number(row["return_pct"] if row["complete"] else None, suffix="%", signed=True)
+        risk = _number(row["max_drawdown_pct"] if row["complete"] else None, suffix="%")
+        both = row["complete"] and accounts["original"]["complete"]
+        edge = _number(row["edge_vs_original_pp"] if both else None, suffix=" pp", signed=True)
+        if not active and name != "original":
+            continue
+        lines.append(f"""<div class="decision"><strong>{label} · Return {gain}</strong>
+<p>Drawdown {risk} · vs original {edge}</p>
+<p>{n:,} reviews · {row["unsupported"]:,} unsupported · {requests:,} requests
+· {sold:,} review sales · {_count(row["blocked_openings"]):,} blocked openings</p>
+<p>{wins:,} wins in {completed:,} sales · {_count(row["unresolved"]):,} unresolved</p>""")
+        if common and not all(a["complete"] for a in accounts.values()):
+            mark = common["accounts"][name]
+            lines.append(f"""<p>Equity {_number(mark["equity"])} · Realized {_number(mark["realized"], signed=True)}
+· Unrealized {_number(mark["held"], signed=True)} · {_count(mark["open_positions"]):,} open</p>""")
+        lines.append("</div>")
+    return title + "".join(lines) + "</div>"
+
+
+def _hold_chart(report, currency, challengers):
+    from .hold_review import checked_hold
+
+    data = checked_hold(report)
+    control = report["cash_reservations"]
+    if (challengers != [control["challenger"]] or data["currency"] != currency or not re.fullmatch("[A-Z]{3}", currency)
+            or type(data["synthetic"]) is not bool):
+        raise ValueError("Incompatible fifth-close comparison")
+    source = "Synthetic or mixed" if data["synthetic"] else "Unverified inputs"
+    cutoff = date.fromisoformat(data["release_before"]).isoformat()
+    periods, accounts, support = [], [], []
+    for window in ("later", "released", "withheld"):
+        pairs = "".join(_hold_pairs(data["periods"][window][h][cost], h, cost)
+                        for h in ("swing", "positional") for cost in ("normal", "doubled"))
+        periods.append(f'<details{" open" if window == "later" else ""}><summary>{_name(window)} · Exit pairs</summary>'
+                       f'<div class="hold-pairs">{pairs}</div></details>')
+    for h in ("swing", "positional"):
+        for fee in ("normal", "doubled"):
+            for year, row in data["support"][h][fee].items():
+                if not re.fullmatch("[0-9]{4}", year) or type(row["ready"]) is not bool:
+                    raise ValueError("Invalid annual holding support")
+                state = "Ready" if row["ready"] else "Unsupported"
+                support.append(f"""<p>{year} · {_name(h)} · {_name(fee)} · {state} · {_count(row["observations"]):,} pairs
+· {_count(row["dates"]):,} dates · {_count(row["span_days"]):,} days</p>""")
+        for window in ("continuous", "restart"):
+            table = data["funded"][window][h]
+            cards = "".join(_hold_case(table[g][c], stop, c) for g, stop in
+                            (("costs", "standard"), ("adverse_costs", "adverse")) for c in ("normal", "doubled"))
+            accounts.append(f'<details><summary>{_name(window)} · {_name(h)}</summary>'
+                            f'<div class="hold-pairs">{cards}</div></details>')
+    return f"""<section class="hold-board"><div class="line"><h2>Should a fifth close change the exit?</h2>
+<span class="pill">{source} · {currency}</span></div>
+<p>Compare keeping the original plan with requesting an exit after five sessions. The earliest sale is at the
+next opening. A stop or target crossed at the open takes priority. No automatic promotion or verified accuracy.</p>
+<h3>Isolated orders</h3>
+<p>Later signals start on {cutoff}. Withheld signals predate that cutoff but reach it before maturity.
+An unsupported model keeps the original plan. Unknown pairs lack at least one sale and can also be unsupported.</p>
+<p>Each change measures the gain over keeping the plan in basis points (bp), averaging known pairs within each
+scored date first. Bars count requests from left to right by better, worse, tied and unknown outcomes.
+Changed decisions compare each variant with the named model. The ordinary stop distance input caps at 5%.</p>
+<details><summary>Annual training support</summary>{"".join(support) or "<p>No training windows</p>"}</details>
+{"".join(periods)}
+<h3>Funded accounts</h3>
+<p>Continuous carries positions across the cutoff. Restart uses fresh capital. Compare each return with Original
+in percentage points (pp). Incomplete accounts have no full return. Common close values include unsold positions.</p>
+{"".join(accounts)}</section>"""
+
+
 def _page(report):
     funded, context = report["funded"], report["context"]
     cases = funded["scenarios"]
@@ -2781,6 +2949,9 @@ def _page(report):
     if "qualification_history" in report:
         panels += _qualification_chart(report, currency, challengers)
         style += _QUALIFICATION_STYLE
+    if "hold_review" in report:
+        panels += _hold_chart(report, currency, challengers)
+        style += _HOLD_STYLE
     if challengers or any(report.get(key) is not None for key in ("stop_review", "recency_review", "breadth_review")):
         style += _STOP_STYLE
     if report.get("paired_orders") is not None:

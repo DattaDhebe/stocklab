@@ -136,10 +136,22 @@ def check_incomplete(sale):
                                                   "target_trigger_day", "target_refusal_received_at"))
                  and all(_same(sale.get(k, 0), 0) for k in ("quantity", "held_quantity"))
                  and all(sale.get(k, []) == [] for k in ("attempts", "retry_days"))
-                 and type(adjustments) is list and len(adjustments) <= 1
-                 and all(type(change) is dict and change.get("shares_before") == change.get("shares_after") == 0
-                         and change.get("credit", 0) == 0 for change in adjustments),
+                 and type(adjustments) is list and len(adjustments) <= 1,
                  "Execution without a purchase")
+        if "planned_quantity" in sale or "prior_volume_cap" in sale:
+            planned, cap = sale.get("planned_quantity"), sale.get("prior_volume_cap")
+            _require(type(planned) is int and type(cap) is int and 0 <= planned <= cap
+                     and (planned == 0) == (sale["reason"] == "size_below_lot"),
+                     "Invalid proposed shares on a refusal")
+        if adjustments or "initial_stop" in sale or "initial_target" in sale:
+            _require(all(_price(sale.get(k)) for k in ("initial_stop", "initial_target"))
+                     and sale["initial_stop"] < sale["initial_target"], "Invalid protection on a refusal")
+        if adjustments:
+            # A refused opening can still have an ex-date action. Reuse the
+            # exact sale checks with zero shares, no credit and just that day.
+            day = _date(sale.get("day"))
+            _require(status == "unfilled", "Unexpected adjustment before a skipped purchase")
+            _shares(dict(sale, quantity=0, exit_quantity=0), day, day, (1, 1), 0)
 
 
 def _sum_bounds(values):
@@ -403,6 +415,8 @@ def _trail(sale, start, end, funded, adjustments):
             valid = raw == limit
         elif reason == "stop":
             valid = raw <= min(opening, stop) if funded else raw == min(opening, stop)
+        elif reason == "review_exit":
+            valid = funded and raw == opening and stop <= raw <= limit and day > start
         elif reason in ("issuer_notice_exit", "target_retry"):
             valid = raw == min(opening, limit) and day > start and (funded or reason == "target_retry")
         else:
@@ -511,6 +525,10 @@ def _execution(lot, sale, period, funded, adverse, *, intraday_stop=False):
         category, stop, observed, low = lot.stop_fill()
         expected = low if adverse or (intraday_stop and category == "intraday") else min(observed, stop)
         valid = at_open == observed and raw == expected
+    elif reason == "review_exit":
+        valid = (funded and len(period) >= 6 and lot.review_day == period[4] and end in period[5:]
+                 and raw == at_open and lot.stop < raw < lot.target
+                 and [d for d, _ in lot.review_blocks] == [str(d) for d in period[5:period.index(end)]])
     elif reason in ("target_retry", "issuer_notice_exit"):
         valid = raw == min(at_open, lot.target)
     else:

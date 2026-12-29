@@ -29,6 +29,18 @@ Use a separate environment and follow the [source installation
 example](../README.md#try-the-development-checkout). For v0.2.0, use
 the release links above.
 
+The [fifth-close review](hold_review.md) compares later opening sales
+with the original exit plan. Add `--hold-review` to a cash reservation
+replay. Inspect the original, always-request and below-entry controls,
+annual training support, unavailable outcomes and funded drawdowns.
+These comparisons leave the default exit plan unchanged.
+
+The [paper portfolio review](portfolio_risk.md) can reconcile an optional
+purchase history against surviving positions and sales. It checks earlier
+exposure limits again when sizing a replacement proposal. A still-pending
+approval cannot count as a confirmed cost refusal. The [storage estimate](forecast_capacity.md)
+now includes optional source metadata and peak capture workspace.
+
 The [issuer history comparison](qualification_history.md) tests whether
 counting previous qualifications changes the first 90-session pick.
 Add `--qualification-history` to either cash replay. Use

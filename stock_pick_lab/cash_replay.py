@@ -21,6 +21,7 @@ from .paired_replay import _plans, _sale
 from .participation import participation
 from .provenance import implementation_pin
 from .research import _signal_price
+from .sale_integrity import check_incomplete
 from .screen_forecasts import _screen_at
 from .validation import _digest
 
@@ -95,9 +96,14 @@ def _bought(first, row, day, entry, model, plan):
     position = _Position(first, row, day, (entry,), model, plan["reserved"], row["levels"],
                          fixed_quantity=plan["quantity"])
     event = position.session(day, entry, True, False)
+    if event and event["status"] == "unfilled":
+        check_incomplete(event)
+        _require(position.result["entry"] is None and "reason" in event and event.get("day") == str(entry),
+                 "Unconfirmed opening refusal")
+        return 0
     if position.result["entry"] is not None:
         return 1
-    return 0 if event and event["status"] == "unfilled" else None
+    return None
 
 
 def _outcome(terminal, row, day, period, model, plan, retry):
@@ -203,7 +209,7 @@ class _Study:
         self.details = deque(maxlen=limit)
 
     def process(self, market, calendar, i, mature, start, split, value, state, prepared, first, terms, retry, openings,
-                *, capture_for=None, qualification=None):
+                *, capture_for=None, qualification=None, hold=None):
         day, end = calendar[i], i + self.length
         due = calendar[end] if end < len(calendar) else None
         key = ("training" if day < start else "later" if day >= split else
@@ -225,6 +231,9 @@ class _Study:
             ))
             if qualification is not None:
                 qualification.freeze(i, projected, detail["first_choices"])
+            if hold is not None:
+                comparison, horizon = hold
+                comparison.record(i, horizon, projected)
             if capture_for is not None:
                 from .cash_reservations import capture
                 name, offers = capture_for
@@ -270,7 +279,7 @@ class _Study:
 
 
 def compare_cash(market, history, terms, panel, start, split, calendar, lengths, limit, retry, pin, *,
-                 challenger="participation", reservations=None, qualification=None):
+                 challenger="participation", reservations=None, qualification=None, hold=None):
     """Forecast all sized WATCH orders and compare positive subsets of the original three."""
     _require(all(t.bps is not None for t in terms.values()), "Cash comparison requires known trading costs")
     two_stage = challenger == "two_stage"
@@ -299,7 +308,8 @@ def compare_cash(market, history, terms, panel, start, split, calendar, lengths,
         for name, study in studies.items():
             study.process(market, calendar, i, mature, start, split, features.get(i), state, prepared, first,
                           terms, retry, openings, capture_for=(name, dated) if dated is not None else None,
-                          qualification=qualification if name == "positional" else None)
+                          qualification=qualification if name == "positional" else None,
+                          hold=(hold, name) if hold is not None else None)
         if dated is not None:
             reservations[i] = None if prepared is None else {} if None in dated.values() else dated
     if not two_stage:

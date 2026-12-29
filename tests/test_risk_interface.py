@@ -280,6 +280,38 @@ class RiskInterfaceTests(unittest.TestCase):
 
 @unittest.skipUnless(HAS_MCP, "Install the mcp extra to exercise the agent connection")
 class AgentRiskTests(unittest.IsolatedAsyncioTestCase):
+    async def test_unmatched_fill_withholds_equity_in_both_cli_and_agent(self):
+        with TemporaryDirectory() as folder:
+            cli, root = parser(), Path(folder)
+            evidence, _ = _demo(cli, root, "uk")
+            book = root / "restored.json"
+            write_risk_demo(book, "uk", sizing=True)
+            data = json.loads(book.read_bytes())
+            position, = data["positions"]
+            position.update(lot_id="held-lot", carried_from="2025-12-30T15:00:00Z")
+            receipt = {"lot_id": "held-lot", "source": "decision", "opened_at": position["carried_from"],
+                       "received_at": "2025-12-30T15:00:05Z", "quantity": 100,
+                       "ticker": position["ticker"], "issuer": position["issuer"]}
+            missing = dict(receipt, lot_id="missing-lot", opened_at="2025-12-30T14:00:00Z")
+            data["purchase_history"] = {"fills": [receipt, missing], "sales": []}
+            book.write_text(json.dumps(data), encoding="utf8")
+            args = _inputs(evidence, book)
+            expected = run(cli.parse_args(["review-risk", *args]))
+            params = StdioServerParameters(command=CLI[0], args=[*CLI[1:], "serve", *args])
+            async with stdio_client(params) as streams, ClientSession(*streams) as client:
+                await client.initialize()
+                tool, = [t for t in (await client.list_tools()).tools if t.name == "review_risk"]
+                self.assertTrue(tool.annotations.readOnlyHint)
+                self.assertIn("purchase_reconciliation", json.dumps(tool.outputSchema))
+                result = await client.call_tool(tool.name, {})
+                self.assertFalse(result.isError)
+                self.assertEqual(result.structuredContent, expected)
+                self.assertNotIn("missing-lot", json.dumps(expected))
+                for row in expected["reviews"]:
+                    self.assertIn("purchase_unmatched", row["purchase_reconciliation"]["reasons"])
+                    self.assertIsNone(row["primary"])
+                    self.assertIsNone(row["joint_quantity"])
+
     async def test_shared_offer_expiry_survives_cli_and_read_only_agent(self):
         with TemporaryDirectory() as folder:
             cli = parser()

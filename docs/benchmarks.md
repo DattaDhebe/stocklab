@@ -186,6 +186,35 @@ compare History’s equity with Relative’s on the last close shared by
 all four accounts. The unrealized amount values History’s open positions
 at that close. Those holdings have yet to sell.
 
+## Should a fifth close change the exit?
+
+Add `--hold-review` to the [cash reservations](cash_reservations.md)
+example. Keep `--funded-horizons --order-dashboard orders.html` for
+the chart. Use `--hold-summary` as the sole summary flag to inspect
+the JSON. The [exit guide](hold_review.md) includes a runnable example
+and the rules for timing, fitting and execution.
+
+Start with **Later · Exit pairs**. The comparison covers positions
+eligible for review after the fifth close. A request may first execute
+at the next opening. Check **Annual training support** before comparing
+forecast errors. Unsupported rules keep the original plan. Missing
+outcomes stay unknown even if an early sale was possible.
+
+Each bar counts requests by how the simulated early exit fared against
+holding. The labels give the counts in the same order. Mean change uses
+all known pairs on scored dates, including unchanged decisions, in
+basis points. A positive change can mean a smaller loss. To isolate
+the effect of the wider distance range, compare **Distance** with
+**Ordinary** and **Distance + downside** with **Downside**.
+
+Open **Funded accounts** and compare the original rule with requesting
+every exit, exiting below entry and the four estimated rules. Check
+requests against review sales and blocked openings. Each funded rule
+can reuse only its own available cash. Compare the same horizon, cost
+and stop setting across continuous and restart windows. An incomplete
+account leaves its full return unavailable. The common close measures
+open positions alongside completed sales.
+
 ## Did the filter pick better stocks?
 
 A filter can avoid losses by sitting out entire days, even when it

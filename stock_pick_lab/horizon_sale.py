@@ -75,6 +75,8 @@ class _Position:
         self.opening_cap = opening_cap
         self.entry_open = self.executed_price = self.exit_reason = None
         self.stop_bar = None
+        self.review_day = None
+        self.review_blocks = []
         self.execution_trace = []
         self.retry_after_receipt = retry_after_receipt
         self.refusal = None
@@ -263,6 +265,8 @@ class _Position:
             raw, reason = min(opening, self.target), "target_retry"
         elif opening >= self.target:
             raw, reason = self.target, "target"
+        elif self.review_day is not None and self.review_day < bar.date and opening > self.stop:
+            raw, reason = opening, "review_exit"
         elif low <= self.stop:
             use_low = adverse or (intraday_stop and opening > self.stop)
             raw, reason = low if use_low else min(opening, self.stop), "stop"
@@ -281,6 +285,14 @@ class _Position:
         blocker = ("locked" if bar.high == bar.low or not bar.volume else "volume" if available < self.shares
                    else "price_limit" if _limited(self.view, self.ticker, bar.date, reference, price) else None)
         timing = {}
+        if reason == "review_exit" and blocker:
+            # A blocked opening request leaves the original intraday protection in force.
+            self.review_blocks.append((stamp, blocker))
+            requested, self.review_day = self.review_day, None
+            try:
+                return self.try_exit(bar, first, final, adverse=adverse, intraday_stop=intraday_stop)
+            finally:
+                self.review_day = requested
         if self.retry_after_receipt:
             if reason == "target" and blocker:
                 # Save this bar's first refusal, never the terminal label clock

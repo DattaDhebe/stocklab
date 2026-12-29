@@ -202,7 +202,7 @@ class _Path:
                     self.changes[book].append(Fraction(book.equity) - previous)
                 _reserve(book, picks.get(name), view, period, cache, cost)
 
-    def report(self, days):
+    def report(self, days, *, baseline="largest"):
         keys = ("missing_dates", "warmup_dates", "comparison_dates", "withheld_dates",
                 "unscored_dates", "outside_calendar_dates")
         pending = len(self.indexes) - sum(self.counts[k] for k in keys)
@@ -216,7 +216,7 @@ class _Path:
                            and not self.counts["outside_calendar_dates"]) else None
         for (group, cost), books in self.cases.items():
             benchmark = None
-            base = books["largest"]
+            base = books[baseline]
             if due and self.through == due and self.opening is not None and not self.gap:
                 value = self.bench[cost].benchmark_prices(self.opening, self.last)
                 benchmark = value * 100 if value is not None else None
