@@ -31,10 +31,17 @@ args = ["--evidence", demo["evidence"], "--selector", demo["selector"],
 report = lab("replay-horizons", *args, "--order-dashboard", "slots.stocklab.html")
 screen = report["funded"]["slot_screen"]["swing"]
 print(screen["reviewed"], screen["feasible"], screen["slots"])
+print(report["slot_review"]["stress_screen"]["swing"]["cohorts"]["all"])
+for cohort, counts in screen["choices"].items():
+    print(cohort, counts["order_only"], counts["membership_changed"], counts["membership_dates"])
 for case in report["funded"]["scenarios"]:
     if case["horizon"] == "swing":
         lower = case["slot_sales"]["affordable"]["below_top_three"]
         print(case["costs"], lower["offers"], lower["purchases"], lower["completed"])
+        test = case["slot_stress"]
+        print(test["charged_costs"], test["control_hurdle"]["purchased"])
+        for name, account in test["accounts"].items():
+            print(name, account["reserved"], account["sales"]["completed"], account["return_pct"])
 ```
 
 Open **slots.stocklab.html** and choose **Affordable**. Under **Before the
@@ -59,6 +66,29 @@ example has one completed purchase from a lower rank under doubled
 costs and zero under normal costs. Neither count measures a cost advantage.
 Switch the demo to `uk` for an example where some purchases lack a known
 exit and the complete account comparison is withheld.
+
+## Preview a different ranking
+
+With `--slot-study`, `funded.slot_screen[horizon].choices` compares two ways
+to fill three slots from the same affordable candidates. One keeps screen
+order. The other ranks by highest projected cash gain in local currency,
+using exact amounts and breaking ties by screen rank. Each feasible candidate
+has a `gain_rank` in the details, even beyond third place. Others have `null`.
+This preview uses ordinary costs even for the doubled-cost scenario.
+It runs before funding and produces no trades or account results.
+
+Read `all` without a split. With `--split-on`, `earlier` covers signals
+before that date and `later` starts on it. Each group reports integer counts.
+
+- `dates` includes recorded signal dates whose offers can be reconstructed,
+  even empty lists. `eligible` sums feasible candidates across those dates.
+- `priority_dates` counts dates with at least two candidates.
+  `membership_dates` counts dates with more than three. If it is zero,
+  nobody could be replaced. Otherwise zero `membership_changed` means the
+  same stocks stayed on the list despite alternatives. Their order can change.
+- `list_changed` counts dates with either a reshuffle of the same names
+  (`order_only`) or different names (`membership_changed`).
+  `replacements` totals the new names across dates.
 
 ## What the replay knows
 
@@ -125,6 +155,150 @@ For an agent, pass the same inputs and flags to `stocklab serve` with
 settings share observations. No scenario can verify forward accuracy,
 activate a model or authorize trading.
 
+## Compare portfolios before a price goes missing
+
+If one account loses a reliable price on Tuesday, the other might still
+sell on Friday. Use the **last shared close** to compare their values on
+the same date. A later sale cannot change the earlier comparison. The
+dashboard shows Affordable minus Original, with a breakdown by purchase.
+The CLI and agent also compare Qualified against Original and Affordable
+against Qualified.
+
+Read `case["slot_marks"]["affordable_vs_original"]` in the example below.
+A missing shared valuation gives `null`. A difference of `"0"` means the
+accounts had equal value. Amounts are decimal strings in the market's
+cash currency. Use the full precision when checking totals.
+
+| Field | What to check |
+| --- | --- |
+| `date`, `sessions`, `excluded_sessions` | The common window includes the first signal. Exclusions count later observed sessions in this scenario. |
+| `before`, `after` | Each side shows cash, marked equity, drawdown through this close, sold and open counts, and fees. |
+| `closed_net`, `open_change` | Add both to starting cash to recover equity. Open change includes price movement and settled income less entry charges. No exit fee is assumed on a holding. |
+| `shared`, `added`, `omitted` | Match signal date, listing and issuer even when ranks change. Omitted purchases enter with the opposite sign. Each group separates completed and open amounts. |
+| `equity_change` | Sum the three signed contributions. A positive value favors the first list in the comparison name. |
+| `matched_cash_change` | A separate conditional difference when both books stop with identical outstanding positions and histories after all scheduled decisions. It assumes identical future receipts. |
+
+When `settled` is false, keep the full return unknown. The date depends
+on later interruptions and cannot serve as an exit rule. In
+`slot_review.mark_comparisons.groups`, compare lead, deficit and tie
+counts by period, horizon, costs and list pair. `matched_cash` is a subset
+of `partial`. Each count describes a scenario, and many scenarios use
+the same prices.
+
+## Why higher costs can change the winner
+
+Open **Shortlist cost comparison** in the order dashboard. Read the date
+first. Each card compares two lists at the last close available for all
+three lists under both cost schedules. A bar to the right favors the first
+list. A tie with purchases and a day when both lists held only cash have
+different labels.
+
+Suppose the ordinary account buys 79 shares. Under doubled costs only 78
+fit the budget. If volume allows a sale of 78 shares on the target day,
+the larger position might have to try again tomorrow. To explain the
+difference, StockLab first reprices the same 79 shares, then recalculates
+the invoices for 78 on the same dates, then compares the actual simulated
+exit. A flat session charge can stay the same when the share count falls.
+
+In `slot_review.cost_comparisons.settings`, choose the same cohort,
+horizon, allocation, stop and issuer review. Each setting has one
+`common` record, or `null` when the six accounts never shared a close.
+Under `common.accounts`, read one list at a time.
+
+| Question | How to check the amounts in local currency |
+| --- | --- |
+| How much did the ordinary account gain or lose? | `normal_change` is marked equity less starting cash. |
+| What would the original orders cost under stress? | Add signed `fee_effect` and `slippage_effect` to `normal_change` to get `fixed_change`. Held shares incur entry costs only. |
+| What changed when the account ran again? | Add `decision_effect` to `fixed_change` to get `doubled_change`. The decision effect sums the signed changes for `shared`, `added` and `omitted` purchases. |
+| Did the same purchase have a different outcome? | `shared.size_effect` uses the new quantity and the original exit path. `shared.exit_effect` is the remainder, including differences in exit timing, paid income or an outstanding holding. `resized` and `different_exit` can count the same purchase. |
+| Which sales made money? | Read `completed`, `rises` and `net_wins` separately in `normal` and `doubled`. Expectancy is average net profit per completed sale. Profit factor is unavailable without a loss. |
+
+For a head-to-head result, `common.comparisons.affordable_vs_original`
+subtracts Original from Affordable for each amount. The matching entry
+under `common.shared_effects` splits the shared amount by size and exit.
+Add `extensions.normal.affordable_vs_original.later_change` to the
+ordinary difference to recover the ordinary pair's own `slot_marks`
+difference. Check `extra_sessions` before comparing those endpoints.
+Repeat with `doubled`. Extra days can change the apparent winner.
+
+Repricing assumes proportional income and preserves the original path even
+when an order would be unaffordable. `excess_charges` counts hypothetical
+sale bills above proceeds. Treat the entire comparison as exploratory.
+An unsettled mark cannot measure a completed return. No amount here is a
+training label or independent accuracy evidence.
+
+## Would these picks cover higher costs?
+
+In the [offline example](#try-the-offline-example), open the section with
+this heading. The comparison asks whether demanding a larger margin
+before committing cash changes the outcome. It runs automatically with
+`--funded-horizons --slot-study`. The original three lists and their
+ten research checks stay separate.
+
+Suppose a stock fits the budget at 100 shares and the sale forecast
+leaves a small profit after ordinary costs. After doubling fees and
+slippage, only 99 shares fit and the estimate is negative. Guarded keeps
+the stock in its slot and tests the size its own portfolio can reserve.
+Rescreened can give that slot to a lower-ranked stock before the list
+freezes. After that, a rejection leaves the slot empty.
+
+| Compare | What changes |
+| --- | --- |
+| Guarded vs Affordable | Keep the Affordable names. At the proposed quantity, require strictly positive projected gain after doubled costs. |
+| Rescreened vs Guarded | Start from all positive calls. Check ordinary and doubled costs separately at each schedule's own whole-lot size. Select up to three passing both, in original screen order. |
+| Ranked vs Rescreened | Sort that same passing pool by the smaller of the two projected cash gains. Take up to three. Original rank breaks ties. |
+
+```mermaid
+flowchart TD
+    A[Positive forecasts at the signal close] --> B[Ordinary sizing and fees]
+    A --> C[Doubled sizing and fees]
+    B --> D[Affordable names]
+    B --> E[Positive under both schedules]
+    C --> E
+    D --> F[Guarded]
+    E --> G[Rescreened in original order]
+    E --> H[Ranked by smaller projected gain]
+    F --> I[Freeze each list before issuer review]
+    G --> I
+    H --> I
+    I --> J[Check doubled costs at each account's proposed size]
+    J --> K[Replay the next opening and charge the scenario rates]
+```
+
+Each alternative maintains independent cash and holdings. All three
+recheck doubled costs before reserving, even when the scenario charges
+ordinary costs. The optimizer uses this same hurdle to compare order
+permutations. A projected gain assumes a purchase. No estimate of the
+probability of buying enters this ranking.
+
+### Reading the counts
+
+* **Before allocation**, use `slot_review.stress_screen` by horizon and
+  cohort. The counts `normal_only`, `doubled_only`, `both` and `neither`
+  sum to `positive`. Even a higher fee schedule can move an invoice below
+  a rounding boundary. `dropped` and `added` compare Rescreened with
+  Guarded. `order_only` and `membership_changed` count dates when Ranked
+  rearranges or replaces names from Rescreened. Use `funded.stress_examples`
+  for individual quantities and projected gains. Hiding these rows leaves
+  the summary and all decisions unchanged.
+* **At reservation**, read the scenario's `slot_stress.orders` by list.
+  A cost refusal counts a positive quantity that failed the doubled
+  hurdle. An issuer veto and an order too small for one lot have separate
+  reasons. The scenario's `charged_costs` apply to actual paper cash flows.
+* **After the opening**, check `slot_stress.control_hurdle.purchased`.
+  This checks Affordable purchases using the quantities reserved at their
+  original signal closes. A later split cannot rewrite that estimate.
+  `completed` is a subset of `purchased`. Add purchases, unfilled orders
+  and pending openings to reconcile `reserved`. These counts describe
+  forecasts. Use `accounts` for simulated sales and drawdowns.
+* **At comparison**, `slot_stress.marks` shows a separate date for each
+  pair. Never chain differences across unequal dates. A missing valuation,
+  an idle account and a settled loss have different meanings. An idle
+  account has no measured success rate.
+
+These historical alternatives reuse the same observations. They cannot
+establish independent accuracy, provide training labels or authorize orders.
+
 ## When the share count changes
 
 In this fictional example, the first three stocks cost too much for a
@@ -145,10 +319,18 @@ args = ["--evidence", demo["evidence"], "--selector", demo["selector"],
         "--funded-horizons", "--slot-study"]
 report = lab("replay-horizons", *args, "--order-dashboard", "bonus.stocklab.html")
 print(report["slot_review"]["action_audit"])
+for setting in report["slot_review"]["cost_comparisons"]["settings"]:
+    common = setting["common"]
+    if common is not None:
+        print(setting["horizon"], common["date"], common["settled"],
+              common["comparisons"]["affordable_vs_original"])
 for case in report["funded"]["scenarios"]:
     if case["horizon"] == "swing":
         row = case["action_audit"]["affordable"]
         print(case["costs"], row["raw_change_pct"], row["adjusted_change_pct"], row["shortfall"])
+        mark = case["slot_marks"]["affordable_vs_original"]
+        if mark is not None:
+            print(mark["date"], mark["equity_change"], mark["after"]["open"], mark["settled"])
 ```
 
 Open **bonus.stocklab.html** and select **Swing**. Look for *Bonus issue*.

@@ -271,6 +271,67 @@ def _slot_counts(row, maximum=None):
     return n, completed, _count(row["wins"], completed)
 
 
+_CHOICE_STYLE = """
+.slot-preview{margin:16px 0}
+.slot-columns{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:24px;align-items:center}
+.slot-columns .distribution{height:18px;gap:2px}
+.slot-columns .reordered{background:#4665d4}
+.slot-key{display:flex;gap:5px 16px;flex-wrap:wrap;font-size:13px;margin-top:9px}
+.slot-columns .metric b{font-size:26px}
+@media(max-width:760px){.slot-columns{grid-template-columns:minmax(0,1fr);gap:0}}
+@media print{.slot-preview{print-color-adjust:exact;-webkit-print-color-adjust:exact}}
+"""
+
+
+def _slot_preview(case, screen, currency):
+    """Compare up to three names on the same isolated budget before any account is funded."""
+    choices = screen.get(case["horizon"], {}).get("choices")
+    if choices is None:
+        return ""
+    title = ('<section class="slot-preview"><div class="line"><h3>Three slots by projected gain</h3>'
+             '<span class="pill">Preview only</span></div>')
+    row = choices.get(case["cohort"])
+    if row is None:
+        return title + '<p>Preview unavailable for this group of dates.</p></section>'
+    dates = _count(row["dates"], _count(case["planned_dates"]))
+    priority = _count(row["priority_dates"], dates)
+    membership = _count(row["membership_dates"], priority)
+    changed = _count(row["list_changed"], priority)
+    different = _count(row["membership_changed"], membership)
+    reordered = _count(row["order_only"], changed)
+    replacements = _count(row["replacements"], 3 * different)
+    # Each date with four or more choices needs at least one name outside
+    # the three slots. Every additional replacement needs another candidate.
+    eligible = _count(row["eligible"], None if membership else dates + 2 * priority)
+    if (changed != reordered + different or replacements < different
+            or eligible < 2 * priority + 2 * membership + replacements - different
+            or screen.get("preliminary_costs", "normal") != "normal" or screen.get("reserves_cash", False) is not False):
+        raise ValueError("Inconsistent slot preview")
+    coverage = f"{dates:,} of {case['planned_dates']:,} planned dates reviewed"
+    note = ('<p class="hint">Each stock is priced alone at ordinary costs, even in doubled-cost scenarios. '
+            'This preview comes before shared funding and measures no investment outcomes.</p></section>')
+    if not priority:
+        status = "No eligible stocks" if dates else "No dates reviewed"
+        if eligible:
+            status = "No date had two eligible stocks to reorder"
+        return title + f"<p>{status} · {coverage}.</p>" + note
+    bars, legend = [], []
+    for label, key, n in (("Unchanged", "unavailable", priority - changed), ("Order only", "reordered", reordered),
+                          ("Different members", "allowed", different)):
+        if n:
+            bars.append(f'<i class="{key}" style="width:{100 * n / priority:.5f}%"></i>')
+        legend.append(f'<span><i class="key {key}"></i>{label} <b>{n:,}</b></span>')
+    swaps = "1 replacement" if replacements == 1 else f"{replacements:,} replacements"
+    return title + f"""<p>Compare the first three affordable stocks in screen order with the same pool
+ranked by highest projected net gain in {escape(currency)}. Exact ties keep screen rank.</p>
+<div class="slot-columns"><div><div class="metric"><b>{changed:,} of {priority:,}</b>
+<strong>lists changed</strong></div><p>{eligible:,} eligible stock appearances · {coverage}.
+The bar covers dates with at least two choices.</p></div><div>
+<div class="distribution" aria-hidden="true">{''.join(bars)}</div><div class="slot-key">{''.join(legend)}</div>
+<p>{membership:,} dates with more than three choices · {swaps}</p></div></div>
+{note}"""
+
+
 def _slot_panel(case, currency):
     if "slot_sales" not in case:
         return ""
@@ -302,6 +363,294 @@ def _slot_panel(case, currency):
 <p>Teal shows offers from rank four or lower. Each list has its own account under the selected scenario.
 Profit error compares the forecast and its training prior on the same closed sales. Lower Brier scores are better.
 An idle or incomplete account has no settled comparison.</p><div class="cards">{"".join(cards)}</div>"""
+
+
+_MARK_STYLE = """
+.slot-marks{margin:16px 0}
+.mark-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:24px;align-items:center;margin-top:12px}
+.mark-grid .metric b{font-size:26px}
+.mark-bars{padding:14px 16px;background:#f1f5fc;border-radius:13px;font-size:14px}
+.mark-axis{position:relative;background:#dce5f2;height:10px;border-radius:4px;margin:5px 0 10px}
+.mark-axis i{position:absolute;height:100%;border-radius:4px}
+.mark-axis:after{content:"";position:absolute;left:50%;top:-3px;height:16px;width:2px;background:#435876}
+@media(max-width:720px){.mark-grid{grid-template-columns:minmax(0,1fr);gap:12px}}
+@media print{.mark-bars{print-color-adjust:exact;-webkit-print-color-adjust:exact}}
+"""
+
+
+def _mark_axis(amount, scale):
+    offset = float(50 * Fraction(amount) / scale)
+    return f"""<div class="mark-axis" aria-hidden="true">
+<i class="{'refused' if amount < 0 else 'allowed'}"
+style="left:{50 + min(0, offset):.5f}%;width:{abs(offset):.5f}%"></i></div>"""
+
+
+def _slot_marks(case, currency):
+    """Display only the common window. Later account totals may include different sales."""
+    marks = case.get("slot_marks") or {}
+    if "affordable_vs_original" not in marks:
+        return ""
+    title = '<section class="slot-marks"><h3>Affordable vs Original</h3>'
+    mark = marks["affordable_vs_original"]
+    if mark is None:
+        return title + '<p>No shared close. The equity difference is unavailable.</p></section>'
+    day = date.fromisoformat(mark["date"])
+    sessions, excluded = _count(mark["sessions"]), _count(mark["excluded_sessions"])
+    settled = mark["settled"]
+    if (str(day) != mark["date"] or type(settled) is not bool or (settled and excluded)
+            or not 1 <= sessions <= (day - date.fromisoformat(case["first_signal"])).days + 1):
+        raise ValueError("Invalid shared close")
+    groups = ("shared", "added", "omitted")
+    counts = {key: _count(mark[key]["purchases"]) for key in groups}
+    amounts = {key: _net(mark[key]["change"]) for key in groups}
+    change = _net(mark["equity_change"])
+    if (sum(map(Fraction, amounts.values())) != Fraction(change)
+            or any(not counts[k] and amounts[k] for k in groups)):
+        raise ValueError("Unreconciled marked equity change")
+    positions = []
+    for key, label, extra in (("before", "Original", "omitted"), ("after", "Affordable", "added")):
+        sold, held = _count(mark[key]["completed"]), _count(mark[key]["open"])
+        if sold + held != counts["shared"] + counts[extra] or settled and held:
+            raise ValueError("Inconsistent purchases at shared close")
+        positions.append((label, f"{sold:,} sold · {held:,} still held"))
+    unit = escape(currency)
+    scale = max(abs(Fraction(d)) for d in amounts.values()) or 1
+    bars = []
+    for key, amount in amounts.items():
+        bars.append(f"""<div class="line"><span>{key.capitalize()} · {counts[key]:,}</span>
+<b>{_lot_cash(amount)}</b></div>{_mark_axis(amount, scale)}""")
+    note = '<p class="hint">Both accounts settled.</p>'
+    if not settled:
+        note = ('<p class="warning"><b>Partial comparison.</b> Equity includes any holdings still open. '
+                'This difference cannot establish available cash, a completed sale or a full return.</p>')
+    if mark["matched_cash_change"] is not None:
+        difference = _net(mark["matched_cash_change"])
+        if (settled or not 0 < mark["before"]["open"] == mark["after"]["open"] <= counts["shared"]
+                or difference != change or day < date.fromisoformat(case["last_signal"])):
+            raise ValueError("Inconsistent conditional cash at shared close")
+        cash = _lot_cash(difference)
+        note += (f'<p><b>Conditional cash difference · {cash} {unit}</b>. '
+                 'Both accounts halted. This assumes identical future receipts on matching open holdings.</p>')
+    span = "1 session" if sessions == 1 else f"{sessions:,} sessions"
+    later = "1 later session" if excluded == 1 else f"{excluded:,} later sessions"
+    return title + f"""<p>Last shared close · {day} · {span} including the first signal · {later} excluded</p>
+<div class="mark-grid"><div><div class="metric"><b>{_lot_cash(change)} {unit}</b>
+<strong>Marked equity difference</strong></div>{_facts(positions)}</div>
+<div class="mark-bars">{''.join(bars)}<p class="hint">Purchase counts and contributions in {unit}.
+Zero is at the center. Right favors Affordable.</p></div></div>{note}</section>"""
+
+
+_SHORTLIST_STYLE = """
+.shortlist-costs{margin:16px 0}
+.shortlist-costs h4{font-size:16px;margin:0 0 10px}
+.shortlist-costs .line b{font-size:17px;color:#173d97}
+.shortlist-costs summary{cursor:pointer;color:#214aab;font-weight:650;margin-top:8px}
+.shortlist-costs summary:focus-visible{outline:3px solid #375ee6;outline-offset:2px}
+.shortlist-costs .facts{margin-top:5px}
+.shortlist-costs .facts div{padding:3px 0}
+"""
+_LIST_PAIRS = (("affordable", "original"), ("affordable", "qualified"), ("qualified", "original"))
+_COST_FIELDS = ("normal_change", "fee_effect", "slippage_effect", "fixed_change", "decision_effect",
+                "doubled_change", "shared", "added", "omitted")
+
+
+def _shortlist_card(pair, values, counts, scale, unit):
+    after, before = pair
+    names = f"{after.capitalize()} vs {before.capitalize()}"
+    title = f"<h4>{names}</h4>"
+    normal, doubled = ((counts[after][i], counts[before][i]) for i in (0, 1))
+    if not any(normal + doubled):
+        if any(values.values()):
+            raise ValueError("Cost comparison without purchases")
+        return f'<div class="mark-bars">{title}<p>No purchases in either list.</p></div>'
+    change = values["doubled_change"]
+    outcome = ""
+    if not any(doubled):
+        outcome = "No doubled-cost purchases"
+    elif not all(doubled):
+        outcome = f"{(before if doubled[0] else after).capitalize()} had no doubled-cost purchases"
+    elif not change:
+        outcome = "Tie at this close"
+    figures = _facts([(label, _lot_cash(values[key])) for label, key in zip(
+        ("Normal costs", "Fees", "Slippage", "Same orders", "Decisions"), _COST_FIELDS[:5], strict=True)])
+    groups = _facts([(key.capitalize(), _lot_cash(values[key])) for key in _COST_FIELDS[6:]])
+    return f"""<div class="mark-bars">{title}
+<div class="line"><span>Doubled costs</span><b>{_lot_cash(change)} {unit}</b></div>
+{_mark_axis(change, scale)}{f'<b>{outcome}</b>' if outcome else ''}{figures}
+<details><summary>Decision breakdown<span class="sr"> for {names}</span></summary>{groups}<p>Purchases in list order ·
+Normal {normal[0]:,} vs {normal[1]:,} · Doubled {doubled[0]:,} vs {doubled[1]:,}</p></details></div>"""
+
+
+def _shortlist_costs(setting, currency):
+    title = '<section class="shortlist-costs"><h3>Shortlist cost comparison</h3>'
+    common = setting["common"]
+    if common is None:
+        return title + "<p>No close shared by all six accounts. Comparison unavailable.</p></section>"
+    day = date.fromisoformat(common["date"])
+    runs, later = _count(common["sessions"]), _count(common["excluded_sessions"])
+    due = date.fromisoformat(setting["due"]) if setting["due"] is not None else None
+    settled = common["settled"]
+    if (str(day) != common["date"] or not 1 <= runs <= (day - date.fromisoformat(setting["first_signal"])).days + 1
+            or type(settled) is not bool or due and day > due or settled and (day != due or later)):
+        raise ValueError("Invalid close for shortlist costs")
+    counts = {}
+    for name in ("original", "qualified", "affordable"):
+        account = common["accounts"][name]
+        arms = (account["normal"], account["doubled"])
+        if settled and any(arm["open"] for arm in arms):
+            raise ValueError("Settled shortlist has open purchases")
+        counts[name] = tuple(_count(arm["completed"]) + _count(arm["open"]) for arm in arms)
+    rows = {}
+    for pair in _LIST_PAIRS:
+        source = common["comparisons"]["_vs_".join(pair)]
+        values = rows[pair] = {k: _net(source[k]) for k in _COST_FIELDS}
+        normal, fees, slip, fixed, decisions, doubled, shared, added, omitted = map(Fraction, values.values())
+        if normal + fees + slip != fixed or fixed + decisions != doubled or shared + added + omitted != decisions:
+            raise ValueError("Inconsistent shortlist cost effects")
+    total, first, second = rows.values()
+    if any(Fraction(total[k]) != Fraction(first[k]) + Fraction(second[k]) for k in _COST_FIELDS):
+        raise ValueError("Inconsistent shortlist comparisons")
+    unit = escape(currency)
+    scale = max(abs(Fraction(row["doubled_change"])) for row in rows.values()) or 1
+    cards = "".join(_shortlist_card(pair, row, counts, scale, unit) for pair, row in rows.items())
+    status = ("All six accounts settled" if settled else "Partial comparison · Marks may include open holdings")
+    return title + f"""<p><b>{status}</b> · {day} · {runs:,} session{'s' if runs != 1 else ''}
+· {later:,} later session{'s' if later != 1 else ''} excluded</p>
+<p>Hypothetical equity differences in {unit} at the last close shared by all six accounts.
+Each card subtracts the second list from the first. Bars share a scale. Right of zero favors the first list.</p>
+<div class="cards">{cards}</div>
+<p class="hint">Fees and slippage reprice the same ordinary purchases and sales at doubled costs.
+Open lots use only the purchase side. Decisions show the remaining difference when each list runs again
+at doubled costs. Shared, added and omitted purchases compare each list with its ordinary orders.</p>
+<p class="hint">These marks cannot establish a realized gain or a full return.</p></section>"""
+
+
+def _cost_panels(report, cases, currency):
+    study = (report.get("slot_review") or {}).get("cost_comparisons")
+    if study is None:
+        return [""] * len(cases)
+
+    def key(row):
+        return tuple(row[k] for k in ("cohort", "horizon", "allocation", "review", "stop",
+                                      "first_signal", "last_signal", "planned_dates", "due"))
+
+    settings = study["settings"]
+    by_setting = {key(s): s for s in settings}
+    if (study["policy"] != "shortlist-costs-v1" or study["training_allowed"] is not False
+            or len(by_setting) != len(settings) or set(by_setting) != set(map(key, cases))):
+        raise ValueError("Expected matching shortlist cost settings")
+    panels = {k: _shortlist_costs(s, currency) for k, s in by_setting.items()}
+    return [panels[key(case)] for case in cases]
+
+
+_STRESS_STYLE = """
+.stress{margin:16px 0}
+.stress .cards{grid-template-columns:repeat(auto-fit,minmax(min(100%,255px),1fr));gap:12px;margin-bottom:8px}
+.stress-card{display:flex;flex-direction:column;padding:15px;background:#f1f5fc;border-radius:13px}
+.stress-card h4{margin:0;font-size:17px}
+.stress-card>p:first-of-type{flex:1}
+.stress-card .distribution{height:9px;margin-top:7px}
+.stress-card .facts{font-size:14px;margin:8px 0 3px}
+.stress-card .facts div{padding:3px 0}
+.stress-card .metric{font-size:13px;margin:0;padding-top:8px;border-top:1px solid #c9d6e6}
+.stress-card .metric b{font-size:19px;color:#173d97}
+.stress-card .hint{margin-top:3px}
+@media print{.stress-card{print-color-adjust:exact;-webkit-print-color-adjust:exact}}
+"""
+
+
+def _stress_mark(case, book, mark, currency):
+    """Each alternative can share a different closing date with Affordable."""
+    control = case["affordable"]
+    dates = (book["last_valued"], control["last_valued"])
+    if None in dates:
+        if mark is not None:
+            raise ValueError("Unexpected stress comparison without a closing valuation")
+        return '<div class="metric">No shared close with Affordable</div>'
+    day = min(map(date.fromisoformat, dates))
+    settled = book["complete"] and control["complete"]
+    if mark is None:
+        raise ValueError("Missing shared close for cost check")
+    excluded = _count(mark["excluded_sessions"])
+    if (str(day) != mark["date"]
+            or not 1 <= _count(mark["sessions"]) <= (day - date.fromisoformat(case["first_signal"])).days + 1
+            or mark["settled"] is not settled or type(control["complete"]) is not bool
+            or case["due"] and day > date.fromisoformat(case["due"])
+            or settled and (excluded or str(day) != case["due"])):
+        raise ValueError("Invalid shared close for cost check")
+    delta = _net(mark["equity_change"])
+    before, after = (Fraction(_net(mark[k]["equity"])) for k in ("before", "after"))
+    if min(before, after) <= 0 or after - before != Fraction(delta):
+        raise ValueError("Inconsistent stress comparison")
+    label = "Settled" if settled else "Partial"
+    return f"""<div class="metric"><b>{_lot_cash(delta)} {escape(currency)}</b> vs Affordable</div>
+<p class="hint">{label} · Shared close {day}</p>"""
+
+
+def _stress_card(case, name, summary, currency):
+    stress = case["slot_stress"]
+    book, order = stress["accounts"][name], stress["orders"][name]
+    total = _count(book["considered"])
+    proposed = _count(order["proposed"], total)
+    refused = _count(order["cost_hurdle"], proposed)
+    reserved = _count(book["reserved"], proposed - refused)
+    completed = _count(book["sales"]["completed"], reserved)
+    held, pending, unresolved = (_count(book[k]) for k in ("open_positions", "pending_orders", "unresolved"))
+    if (order["reconciled"] is not True or type(book["complete"]) is not bool
+            or _count(order["considered"]) != total or _count(order["reserved"]) != reserved
+            or _count(order["completed"]) != completed
+            or any(_count(source["reasons"].get("cost_hurdle", 0)) != refused for source in (book, order))
+            or reserved != completed + held + pending + unresolved + _count(book["unfilled"])
+            or book["complete"] and (held or pending or unresolved or book["halt"])):
+        raise ValueError("Inconsistent stress order counts")
+    if book["complete"]:
+        status = "Settled" if completed else "Idle · no purchases"
+    else:
+        status = "Halted" if book["halt"] else "In progress"
+    count = f"{refused:,} of {proposed:,}" if proposed else "No positive sizes"
+    fraction = 100 * refused / proposed if proposed else 0
+    bar = (f'<i class="refused" style="width:{fraction:.5f}%"></i>' if refused else "")
+    orders = _facts([("Cost refusals", count)])
+    totals = _facts([("Completed sales", f"{completed:,}"), ("Unresolved", f"{unresolved:,}"),
+                     ("Open", f"{held:,}"), ("Pending", f"{pending:,}")])
+    comparison = _stress_mark(case, book, stress["marks"][name + "_vs_affordable"], currency)
+    return f"""<div class="stress-card"><div class="line"><h4>{name.capitalize()}</h4>
+<span class="pill">{status}</span></div><p>{summary}</p>
+{orders}<div class="distribution" aria-hidden="true">{bar}</div>{totals}{comparison}</div>"""
+
+
+def _stress_panel(case, currency):
+    if "slot_stress" not in case:
+        return ""
+    stress = case["slot_stress"]
+    costs = case["costs"]
+    if (stress["policy"] != "shortlist-stress-v1" or stress["training_allowed"] is not False
+            or costs not in ("normal", "doubled") or stress["charged_costs"] != costs
+            or stress["hurdle_costs"] != "doubled"):
+        raise ValueError("Expected a historical shortlist cost check")
+    variants = (
+        ("guarded", "Keep the ordinary Affordable list."),
+        ("rescreened", ("Check the full pool in screen order. Require a projected gain at both ordinary and doubled "
+                        "costs, each at its own size.")),
+        ("ranked", ("Sort the rescreened pool by the smaller of the two projected net gains, highest first. "
+                    "Ties keep screen rank.")),
+    )
+    cards = "".join(_stress_card(case, name, summary, currency) for name, summary in variants)
+    purchases = stress["control_hurdle"]["purchased"]
+    total, positive, flat, negative = (_count(purchases[k]) for k in ("count", "positive", "break_even", "negative"))
+    if total != positive + flat + negative:
+        raise ValueError("Inconsistent Affordable purchase counts")
+    coverage = (f"Affordable purchases with a projected gain at doubled costs · <b>{positive:,} of {total:,}</b>. "
+                f"At the reserved sizes, {flat:,} broke even and {negative:,} fell short of estimated costs."
+                if total else "No Affordable purchases to check at the reserved size.")
+    return f"""<section class="stress"><h3>Would these picks cover higher costs?</h3>
+<p>Each account requires a positive projected gain at doubled costs for the size it can reserve.
+This scenario charges {costs} costs. Each list keeps up to three names before issuer review.
+Withdrawals leave empty slots.</p><p>{coverage}</p>
+<div class="cards">{cards}</div>
+<p class="hint">Bars show cost refusals among positive sizes. Counts cover each account’s own history.
+Equity differences use each pair’s last shared close. Dates can differ. Partial values may include open holdings.</p>
+</section>"""
 
 
 _ACTION_STYLE = """
@@ -423,7 +772,128 @@ All bars use the same scale, with zero in the center.</p>
 and one sale at the session high after slippage and charges. The account stays halted.</p></section>"""
 
 
-def _panel(case, name, currency, benchmark, first):
+_LOT_LABELS = {"single_lot": "One lot only", "nonpositive": "No positive gain", "positive": "Positive gain"}
+_LOT_STYLE = """
+.lots{margin:16px 0}
+.lot-grid{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:24px;align-items:start}
+.lot-grid,.lot-summary{margin-top:15px}
+.lots h4{margin:0;font-size:16px}
+.lots .distribution{height:19px;gap:2px;margin:10px 0}
+.lots .single_lot{background:#4665d4}.lots .nonpositive{background:#bc5924}.lots .positive{background:#007c70}
+.lot-row{padding:10px 0;border-bottom:1px solid #e5ebf3;font-size:14px}
+.lot-row p{margin:3px 0 0;font-size:13px}
+.lot-replay{padding:16px;border-radius:13px;background:#f1f5fc}
+.lot-replay .metric b{font-size:26px}
+@media(max-width:760px){.lot-grid{grid-template-columns:minmax(0,1fr);gap:14px}}
+@media print{.lot-grid{print-color-adjust:exact;-webkit-print-color-adjust:exact}}
+"""
+
+
+def _lot_totals(order, book):
+    """Check the three reservation groups, including unresolved holdings after a halt."""
+    groups, sales = order["lot_test"], book["sales"]
+    if (set(groups) != _LOT_LABELS.keys() or order["reconciled"] is not True
+            or type(book["complete"]) is not bool or _count(order["considered"]) != _count(book["considered"])):
+        raise ValueError("Expected three reconciled lot groups")
+    expected = {"reserved": book["reserved"], "unfilled": book["unfilled"], "pending": book["pending_orders"],
+                "open": book["open_positions"], "unresolved": book["unresolved"], "completed": sales["completed"],
+                "wins": sales["wins"], "rises": sales["sale_rises"]}
+    amounts = {}
+    for key, row in groups.items():
+        n = _count(row["completed"])
+        _count(row["wins"], n)
+        _count(row["rises"], n)
+        if (n + sum(_count(row[k]) for k in ("unfilled", "pending", "open", "unresolved")) != _count(row["reserved"])
+                or (row["net_pnl"] is None) != (n == 0)):
+            raise ValueError("Inconsistent lot outcomes")
+        amounts[key] = Fraction(_net(row["net_pnl"])) if n else Fraction()
+    if (any(sum(row[k] for row in groups.values()) != _count(value) for k, value in expected.items())
+            or _count(order["reserved"], book["considered"]) != book["reserved"]
+            or _count(order["completed"]) != sales["completed"]
+            or book["complete"] and (book["pending_orders"] or book["open_positions"] or book["unresolved"])
+            or float(sum(amounts.values())) != sales["net_pnl"]):
+        raise ValueError("Lot groups do not match the account")
+    return amounts
+
+
+def _lot_cash(value):
+    if not value:
+        return "0.00"
+    return f"{value:+.3g}" if value.copy_abs() < Decimal(".005") else f"{value:+,.2f}"
+
+
+def _lot_replay(comparison, book, amounts, currency):
+    other, audit = comparison["filtered"], comparison["filtered_review"]
+    filtered = _lot_totals(audit, other)
+    vetoes = _count(audit["quantity_veto"], other["considered"] - other["reserved"])
+    if (audit["lot_test"]["positive"]["reserved"] != other["reserved"]
+            or vetoes != audit["reasons"].get("quantity_veto", 0)):
+        raise ValueError("Inconsistent lot filter decisions")
+    sales = other["sales"]["completed"]
+    title = (f'<div class="lot-replay"><h4>Filtered account</h4>'
+             f'<p>Orders vetoed · {vetoes:,} &nbsp; Completed sales · {sales:,}</p>')
+    effect = comparison["effect"]
+    if not (book["complete"] and other["complete"]):
+        if effect is not None:
+            raise ValueError("Unexpected cash comparison before settlement")
+        return title + '<p class="warning">Comparison incomplete. Both accounts must settle first.</p></div>'
+    change, removed, subsequent = (_net(effect[k]) for k in ("net_change", "removed_only", "subsequent_change"))
+    if (other["considered"] != book["considered"] or type(effect["drawdown_change_pp"]) not in (float, int)
+            or Fraction(removed) != -amounts["single_lot"] - amounts["nonpositive"]
+            or Fraction(change) != Fraction(removed) + Fraction(subsequent)
+            or Fraction(change) != sum(filtered.values()) - sum(amounts.values())):
+        raise ValueError("Inconsistent filtered account comparison")
+    facts = _facts([
+        ("Removing those sales alone", _lot_cash(removed)),
+        ("Other account changes", _lot_cash(subsequent)),
+        ("Maximum drawdown change", _number(effect["drawdown_change_pp"], signed=True, suffix=" pp")),
+    ])
+    return title + f"""<div class="metric"><b>{_lot_cash(change) if change else 'No change'}</b>
+<strong>Net change · {escape(currency)}</strong></div>{facts}
+<p class="hint">Filtered minus selected account. Freed cash can change which other orders fit.
+A positive drawdown change means a deeper loss.</p></div>"""
+
+
+def _lot_panel(case, name, currency):
+    order, book = case["order_review"][name], case[name]
+    comparison = case.get("lot_comparison", {}).get(name)
+    if "lot_test" not in order and comparison is None:
+        return ""
+    amounts = _lot_totals(order, book)
+    total = order["reserved"]
+    bars, rows = [], []
+    for key, label in _LOT_LABELS.items():
+        row = order["lot_test"][key]
+        count = row["reserved"]
+        if count:
+            bars.append(f'<i class="{key}" style="width:{100 * count / total:.5f}%"></i>')
+        outcomes = "No completed sales"
+        if row["completed"]:
+            outcomes = (f'Sales {row["completed"]:,} · Net wins {row["wins"]:,} · Price rises {row["rises"]:,}'
+                        f' · Net {_lot_cash(_net(row["net_pnl"]))} {escape(currency)}')
+        outstanding = " · ".join(f"{_name(k)} {row[k]:,}" for k in ("pending", "open", "unfilled", "unresolved")
+                                 if row[k])
+        if outstanding:
+            outcomes += " · " + outstanding
+        share = f" · {100 * count / total:.1f}%" if total else ""
+        rows.append(f'<div class="lot-row"><div class="line"><b><i class="key {key}"></i>{label}</b>'
+                    f'<b>{count:,}{share}</b></div><p>{outcomes}</p></div>')
+    label = "1 reserved order" if total == 1 else f"{total:,} reserved orders" if total else "No reserved orders"
+    replay = intro = ""
+    if comparison is not None:
+        replay = _lot_replay(comparison, book, amounts, currency)
+        intro = "The filtered account skips one-lot orders and orders with no positive gain at the smaller size."
+    return f"""<section class="lots"><div class="line"><h3>One lot less</h3>
+<span class="pill">Historical test</span></div>
+<p>Would each reserved order still cover ordinary costs with one fewer trading lot?
+The selected account keeps its original quantities. {intro}</p>
+<div class="{'lot-grid' if replay else 'lot-summary'}"><div><h4>{label}</h4>
+<div class="distribution" aria-hidden="true">{''.join(bars)}</div>{''.join(rows)}
+<p class="hint">The bar groups reservations by projected gain. Sale results use the original orders.</p>
+</div>{replay}</div></section>"""
+
+
+def _panel(case, name, currency, benchmark, first, preview="", costs="", stress=""):
     order, book = case["order_review"][name], case[name]
     if (order["reconciled"] is not True or order["completed"] != book["sales"]["completed"]
             or order["considered"] != book["considered"] or order["reserved"] != book["reserved"]
@@ -444,9 +914,11 @@ def _panel(case, name, currency, benchmark, first):
 <div class="line"><h2>{heading}</h2>{badge}</div><p>{escape(span)}</p>{warning}
 <div class="grid">{_flow(order)}{_performance(case, book, benchmark)}</div>
 {_market_panel(case, name, currency)}
-{_slot_panel(case, currency)}
+{preview}
+{_slot_panel(case, currency)}{_slot_marks(case, currency)}{costs}{stress}
 {_action_panel(case, currency)}
 <div class="cards">{_orders(order, book)}{_costs(order)}{_sales(book['sales'], currency)}</div>
+{_lot_panel(case, name, currency)}
 </article>"""
 
 
@@ -808,6 +1280,73 @@ paired sales regardless of the account selected above. Lower Brier scores mean s
 A dash means no paired sales.</p><div class="stop-grid">{cards}</div>{note}</section>"""
 
 
+_ISSUER_STYLE = """
+.issuer-chart{margin:18px 0}
+.issuer-chart .grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,330px),1fr));margin-bottom:0}
+.issuer-chart .grid>div{padding:16px;background:#f1f5fc;border-radius:13px}
+.issuer-chart h3{margin:0 0 12px}
+.issuer-chart .line b{color:#173d97}
+.issuer-chart .hint{margin:0 0 15px}
+.issuer-chart .hint:last-child{margin-bottom:0}
+.issuer-scale{position:relative;background:#dce6f2;height:8px;border-radius:6px;margin:14px 7px 10px}
+.issuer-scale::before{content:"";position:absolute;top:-5px;left:50%;height:18px;border-left:1px solid #415474}
+.issuer-range,.issuer-dot{position:absolute;border-radius:9px}
+.issuer-range{top:1px;height:6px;min-width:2px;background:#5279bd}
+.issuer-dot{top:50%;width:16px;height:16px;transform:translate(-50%,-50%);background:#122c54;border:2px solid white}
+@media print{.issuer-scale{print-color-adjust:exact;-webkit-print-color-adjust:exact}}
+"""
+
+
+def _issuer_row(label, sample):
+    score = sample["original"]["normal"]["all"]["profit_forecast"]
+    n = _count(score["scored"])
+    missing = _count(score["unresolved_predictions"])
+    margin = _count(score["correct"], n) - _count(score["always_negative_correct"], n)
+    point = score["paired_advantage_pp"]
+    bounds = score["paired_advantage_bounds_pp"]
+    if (n + missing != _count(score["predictions"]) or (point is None) != (n == 0)
+            or (bounds is None) != (n + missing == 0)):
+        raise ValueError("Inconsistent profit prediction counts")
+    marks, measured, interval = "", "Unmeasured", "No predictions"
+    if bounds is not None:
+        if not isinstance(bounds, list) or len(bounds) != 2 or any(
+                type(v) not in (float, int) or not -100 <= v <= 100 for v in bounds):
+            raise ValueError("Invalid paired accuracy bounds")
+        low, high = bounds
+        if low > high:
+            raise ValueError("Reversed paired accuracy bounds")
+        interval = _number(low, signed=True) + " to " + _number(high, signed=True, suffix=" pp")
+        marks = f'<i class="issuer-range" style="left:{50 + low/2:.5f}%;width:{(high-low)/2:.5f}%"></i>'
+    if point is not None:
+        if type(point) not in (float, int) or not low <= point <= high or point != 100 * margin / n:
+            raise ValueError("Inconsistent paired accuracy difference")
+        measured = _number(point, signed=True, suffix=" pp")
+        marks += f'<i class="issuer-dot" style="left:{50 + point/2:.5f}%"></i>'
+    return f"""<div class="line"><strong>{escape(label)}</strong><b>{measured}</b></div>
+<div class="issuer-scale" aria-hidden="true">{marks}</div>
+<p class="hint">{n:,} scored · {missing:,} unresolved · {interval}</p>"""
+
+
+def _issuer_chart(report):
+    cards = []
+    for name, length in (("swing", 15), ("positional", 90)):
+        section = report[name]
+        if type(section["horizon_sessions"]) is not int or section["horizon_sessions"] != length:
+            raise ValueError("Expected the original replay horizon")
+        full = _issuer_row("All offers", section)
+        first = _issuer_row("First per issuer", section["first_per_issuer"])
+        cards.append(f"<div><h3>{_name(name)}</h3>{full}{first}</div>")
+    return f"""<section class="issuer-chart"><div class="line"><h2>Do repeat offers change the result?</h2>
+<span class="pill">Normal costs · Original evidence</span></div>
+<p>Profit forecast accuracy minus the accuracy of always predicting no net gain, in percentage points (pp).
+Each offer uses its own budget. These results cover all dates across the original top three.</p>
+<p>First per issuer skips repeat offers through the scheduled end, even if the first purchase never filled.</p>
+<div class="grid">{''.join(cards)}</div>
+<p class="hint">Each scale runs from −100 to +100 pp. A dot right of center favors the forecast.
+The blue line shows possible differences if unresolved predictions settle or remain unscored.
+Only completed sales with forecasts contribute to the dot.</p></section>"""
+
+
 def _page(report):
     funded, context = report["funded"], report["context"]
     cases = funded["scenarios"]
@@ -821,14 +1360,30 @@ def _page(report):
     kind = "Synthetic or mixed inputs" if context["data_kind"] == "synthetic_or_mixed" else "Unverified local inputs"
     caption = escape(f"{context['exchange']} · As of {context['as_of']} · Starting cash "
                      f"{_number(funded['initial_cash'])} {currency}")
-    panels = "".join(_panel(case, name, currency, benchmark, i == 0 and name == names[0])
+    previews = [_slot_preview(case, funded.get("slot_screen") or {}, currency) for case in cases]
+    costs = _cost_panels(report, cases, currency)
+    stress = [_stress_panel(case, currency) for case in cases]
+    panels = "".join(_panel(case, name, currency, benchmark, i == 0 and name == names[0], previews[i], costs[i], stress[i])
                      for i, case in enumerate(cases) for name in names)
     study = funded.get("account_dependence")
     if study is not None:
         panels += _dependence(study, currency)
     style = _STYLE + (_DEPENDENCE_STYLE if study is not None else "")
+    if any(previews):
+        style += _CHOICE_STYLE
+    if any(costs):
+        style += _SHORTLIST_STYLE
+    if any(stress):
+        style += _STRESS_STYLE
+    if any(costs) or any("affordable_vs_original" in (case.get("slot_marks") or {}) for case in cases):
+        style += _MARK_STYLE
+    if any("lot_test" in order for case in cases for order in case["order_review"].values()):
+        style += _LOT_STYLE
     if any(case.get("action_audit") for case in cases):
         style += _ACTION_STYLE
+    if any("first_per_issuer" in report.get(k, {}) for k in ("swing", "positional")):
+        panels += _issuer_chart(report)
+        style += _ISSUER_STYLE
     if report.get("stop_review") is not None:
         panels += _stop_comparison(report)
     if report.get("recency_review") is not None:

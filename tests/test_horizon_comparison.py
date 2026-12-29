@@ -3,6 +3,7 @@
 import json
 import unittest
 from decimal import Decimal, Inexact, localcontext
+from itertools import product
 
 from stock_pick_lab.horizon_comparison import Comparison
 
@@ -23,6 +24,74 @@ def sale(gross, net, cash):
 
 
 class HorizonComparisonTests(unittest.TestCase):
+    def test_kept_calibration_uses_each_models_own_completed_after_cost_sales(self):
+        audit = Comparison()
+        loss = dict(forecasts(), original=prediction(rise=".85", profit=".8", kept=True),
+                    offset=prediction(rise=".6", profit=".55", kept=True))
+        win = dict(forecasts(), score=prediction(rise=".8", profit=".6", kept=True))
+        flat = dict(forecasts(), original=prediction(rise=".7", profit=".6", kept=True),
+                    score=prediction(rise=".95", profit=".9", kept=True))
+        audit.add(loss, sale(.01, -.02, -2))   # Price rose but fees outweighed it.
+        audit.add(win, sale(-.01, .03, 3))     # Income covered a price decline.
+        audit.add(flat, sale(.02, 0, 0))       # A flat net outcome is a non-win.
+        audit.add(forecasts(), sale(.01, .01, 1))
+        for missing in (None, {"status": "skipped"}, {"status": "unfilled"}, {"status": "unresolved"}):
+            audit.observe(flat, missing)
+        report = audit.report()
+        self.assertEqual(report["completed"], 4)
+        expected = {"original": (2, 0, 70, 70, .5), "score": (2, 1, 75, 25, .485),
+                    "offset": (1, 0, 55, 55, .3025), "prior": (0, 0, None, None, None)}
+        for name, values in expected.items():
+            kept = report["models"][name]["kept"]
+            self.assertEqual((kept["count"], kept["wins"], kept["mean_profit_probability_pct"],
+                              kept["calibration_gap_pp"], kept["profit_brier"]), values)
+        economics = {"count", "wins", "losses", "breakeven", "net_win_rate_pct",
+                     "mean_net_return_pct", "mean_net_pnl", "profit_factor"}
+        for group in ("added", "removed", "shared", "none"):
+            row = report["score_minus_original"][group]
+            self.assertEqual(set(row), economics)
+            self.assertEqual(row["count"], 1)
+
+    def test_kept_gap_preserves_sign_when_both_displayed_rates_equal_fifty_percent(self):
+        audit = Comparison()
+        pair = dict(forecasts(), original=prediction(rise=".8", profit=".4" + "9" * 118, kept=True),
+                    score=prediction(rise=".8", profit=".5" + "0" * 117 + "1", kept=True))
+        with localcontext() as context:
+            context.prec = 2
+            context.traps[Inexact] = True
+            audit.add(pair, sale(.1, .02, 2))
+            audit.add(pair, sale(.1, 0, 0))
+            report = audit.report()
+        for name, change in (("original", -1e-117), ("score", 1e-117)):
+            kept = report["models"][name]["kept"]
+            self.assertEqual(kept["net_win_rate_pct"], 50)
+            self.assertEqual(kept["mean_profit_probability_pct"], 50)
+            self.assertEqual(kept["calibration_gap_pp"], change)
+            self.assertEqual(kept["profit_brier"], .25)
+
+    def test_unresolved_bounds_match_joint_resolutions_including_no_grade(self):
+        # Dropping a difficult case must be an explicit possibility in both
+        # models at once. The extrema need not include every uncertain sale.
+        for count in (0, 1):
+            audit = Comparison()
+            if count:
+                audit.add(dict(forecasts(), score=prediction(profit=".7")), sale(.02, .01, 1))
+            fixed = [Decimal("-.27")] * count
+            for pending in ((), (".1",), (".1", ".9"), (".1", ".9", ".4")):
+                if pending:
+                    audit.observe(dict(forecasts(), score=prediction(profit=pending[-1])),
+                                  {"status": "unresolved"})
+                possible = []
+                for assignment in product((None, 0, 1), repeat=len(pending)):
+                    loss = fixed + [(Decimal(p) - y) ** 2 - (Decimal(".4") - y) ** 2
+                                    for p, y in zip(pending, assignment, strict=True) if y is not None]
+                    if loss:
+                        possible.append(float(sum(loss) / len(loss)))
+                result = audit.report()["score_minus_original"]
+                self.assertEqual(result["paired"], count)
+                self.assertEqual(result["profit_brier_change"], -.27 if count else None)
+                self.assertEqual(result["profit_brier_bounds"], [min(possible), max(possible)] if possible else None)
+
     def test_matched_probabilities_signed_bias_and_gross_loss_units(self):
         audit = Comparison()
         first = dict(forecasts(), original=prediction(".01"), score=prediction(".03", ".8", ".2", True))
@@ -48,6 +117,8 @@ class HorizonComparisonTests(unittest.TestCase):
         paired = report["score_minus_original"]
         self.assertEqual(paired["paired"], 2)
         self.assertEqual(paired["gross_mse_change_pp2"], -23.5)
+        self.assertEqual(paired["sale_rise_brier_change"], -.105)
+        self.assertEqual(paired["profit_brier_change"], -.195)
         kept = score["kept"]
         self.assertEqual((kept["count"], kept["wins"], kept["net_win_rate_pct"]), (2, 1, 50))
         self.assertEqual((kept["mean_net_return_pct"], kept["mean_net_pnl"], kept["profit_factor"]), (0, 2.5, 1.5))
@@ -60,6 +131,9 @@ class HorizonComparisonTests(unittest.TestCase):
             audit.add(forecasts(old, new), sale(.02, net, pnl))
         report = audit.report()
         change = report["score_minus_original"]
+        self.assertEqual(change["paired"], 4)
+        self.assertEqual(change["profit_brier_change"], 0)
+        self.assertEqual(change["sale_rise_brier_change"], 0)
         for name, net, cash in (("added", 1, 7), ("removed", -20, -100), ("shared", 0, 0), ("none", 20, 12)):
             cell = change[name]
             self.assertEqual((cell["count"], cell["mean_net_return_pct"], cell["mean_net_pnl"]), (1, net, cash))
@@ -82,9 +156,13 @@ class HorizonComparisonTests(unittest.TestCase):
                 self.assertEqual(model[target]["correct"], 0)
                 self.assertIsNone(model[target]["accuracy_pct"])
                 self.assertIsNone(model[target]["brier"])
-            for metric in ("net_win_rate_pct", "mean_net_return_pct", "mean_net_pnl", "profit_factor"):
+            for metric in ("net_win_rate_pct", "mean_net_return_pct", "mean_net_pnl", "profit_factor",
+                           "mean_profit_probability_pct", "calibration_gap_pp", "profit_brier"):
                 self.assertIsNone(model["kept"][metric])
         self.assertIsNone(report["score_minus_original"]["gross_mse_change_pp2"])
+        self.assertEqual(report["score_minus_original"]["paired"], 0)
+        self.assertIsNone(report["score_minus_original"]["profit_brier_change"])
+        self.assertIsNone(report["score_minus_original"]["sale_rise_brier_change"])
         self.assertEqual(report["score_minus_original"]["none"]["count"], 0)
         json.dumps(report, allow_nan=False)
 
@@ -103,6 +181,26 @@ class HorizonComparisonTests(unittest.TestCase):
         self.assertEqual(models["score"]["profit"]["correct"], 0)
         self.assertEqual(models["score"]["gross_mse_pp2"], models["original"]["gross_mse_pp2"])
         self.assertEqual(result["score_minus_original"]["gross_mse_change_pp2"], 2e-97)
+
+    def test_signed_brier_changes_survive_equal_displayed_losses(self):
+        audit = Comparison()
+        # Each model displays 0.25 for both scores, even though the exact
+        # predictions lie on opposite sides of one half by 10**-119.
+        lower = ".4" + "9" * 118
+        higher = ".5" + "0" * 117 + "1"
+        pair = dict(forecasts(), original=prediction(profit=".5"), score=prediction(rise=lower, profit=higher))
+        with localcontext() as context:
+            context.prec = 2
+            context.traps[Inexact] = True
+            audit.add(pair, sale(0, 0, 0))
+            report = audit.report()
+        for target in ("sale_rise", "profit"):
+            for name in ("score", "original"):
+                self.assertEqual(report["models"][name][target]["brier"], .25)
+        paired = report["score_minus_original"]
+        self.assertEqual(paired["paired"], 1)
+        self.assertEqual(paired["sale_rise_brier_change"], -1e-119)
+        self.assertEqual(paired["profit_brier_change"], 1e-119)
 
     def test_incomplete_or_invalid_pairs_are_rejected_without_partial_updates(self):
         audit = Comparison()

@@ -4,6 +4,7 @@ import json
 import math
 import unittest
 from decimal import Inexact, localcontext
+from itertools import product
 
 from stock_pick_lab.horizon_metrics import summarize
 from stock_pick_lab.horizon_model import estimate
@@ -106,15 +107,53 @@ class HorizonMetricTests(unittest.TestCase):
         self.assertEqual((q["prior_accuracy_pct"], q["always_negative_accuracy_pct"]), (100., 0.))
         self.assertEqual((p["always_negative_brier"], q["always_negative_brier"]), (.5, 1.))
         self.assertEqual((p["prior_brier"], q["prior_brier"]), (.29, .16))
+        self.assertEqual((p["unresolved_positive_calls"], q["unresolved_positive_calls"]), (1, 0))
+        self.assertEqual((p["paired_advantage_pp"], q["paired_advantage_pp"]), (0., 50.))
+        self.assertEqual(p["paired_advantage_bounds_pp"], [-100 / 3, 100 / 3])
+        self.assertEqual(q["paired_advantage_bounds_pp"], [100 / 3, 50.])
+
+    def test_paired_bounds_match_all_possible_resolutions_of_up_to_three_unknowns(self):
+        # Each possible sale gives the model and the constant call one shared label.
+        def difference(calls, outcomes):
+            scored = [(call, result) for call, result in zip(calls, outcomes, strict=True) if result is not None]
+            if not scored:
+                return None
+            correct = sum(call == result for call, result in scored)
+            negative = sum(not result for _, result in scored)
+            return 100 * (correct - negative) / len(scored)
+
+        for known in ((), (True,), (False,), (True, False), (True,) * 3, (False,) * 3):
+            settled = [(estimate_pair(.5, .5), sale(1, .01, False) if win else sale(-1, -.01, True), None)
+                       for win in known]
+            for size in range(4):
+                for positives in range(size + 1):
+                    pending = [estimate_pair(.8, .1) if i < positives else estimate_pair(.1, .8)
+                               for i in range(size)]
+                    report = summarize(settled + [(p, {"status": "unresolved"}, None) for p in pending])
+                    for target in ("profit", "sale_rise"):
+                        with self.subTest(known=known, size=size, positives=positives, target=target):
+                            scores = report[target + "_forecast"]
+                            labels = tuple(win if target == "profit" else not win for win in known)
+                            observed = (True,) * len(known)
+                            extra = tuple(p[target + "_probability"] >= .5 for p in pending)
+                            possible = {difference(observed + extra, labels + outcomes)
+                                        for outcomes in product((None, False, True), repeat=size)}
+                            possible.discard(None)
+                            bounds = [min(possible), max(possible)] if possible else None
+                            self.assertEqual(scores["unresolved_positive_calls"], sum(extra))
+                            self.assertEqual(scores["paired_advantage_pp"], difference(observed, labels))
+                            self.assertEqual(scores["paired_advantage_bounds_pp"], bounds)
 
     def test_unknown_only_predictions_have_bounds_and_no_observed_accuracy(self):
         result = summarize([(estimate_pair(.4, None), {"status": "unresolved"}, None)])
         self.assertEqual(result["conditional_coverage_pct"], 0.)
         self.assertEqual(result["profit_forecast"]["accuracy_bounds_pct"], [0., 100.])
         self.assertIsNone(result["sale_rise_forecast"]["accuracy_bounds_pct"])
+        self.assertEqual(result["profit_forecast"]["paired_advantage_bounds_pp"], [0., 0.])
+        self.assertIsNone(result["sale_rise_forecast"]["paired_advantage_bounds_pp"])
         for target in ("profit_forecast", "sale_rise_forecast"):
             for key in ("accuracy_pct", "prior_accuracy_pct", "always_negative_accuracy_pct",
-                        "brier", "prior_brier", "always_negative_brier"):
+                        "brier", "prior_brier", "always_negative_brier", "paired_advantage_pp"):
                 self.assertIsNone(result[target][key])
         self.assertIsNone(summarize([])["conditional_coverage_pct"])
         for key in ("mean_win_pnl", "mean_loss_pnl", "mean_win_return_pct", "mean_loss_return_pct"):
@@ -167,6 +206,11 @@ class HorizonMetricTests(unittest.TestCase):
             context.prec = 2
             context.traps[Inexact] = True
             totals = summarize([(prediction, sale(1e-19, 1e-21, False), 0.)])
+            missing = summarize([(prediction, {"status": "unresolved"}, None)])
+        self.assertEqual(missing["profit_forecast"]["unresolved_positive_calls"], 1)
+        self.assertEqual(missing["sale_rise_forecast"]["unresolved_positive_calls"], 0)
+        self.assertEqual(missing["profit_forecast"]["paired_advantage_bounds_pp"], [-100., 100.])
+        self.assertEqual(missing["sale_rise_forecast"]["paired_advantage_bounds_pp"], [0., 0.])
         self.assertEqual(totals["profit_forecast"]["correct"], 1)
         self.assertEqual(totals["sale_rise_forecast"]["correct"], 1)
         self.assertEqual(totals["profit_forecast"]["positive_calls"], 1)
@@ -191,6 +235,35 @@ class HorizonMetricTests(unittest.TestCase):
             self.assertEqual((forecast["scored"], forecast["abstained"]), (0, 1))
             for name in ("accuracy_pct", "precision", "recall", "brier", "prior_brier"):
                 self.assertIsNone(forecast[name])
+
+    def test_every_outcome_checks_the_forecast_even_without_an_entry(self):
+        for status in ("skipped", "unfilled", "unresolved", "completed"):
+            outcome = sale() if status == "completed" else {"status": status}
+            for key in ("profit", "sale_rise"):
+                probability = key + "_probability"
+                prior = key + "_prior"
+                for change in ({probability: False}, {probability: math.nan}, {probability: 1.2},
+                               {probability + "_exact": "0.9"}, {probability: None, probability + "_exact": "0.4"},
+                               {prior: -1}, {prior: None}, {probability: None, prior: math.inf}):
+                    with self.subTest(status=status, change=change), self.assertRaises(ValueError):
+                        summarize([(estimate_pair(), sale(), None), (estimate_pair() | change, outcome, None)])
+
+    def test_incomplete_sale_must_still_match_the_offer(self):
+        terms = {"ticker": "XNAS:007", "issuer": "seven", "signal_date": "2025-01-03", "rank": 1}
+        for status in ("skipped", "unfilled", "unresolved"):
+            for mismatch in ({"ticker": "XLON:007"}, {"issuer": "other"}, {"signal_date": "2025-01-02"},
+                             {"rank": 2}, {"rank": True}):
+                with self.subTest(status=status, mismatch=mismatch), self.assertRaises(ValueError):
+                    summarize([(terms | estimate_pair(), dict(terms | mismatch, status=status), None)])
+
+    def test_non_entries_leave_probability_and_profit_denominators_unchanged(self):
+        completed = (estimate_pair(), sale(4., .02, False), None)
+        control = summarize([completed])
+        for forecast in ({}, estimate_pair(None, None), estimate_pair(0., 1.)):
+            result = summarize([completed, (forecast, {"status": "unfilled"}, None),
+                                (forecast, {"status": "skipped"}, None)])
+            self.assertEqual(result.pop("states"), {"completed": 1, "unresolved": 0, "unfilled": 1, "skipped": 1})
+            self.assertEqual(result, {k: v for k, v in control.items() if k != "states"})
 
     def test_contradictory_or_nonfinite_inputs_do_not_enter_a_summary(self):
         for invalid in (dict(sale(), win=False), dict(sale(), sale_rise=1), dict(sale(), status="unresolved"),

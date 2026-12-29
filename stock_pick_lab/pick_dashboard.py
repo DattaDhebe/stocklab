@@ -1,8 +1,12 @@
 """A static, local view of one completed affordability review."""
 
+from collections import Counter
+from datetime import date
 from html import escape
 from math import isfinite
 from pathlib import Path
+
+from .calendar_receipts import canonical, parse_receipt
 
 _CSS = """
 *{box-sizing:border-box}
@@ -64,7 +68,20 @@ _REASONS = {
     "screen_rejected": "Screen excluded", "nonpositive_at_target": "No net gain at target",
     "invalid_lot": "Invalid lot size", "size_limit": "Above independent size limit",
     "not_matched": "No match", "entry_risk": "Entry risk too high",
+    "action_announced": "Corporate action announced", "review_missing": "Missing review",
+    "session_missing": "Next session unknown", "dated_evidence_required": "Dated evidence required",
+    "no_quote_window": "No time for a quote before the deadline",
 }
+
+_ENTRY_CSS = """
+.coverage{margin-bottom:14px}
+.coverage strong{font-size:17px;color:#214aa9}
+.neutral{color:#415a78;background:#eaf0f8}
+.reviews{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr));
+gap:10px;margin-top:14px;border-top:1px solid #d8e2ee;padding-top:12px}
+.reviews>div{background:#f3f6fb;border-radius:12px;padding:11px 14px}
+.reviews p{margin-top:4px}
+"""
 
 
 def _label(key):
@@ -152,6 +169,86 @@ def _levels(levels):
 <p>Risk per share {_number(levels['risk_per_share_local'], price=True)} in local currency</p></div>"""
 
 
+def _coverage(checks, matches, matched):
+    required, examined, covered = checks["required"], checks["examined"], checks["covered"]
+    reasons, excluded, examples = checks["reasons"], checks["excluded"], checks["examples"]
+    visible = Counter((m["current"]["entry_review"] or {}).get("reason", "dated_evidence_required")
+                      for m in matches)
+    if (checks["trading_authority"] is not False or type(required) is not bool
+            or any(type(n) is not int or n < 0 for n in (examined, covered, excluded))
+            or any(type(n) is not int or n <= 0 for n in reasons.values())
+            or sum(reasons.values()) + covered != examined or "covered" in reasons
+            or examined != matched + excluded or excluded != (examined - covered if required else 0)
+            or len(examples) > 5 or Counter(e["reason"] for e in examples) - Counter(reasons)
+            or visible - Counter(covered=covered, **reasons) or required and visible["covered"] != len(matches)):
+        raise ValueError("Inconsistent next-session review")
+    mode = "Coverage required" if required else "Informational"
+    count = f"{covered:,} of {examined:,} covered" if examined else "No stocks examined"
+    policy = (f"{excluded:,} excluded before the display limit." if required
+              else "Coverage does not filter this list.")
+    breakdown = " · ".join(f"{_label(reason)} ({n:,})" for reason, n in sorted(reasons.items()))
+    details = f"<p>{breakdown}</p>" if breakdown else ""
+    if examples:
+        rows = "".join(f'<li class="row"><b>{escape(e["ticker"])}</b><span>{_label(e["reason"])}</span></li>'
+                       for e in examples)
+        details += f"<details><summary>Examples without coverage</summary><ul>{rows}</ul></details>"
+    return f"""<section class="coverage"><div class="line"><h2>Next-session review</h2>
+<span class="tag neutral">{mode}</span></div><p><strong>{count}</strong> · {policy}</p>
+<p>Calendar and corporate action checks are separate from the price forecast.</p>{details}</section>"""
+
+
+def _instant(value):
+    # Compare normalized UTC timestamps at full precision, including fractional seconds.
+    return canonical(parse_receipt(value)).removesuffix("+00:00")
+
+
+def _utc(value):
+    clock = _instant(value).replace("T", " ")
+    return clock.removesuffix(":00") + " UTC"
+
+
+def _entry_note(review):
+    expiry, deadline = review["expires_at"], review.get("coverage_expires_at")
+    if expiry is not None:
+        if deadline is not None and _instant(expiry) > _instant(deadline):
+            raise ValueError("Quote window exceeds review coverage")
+        end = f"Expires {_utc(expiry)} (exclusive)"
+        if "opens_at" not in review:  # Older reports only supplied the expiry.
+            return end
+        opening = review["opens_at"]
+        if _instant(opening) >= _instant(expiry):
+            raise ValueError("Expected a positive quote window")
+        return f"Opens {_utc(opening)}<br>{end}"
+    if review.get("opens_at") is not None:
+        raise ValueError("Unexpected quote opening without coverage")
+    reason = _label(review["reason"])
+    if review["reason"] == "no_quote_window":
+        return f"{reason}<br>Evidence deadline {_utc(deadline)}"
+    return reason
+
+
+def _entry(label, view):
+    title = f"<small>{label} entry review</small>"
+    if not view:
+        return f"<div>{title}<p>No earlier decision</p></div>"
+    review = view["entry_review"]
+    if review is None:
+        return f"<div>{title}<p>Review unavailable · Dated evidence required</p></div>"
+    status, reason, session = review["status"], review["reason"], review["session"]
+    expiry, actions = review["expires_at"], review["actions"]
+    style = {"covered": "kept", "blocked": "", "unavailable": "neutral"}[status]
+    if ((status == "covered") != (reason == "covered") or (status == "covered") != (expiry is not None)
+            or (status == "blocked") != (reason == "action_announced") or (status == "blocked") != bool(actions)
+            or status != "unavailable" and not session or any(a["ex_date"] != session for a in actions)):
+        raise ValueError("Inconsistent next-session status")
+    day = date.fromisoformat(session).isoformat() if session else "Next session unknown"
+    note = _entry_note(review)
+    details = "".join(f'<p><b>{_label(a["kind"])}</b> · Ex-date {day}'
+                      f' · Known {_utc(a["known_at"])}</p>' for a in actions)
+    return f"""<div><div class="line">{title}<span class="tag {style}">{status.capitalize()}</span></div>
+<p>{day}{' · ' + note if day != note else ''}</p>{details}</div>"""
+
+
 def _card(item, retained):
     review = item["affordability"]
     levels = item["current"]["levels"] or {}
@@ -170,9 +267,13 @@ def _card(item, retained):
                     ("Cash needed", _number(cash if qty else None)),
                     ("Planned stop loss", _number(risk if qty else None)),
                     ("Net at target", _number(review["net_at_target"]))], "facts")
+    reviews = ""
+    if "entry_review" in item["current"]:
+        reviews = (f'<div class="reviews">{_entry("Previous", item["previous"])}'
+                   f'{_entry("Current", item["current"])}</div>')
     return f"""<article><div class="line"><h3>{escape(item['ticker'])} · Rank {review['original_rank']:,}</h3>
 <span class="tag{' kept' if slot else ''}">{badge} · {reason}</span></div>
-<div class="analysis">{_decisions(item)}{_levels(levels)}<div>{facts}</div></div></article>"""
+<div class="analysis">{_decisions(item)}{_levels(levels)}<div>{facts}</div></div>{reviews}</article>"""
 
 
 def _validate(audit, matches, total):
@@ -195,6 +296,7 @@ def _validate(audit, matches, total):
 def _page(report):
     audit, context, matches = report["affordability"], report["context"], report["matches"]
     _validate(audit, matches, report["matched"])
+    coverage = _coverage(report["entry_checks"], matches, report["matched"]) if "entry_checks" in report else ""
     kind = "Synthetic or mixed inputs" if context["data_kind"] == "synthetic_or_mixed" else "Unverified local inputs"
     prior = escape(report["previous_date"] or "No earlier decision")
     currency = escape(context.get("currency") or "local units")
@@ -215,10 +317,10 @@ def _page(report):
 <html lang="en"><head><meta charset="utf-8"><title>StockLab | Pick review</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline';
-base-uri 'none'; form-action 'none'"><style>{_CSS}</style></head><body>
+base-uri 'none'; form-action 'none'"><style>{_CSS}{_ENTRY_CSS if coverage else ''}</style></head><body>
 <main><header><div><div class="brand">StockLab · {escape(context['exchange'])}</div><h1>Ranked stock review</h1>
 <p>Previous · {prior} &nbsp; Current · {escape(report['signal_date'])} &nbsp; {_label(report['basis'])} signals</p>
-</div><span class="tag">{kind}</span></header>{stats}
+</div><span class="tag">{kind}</span></header>{stats}{coverage}
 <div class="overview">{_ranks(audit, matches)}<section><h2>Independent budget</h2>
 <strong class="cash">{_number(capital)} {currency}</strong>{limits}
 <p>Each name uses the same unreserved capital. Sizes respect lot rules and 1% of prior volume.</p>

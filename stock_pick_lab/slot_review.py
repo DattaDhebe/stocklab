@@ -86,6 +86,9 @@ def slot_review(pairs, scenarios, split, notices):
             "Expectancy and profit factor use completed sales. Other checks need settled, active accounts.",
             "A missing loss denominator cannot establish a finite profit factor.",
             "Omitting the largest profitable listing keeps the other fills and quantities fixed.",
+            "Slot marks use the last jointly valued close. Its date depends on later interruptions.",
+            ("Matched cash assumes equal future receipts on identical unresolved holdings. It is a subset of partial "
+             "comparisons and cannot establish a return."),
             "All scenarios reuse observed prices. No result validates a picking strategy.",
         ],
     }

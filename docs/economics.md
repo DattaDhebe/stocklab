@@ -218,7 +218,11 @@ the calculation. Unpaid dividends cannot finance another purchase.
   `sector_unavailable`. The skip consumes no cash. Previous exits and
   independent outcomes remain eligible for evaluation. Use up to 126 aligned
   prior returns and require at least 60. Reject a second exposure if correlation
-  is unknown or exceeds 0.8.
+  is unknown or exceeds +0.8. Both stocks need positive volume, a nonzero
+  trading range and valid adjusted prices on every scheduled date. A missing
+  day cannot be replaced with an older one. A negative correlation passes
+  this signed test. The [optional paper account limit](portfolio_risk.md#compare-a-proposal-with-each-holding)
+  checks both signs over a shorter window.
 - The ordinary and doubled scenarios share the decision's sector evidence
   and adjusted price history. A change during calculation invalidates the
   comparison. A missing correlation for one pair blocks that pair.

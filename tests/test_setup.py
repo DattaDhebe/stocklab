@@ -3,24 +3,63 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from stock_pick_lab.setup import AGENTS, RULE, setup, setup_skill
+from stock_pick_lab.setup import _LEGACY_RULE, AGENTS, RULE, setup, setup_skill
+
+# An installed project rule from before the optional paper account review.
+PREVIOUS_RULE = (
+    "For stock research, check Stock Pick Lab data_health and market_overview for the cutoff and coverage. "
+    "Use pick_stocks to compare previous and current signals, dated reports, forecast history, and "
+    "hypothetical entry, stop, target and gap scenarios. Preserve WATCH and NO_TRADE. "
+    "Explain exclusions with explain_rejection. Only recorded forecasts have probabilities. "
+    "Use compare_strategies for economic evidence and backtest_picks for the CSV target simulation. "
+    "Report completed profitable fills, costs, drawdown, benchmark, missing data and uncertainty. "
+    "Label fictional inputs. Research only. Never place orders."
+)
 
 
 class SetupTests(unittest.TestCase):
-    def test_previous_project_instructions_can_upgrade_without_altering_other_text(self):
-        from stock_pick_lab.setup import _LEGACY_RULE
+    def test_rule_limits_account_access_and_preserves_language(self):
+        rule = setup(self.root, "codex")["rule"]
+        self.assertIn("Reply in the user's language", rule)
+        self.assertIn("Preserve qualified tickers, currencies and dates", rule)
+        self.assertIn("Use review_risk only when configured", rule)
+        self.assertIn("explicitly authorizes a paper account review", rule)
+        self.assertIn("Never fetch portfolio data for general screening", rule)
+        self.assertIn("Never place orders", rule)
 
-        original = b"Project rules\r\n"
-        self.path.write_bytes(original)
+    def test_previous_project_instructions_can_upgrade_without_altering_other_text(self):
+        prefix = "Project rules\r\n日本語".encode()
+        suffix = "हिन्दी\r\n".encode()
+        for prior in (_LEGACY_RULE, PREVIOUS_RULE):
+            with self.subTest(prior=prior[:35]):
+                old = prefix + (
+                    f"\r\n\r\n<!-- stock-pick-lab:begin join -->\r\n{prior}\r\n"
+                    "<!-- stock-pick-lab:end -->\r\n"
+                ).encode() + suffix
+                self.path.write_bytes(old)
+                self.assertEqual(setup(self.root, "codex")["action"], "update")
+                self.assertEqual(setup(self.root, "codex", undo=True)["action"], "remove")
+                self.assertEqual(self.path.read_bytes(), old)
+                self.assertTrue(setup(self.root, "codex", apply=True)["verified"])
+                self.assertEqual(self.path.read_bytes(), old.replace(prior.encode(), RULE.encode()))
+                self.assertEqual(setup(self.root, "cursor")["action"], "unchanged")
+                for undo_from in (self.path.read_bytes(), old):
+                    self.path.write_bytes(undo_from)
+                    self.assertTrue(setup(self.root, "codex", apply=True, undo=True)["verified"])
+                    self.assertEqual(self.path.read_bytes(), prefix + b"\r\n" + suffix)
+
+    def test_previous_project_instructions_refuse_local_edits(self):
         setup(self.root, "codex", apply=True)
-        old = self.path.read_bytes().replace(RULE.encode(), _LEGACY_RULE.encode())
-        self.path.write_bytes(old)
-        self.assertEqual(setup(self.root, "codex")["action"], "update")
-        self.assertEqual(self.path.read_bytes(), old)
-        self.assertTrue(setup(self.root, "codex", apply=True)["verified"])
-        self.assertIn("pick_stocks", self.path.read_text())
-        self.assertTrue(setup(self.root, "codex", apply=True, undo=True)["verified"])
-        self.assertEqual(self.path.read_bytes(), original)
+        content = self.path.read_bytes()
+        for prior in (_LEGACY_RULE, PREVIOUS_RULE):
+            edited = content.replace(RULE.encode(), (prior + " Custom rule.").encode())
+            self.path.write_bytes(edited)
+            for undo in (False, True):
+                for apply in (False, True):
+                    with self.assertRaisesRegex(ValueError, "Edited"):
+                        setup(self.root, "codex", apply=apply, undo=undo)
+                    self.assertEqual(self.path.read_bytes(), edited)
+
     def test_packaged_skill_preview_verify_and_undo(self):
         for agent, parent in (("codex", ".agents"), ("claude", ".claude")):
             dest = self.root / parent / "skills" / "stock-pick-lab" / "SKILL.md"

@@ -106,16 +106,147 @@ the proposed new position.
 | Input | Version 2 meaning |
 | --- | --- |
 | `positions[]` | Add raw `entry` and `stop` prices in current share units and total paid `entry_cost` in settlement currency. A profitable holding can have a stop above its original entry. |
-| `proposal` | Give only `ticker`, `issuer`, requested `quantity` and raw `stop`. The requested whole lots cap the search. Omit the proposal to review existing risk alone. |
+| `proposal` | Supply `ticker`, `issuer`, requested `quantity` and raw `stop`. The requested whole lots cap the search. Omit the proposal to review existing risk alone. |
+| `proposal.max_abs_correlation_bps` | Optional integer from 1 to 10,000. Withhold sizing if any absolute correlation reaches this limit or cannot be measured. Omit the field to skip this check. |
 | `max_trade_risk_bps`, `max_open_risk_bps`, `max_exposure_bps` | Three additional integer limits, each 1 to 10,000 basis points of current marked equity. |
 | Evidence manifest | Supply the [venue cost assumptions](economics.md) for future transactions. Include explicit zero rates when appropriate. Missing costs leave the stop budget unknown. |
+
+### Compare a proposal with each holding
+
+Try the fictional India example in a fresh directory.
+
+```sh
+stocklab demo --format evidence --market india --output market.json
+stocklab demo --format risk-correlation --market india --output book.json
+stocklab review-risk --evidence market.json --as-of 2025-12-31 --risk-book book.json
+```
+
+Look at the first review. The signed coefficient is about **+0.559**.
+The default in this example is 8,000 basis points (0.80), so 103 shares
+fit both reports. Change `max_abs_correlation_bps` in the proposal to
+`5000` and repeat the last command. The same pair now reaches the 0.50
+limit. The account stays clear, but `joint_quantity` becomes `null`.
+The paper check is hypothetical. It records no purchase.
+
+```mermaid
+flowchart TD
+    A[New proposal and existing holdings] --> B[21 adjusted closes through the prior decision]
+    B --> C[20 daily returns for each stock]
+    C --> D{Every pair measurable?}
+    D -->|No| E[Withhold proposal size]
+    D -->|Yes| F{Any magnitude at or above the limit?}
+    F -->|Yes| E
+    F -->|No| G[Check cash, stops and other limits]
+    A --> H[Always review existing holdings]
+    H --> I[Keep marks, reached stops and first loss breaches]
+```
+
+Read `reviews[].correlation.pairs` for every holding. The report retains
+the sign. At a limit of 0.80, both +0.80 and −0.80 block the proposal.
+The decision uses the unrounded magnitude. A value near zero describes
+little linear association in this sample. It cannot establish future
+diversification or predict the next price.
+
+| Pair status | Interpretation |
+| --- | --- |
+| `clear` | The absolute Pearson correlation is below the selected limit. Other checks can still prevent sizing. |
+| `limit` | The magnitude reaches the limit. Look for `correlation_limit` in `proposal_reasons`. |
+| `unknown` | No usable estimate. Read the pair's `reason`. A missing coefficient is distinct from zero. |
+
+StockLab freezes the 21 scheduled closes before the quote session and
+uses simple returns between consecutive closes. It requires matching
+issuers, usable adjustments, positive volume and a trading range on
+each date. Flat returns have no measurable correlation. A new revision
+received during the quote session invalidates affected pairs from its
+receipt onward. Repeating an identical observation has no effect.
+The summary reports `limit` first, then `unknown`, then `clear`. Check
+all pairs for simultaneous problems. A changed limit requires a fresh
+review of the full book.
+
+This option applies only to version 2 paper proposals. The historical
+[shared cash](economics.md) and longer holding replays retain their
+signed limit above +0.80 and use 60–126 and 126 returns respectively.
+
+### Check reported trades against intraday bars
+
+Reuse the UK `market.json` from the sizing example. This fictional book
+records an exchange trade available at purchase and a later trade from
+the primary source.
+
+```sh
+stocklab demo --format risk-trades --market uk --output trades.json
+stocklab review-risk --evidence market.json --as-of 2025-12-31 --risk-book trades.json
+```
+
+Read `reviews[].trade_audit` for cumulative counts at each comparison.
+
+| Evidence available | Retained | Checked | Pending | Forming | Conflicts | Status | `joint_quantity` |
+| --- | ---: | ---: | ---: | ---: | ---: | --- | ---: |
+| Entry bar complete | 2 | 1 | 1 | 0 | 0 | `clear` | 101 |
+| Later bar still forming | 2 | 1 | 1 | 1 | 0 | `clear` | 99 |
+| Completed bar received | 2 | 2 | 0 | 1 | 1 | `withheld` | `null` |
+
+The primary trade exceeds the completed bar's entire volume. Look for
+`/primary_size_above_volume` in the last review's `reasons`. Both current
+balances remain visible and no loss limit was breached. The earlier
+reviews stay clear because the completed bar was unavailable then.
+
+| Optional version 2 input | What to supply |
+| --- | --- |
+| `positions[].opened_at` | Purchase time in this session, no later than the first comparison. Required for the other trade fields. Each holding quote needs `event_at > opened_at`. |
+| `positions[].entry_print` | An object with `event_at`, `received_at`, raw `price` and whole-share `quantity`. Use a session trade with `event_at <= received_at <= opened_at`. |
+| `trade_size` on a holding quote in either report | Actual positive whole-share trade size. Supply `event_at` and a valid quote pair. Never substitute the holding quantity or lot size. |
+| `snapshots[].trade_bars` | A nonempty array. Each bar needs matching `ticker`, `issuer`, `opened_at`, interval `start` and `end`, raw `low` and `high`, reported `volume`, `observed_at` and `received_at`. Completed intervals for a holding must not overlap. |
+
+Include known UTC offsets on all trade timestamps. A trade stays pending until a bar covers
+`start <= event_at < end` and satisfies
+`end <= observed_at <= received_at <= compared_at`. A bar observed
+early stays incomplete even if delivered late. Supply a fresh observation
+after it closes. StockLab checks each price and totals the reported
+sizes for each feed within the interval. Both feeds may report the same
+trade, so their sizes stay separate. The entry trade has its own check.
+If a feed's total exceeds the bar volume, every observation in that
+group counts as disputed. A conflict blocks sizing for the remaining history.
+
+Bars cannot prove a fill, trigger a pending exit or establish the order
+of stop touches. Independent stop checks and confirmed suspensions still apply. Keep
+the original trade records and bars when [verifying a restart](#verify-a-restart)
+with `--prior-risk-id`. The risk ID covers both.
+
+### What if a holding is missing an entry price, fee or stop?
+
+Keep each key in the existing position and set only the unknown values
+to JSON `null`. For example, change `"entry_cost"` to `null` in the first
+position of `sizing.json` and repeat the review. A zero fee means the
+holding actually cost nothing to enter beyond its purchase price.
+
+| Unknown field | What a complete pair of quotes can still show |
+| --- | --- |
+| `entry` or `entry_cost` | Equity, loss limits, whether the stop was reached and, with sale costs, further loss to the stop |
+| `stop` | Equity, loss limits and any known entry debit. The stop crossing and further loss are unknown |
+
+The report lists `missing_holding_fields` by ticker and records
+`holding_basis_missing` from the session opening. A confirmed breach
+still suspends entries after prices recover. Otherwise the review is
+withheld. In either case `open_risk`, `limits` and `joint_quantity`
+remain null across the account. A missing opening balance history
+still prevents the equity comparison. Correcting a term starts a new
+history with a different risk ID.
+
+A proposed purchase always needs a positive stop. Missing keys, invalid
+numbers and unknown quantities still fail validation.
+
+### How the stop budget is calculated
 
 The review uses five basis points of adverse slippage on each future
 leg. For a holding it sells at the lower of the mark and the stop,
 less slippage and sale charges. For a proposal it prices a purchase
 at the current quote plus slippage and applies the full stop cost.
 When charges depend on session totals, the proposal reserves the larger
-of a same-session or separate-session bill. Existing holdings are
+of a same-session or separate-session bill. Positions with `opened_at`
+use the same conservative rule for a future stop. The calculation
+uses the actual entry basis. If that basis is missing, a session charge
+can leave the stop proceeds unknown. Other positions are treated as
 carried in from the prior session.
 
 1. For each position, `mark_to_stop` measures further loss from the
@@ -268,6 +399,30 @@ other holdings can increase the loss. Use the [funded replay](economics.md)
 for simulated fills and actual reservation limits. Neither command places
 orders.
 
+## Check action coverage before sizing
+
+Set `"require_entry_review": true` inside `proposal` in either paper
+book format. Load the same [dated inventory](evidence.md#review-upcoming-corporate-actions)
+as the screen. Each quote comparison checks the current trading session
+against the previous completed session using only reviews and announcements
+visible at `compared_at`. The check expires no later than the current close.
+At the close it cannot roll the proposal into tomorrow.
+
+If the calendar specifies [quote hours](evidence.md#set-the-quote-hours-for-an-individual-session),
+the comparison must fall inside that interval. Both price events must
+also be inside it. A late receipt cannot make a pre-opening price usable.
+Look for `quote_not_open` or `no_quote_window` in the review and
+`primary_event_before_quote_open` or `secondary_event_before_quote_open`
+in the proposal reasons. Existing positions retain their own stop and
+valuation checks throughout the supplied session.
+
+Inspect `reviews[].entry_review` and `proposal_reasons`. A blocked or
+unavailable review withholds the new quantity. Holding marks, stops and
+loss limits still run. A clear account can have an unavailable proposal.
+The risk ID binds each requested review so a changed visible record can
+invalidate a saved prefix. Leave the flag out to run the existing account
+checks alone. A shortlist filter does not set this book field for you.
+
 ## Review retained entry decisions
 
 After restoring a partial account history, add the following field inside
@@ -323,6 +478,56 @@ and closed proposals withhold sizing for the entire review. Records
 for other proposal IDs cannot close this proposal. The risk ID covers
 the supplied history, including records omitted from the report.
 An event missing from both lists and all saved clocks cannot be recovered.
+
+### Check session volume after an approval
+
+Reuse the UK `market.json` from [the sizing example](#size-a-new-position).
+This version 2 book proposes 200 shares. Two automatic approvals recorded
+cumulative volumes of 1,000 and then 900 shares. The higher reading sets
+the floor for the session.
+
+```sh
+stocklab demo --format risk-volume --market uk --output volume.json
+stocklab review-risk --evidence market.json --as-of 2025-12-31 --risk-book volume.json
+```
+
+| Primary | Secondary | Suffix in `proposal_reasons` | `joint_quantity` |
+| ---: | ---: | --- | ---: |
+| Missing | 1,000 | `primary_volume_missing` | `null` |
+| 1,000 | 999 | `secondary_volume_regressed` | `null` |
+| 1,000 | 1,100 | Both reach the floor | 36 |
+
+All three account checks remain `clear`. The first two comparisons
+return `proposal_unavailable` for `entry_check`. The third uses the
+usual stop and cost limits. Reported volume cannot establish liquidity
+or a fill.
+
+For an automatic approval, include the same `approval_quote` on the
+accepted `approval` in both `entry_history.steps` and `entry_history.decisions`.
+Include exactly `event_at`, `received_at` and `session_volume`. The times
+must satisfy `event_at <= received_at <= observed_at` by the first
+comparison. Different UTC offsets can represent the same instant.
+A lone automatic approval adds `approval_unconfirmed`. Conflicting
+copies add `entry_history_conflict`. Either blocks sizing. Manual
+approvals omit the quote. Only quotes for this proposal can set the floor.
+The trade time must fall between the session opening and close. Receiving
+yesterday's trade today cannot carry yesterday's volume into this session.
+A release keeps the earlier evidence visible and closes the proposal.
+
+On current quotes, add `session_volume` only for the proposed listing.
+Use cumulative shares traded this session, an integer from 0 to
+1,000,000,000,000,000 or `null` when unknown. The same range applies to
+approval quotes. Both current events must advance beyond the approval
+quote or the review flags `entry_quote_consumed`.
+
+An automatic approval or a current volume field adds
+`reviews[].proposal_volume`. It shows both readings, the count of matched
+approvals with known volume in this session (`approvals`) and their
+maximum (`floor`). A reading below the requested quantity triggers
+`volume_shortfall` even without a floor. Otherwise, when a floor exists,
+a missing or lower reading blocks sizing. Each reason names the source.
+When a report is late, ambiguous or stale, its reading appears as `null`.
+The other report can still show a valid reading.
 
 ## Verify a restart
 

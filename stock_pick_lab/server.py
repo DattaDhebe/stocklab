@@ -54,14 +54,16 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
         return schema.Health.model_validate(attach_quotes(market.health(), quotes))
 
     if outcomes is not None:
-        saved_outcomes = schema.OutcomeReview.model_validate(outcomes)
+        outcome_schema = schema.PairedOutcomeReview if outcomes["format"] == 2 else schema.OutcomeReview
+        saved_outcomes = outcome_schema.model_validate(outcomes)
 
         @server.tool(annotations=readonly)
-        def review_outcomes() -> schema.OutcomeReview:
+        def review_outcomes() -> outcome_schema:
             """Inspect a separate historical bundle by its own cutoff, scope and currency.
 
             Report completed and unknown outcomes separately. A non-overlapping count cannot
             establish independence. Never use this bundle to score the configured shortlist.
+            For version 2, report delays and unfilled stress cases from timing separately.
             """
             return saved_outcomes
 
@@ -89,8 +91,15 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
         def review_risk() -> schema.PortfolioRisk:
             """Review paired marks, sticky loss limits and paper entry checks from the startup book.
 
-            Report the first breach or incomplete observation, both valuations and any protection triggers.
-            For version 2, give joint_quantity and each source's next_lot_limits. Null means unavailable.
+            Use only for an explicitly requested paper account review. Report the first breach,
+            missing evidence and carried triggers. For version 2, report missing_holding_fields
+            when present, joint_quantity and each available next_lot_limits. Null means unknown.
+            If trade_audit is present, distinguish pending trades from conflicts with closed bars.
+            Explain which price or size was disputed and keep the first loss breach visible.
+            For proposal_volume, compare both cumulative readings to the approval floor.
+            Report missing or lower readings separately from a shortfall against requested shares.
+            For correlation, show each signed coefficient, the absolute limit and unknown pairs.
+            An unavailable proposal does not cancel a stop or loss breach on an existing holding.
             Never treat a clear check as an order or fill.
             """
             return saved_risk
@@ -197,6 +206,10 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
 
             When decisions are supplied, report missing calls and disputed lots separately.
             For version 3 inspect chain for unmatched positions, executions and return conflicts.
+            Report purchase disputes as unresolved for both outcomes. For purchase_volume,
+            distinguish the earlier floor, required shares and reported cumulative reading.
+            Check chain.purchase_conflicts even with no details. A closure in another
+            receipt affects the named proposal. Distinguish it from a decision mismatch.
             Compare the original forecast with the sale after fees. These selected
             sales cannot establish forecast accuracy or authorize a trade.
             """
@@ -271,8 +284,12 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
                                          breadth_review=(schema.HistoricalReview, ...),
                                          breadth_history=(schema.BreadthHistory, ...))
         if "slot_review" in horizon_replay:
+            funded = create_model("SlotFunding", __base__=replay_schema.model_fields["funded"].annotation,
+                                  scenarios=(list[schema.ReviewedSlotPair | schema.SlotPair], ...),
+                                  stress_examples=(dict[str, schema.StressExamples], ...),
+                                  slot_screen=(schema.SlotScreen, ...))
             replay_schema = create_model("Slots" + replay_schema.__name__, __base__=replay_schema,
-                                         slot_review=(schema.SlotReview, ...))
+                                         funded=(funded, ...), slot_review=(schema.SlotReview, ...))
         saved_replay = replay_schema.model_validate(horizon_replay)
 
         @server.tool(annotations=readonly)
@@ -281,7 +298,11 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
 
             Compare original terminal evidence with later corrections. Report pending observations,
             full-path exclusions, profitable fills and benchmark matches under both cost assumptions.
+            Compare first_per_issuer with all offers and paired_advantage_pp with zero on each target.
+            Show unresolved bounds, scored counts and overlap before interpreting a difference.
             Inspect walk_forward for prior error corrections, training dates and matched sales.
+            Compare profit_brier_change with its unresolved bounds and the equal-date change in by_date.
+            Report calibration_gap_pp on each model's kept sales separately, including the first-offer subset.
             If peer_momentum is present, compare adjusted subsets with their original forecasts.
             If rsi_momentum is present, compare matched profit and direction errors with the score correction.
             Read feedback_review for earlier positive calls, unknown tests and matched account outcomes.
@@ -296,10 +317,25 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
             on the same sales in breadth_matches. This estimate never changes the live shortlist.
             For slot_review compare original, qualified and affordable. Use funded.slot_screen for refusals
             and slot_sales for lower-ranked purchases. Later ranks use reconstructed historical estimates.
+            Check choices for dates with alternatives and membership changes. The gain_rank preview uses
+            ordinary costs before funding. Never count it as a simulated order or a realized return.
+            Use slot_marks to attribute the difference at the last shared close. Report excluded sessions and
+            open holdings. Keep partial comparisons in mark_comparisons separate from completed returns.
+            Use slot_review.cost_comparisons for cost sensitivity at one close across all six accounts.
+            Use slot_review.stress_screen for the full pool and slot_stress for the three independent accounts
+            that require a positive projected gain after doubled costs. Compare guarded with affordable,
+            rescreened with guarded and ranked with rescreened. Report the scenario rates separately.
+            Check control_hurdle for the original Affordable purchases at their reserved quantities.
+            Use funded.stress_examples for individual estimates. Only the full counts describe coverage.
+            No purchase probability is used. An idle account has no measured win rate.
+            Separate fees and slippage from changed purchases, sizes and exits. Exclude later movement
+            in extensions and never use hypothetical repricing as training data or accuracy evidence.
             Use slot_review.action_audit to count distinct bonus events. Hypothetical proceeds never
             settle a halted account, verify a sale or supply a training label.
             For gross_correction, check gross_review and compare gross_fit against spaced. Inspect
             order_review for proposed shares, costs and refusals before explaining an idle account.
+            In lot_comparison, distinguish removing earlier sales from replaying cash and later orders.
+            A null effect means at least one account is incomplete. Never infer a fill from a projection.
             For stop_review compare stop_fit with both spaced and gross_fit. Report adjusted sales,
             paired errors and after-cost changes separately. The stop and target rules stay fixed.
             Check account_dependence for repeated issuer dates and the effect of omitting an issuer or a
@@ -339,6 +375,7 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
                     order_size: StrictInt | None = None,
                     sector_review: picks.SectorReview = "any", call_filter: picks.CallFilter = "any",
                     rsi_trend: picks.RsiTrend = "any", affordable_first: StrictBool = False,
+                    require_entry_review: StrictBool = False,
                     keep_slots: list[str] | None = None,
                     profit_filter: picks.ProfitFilter = "any", min_profit_probability: StrictFloat | None = None,
                     max_stop_sigma: StrictFloat | None = None,
@@ -351,6 +388,9 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
         Use updated for events since the comparison date. Only recorded forecasts have probabilities.
         Use call_filter for original rise calls or stocks added, retained or removed between recorded dates.
         Use rsi_trend for five-session changes in 14-change RSI. The filter adds no vote or probability.
+        Use require_entry_review to check next-session actions and a usable time window before assigning slots.
+        The interval starts at opens_at and ends just before expires_at. A current review may expire before open.
+        Check entry_checks for exclusions. Covered names still require separate risk and price checks.
         Use affordable_first to check individual lot, cost and net target constraints before assigning
         contested slots. Report original ranks and reasons. The reference close cannot establish a fill.
         Pass selected slot_refs values as keep_slots to revisit unchanged scenarios at the same decision.
@@ -389,6 +429,7 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
             order_size=order_size, _quantity_index=quantity_index,
             sector_review=sector_review, call_filter=call_filter, rsi_trend=rsi_trend,
             affordable_first=affordable_first, keep_slots=keep_slots,
+            require_entry_review=require_entry_review,
             min_profit_probability=min_profit_probability, profit_filter=profit_filter,
             max_stop_sigma=max_stop_sigma,
             report_days=report_days, news_days=news_days,

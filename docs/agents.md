@@ -163,6 +163,31 @@ Try asking the agent the following question.
 > how many closed after costs? Show both cost assumptions and explain how
 > much cash remained exposed. Which results still lack an exit price?
 
+For a [ranking preview](slot_study.md#preview-a-different-ranking), ask
+how often sorting by projected cash gain changed only the order or
+replaced a name. In `funded.slot_screen[horizon].choices`, compare
+`membership_changed` with `membership_dates` for each group. If the latter
+is zero, no replacement was possible. Keep this preview separate from sales.
+
+Ask the agent to [compare the last shared close](slot_study.md#compare-portfolios-before-a-price-goes-missing).
+Use `slot_marks` for the cutoff, excluded sessions, open positions and the
+contributions of shared, added and omitted purchases. Report unfinished
+comparisons separately from final returns, even when the cash difference
+can be estimated.
+
+To [explain a change under doubled costs](slot_study.md#why-higher-costs-can-change-the-winner),
+ask for `slot_review.cost_comparisons`. Require the shared date for all six
+accounts. Separate fees and slippage from changes in purchase selection,
+size and exit. Report later movement in `extensions` separately. Keep these
+hypothetical comparisons out of accuracy estimates and training.
+
+For a [stricter entry rule](slot_study.md#would-these-picks-cover-higher-costs),
+ask the agent to compare Guarded with Affordable, Rescreened with Guarded,
+and Ranked with Rescreened. Check `slot_review.stress_screen` first and
+then each scenario's `slot_stress`. Request the charged costs, the number
+of purchases and completed sales, and each pair's shared valuation date.
+Keep the result exploratory even when the account settles.
+
 For the [bonus issue example](slot_study.md#when-the-share-count-changes), ask
 the agent to count distinct events in `slot_review.action_audit`, show both
 price changes and explain what the account actually booked. Require a
@@ -174,6 +199,9 @@ the two percentages. Test that input with the [breadth comparison](breadth_gap.m
 Use `--outcomes FILE` to make a separate [historical audit](outcome_links.md)
 available to the read-only `review_outcomes()` tool. Report its own cutoff,
 issuer scope and currency separately from the configured market.
+For a version 2 audit, ask how many positions had to wait for cost
+receipts before training. An unfilled doubled-cost scenario cannot
+count as a second sale.
 
 Add `--forecast-capacity` to `serve` on dated evidence to estimate the
 [space and later dates a study needs](forecast_capacity.md). With no book,
@@ -221,6 +249,13 @@ no arguments. Use `--sales-limit 0` for totals or request up to 100 lots
 (default 20). Check the counts of open lots, missing evidence and pending
 distributions before comparing price and economic results. Selected
 receipts alone cannot measure how well the agent picked stocks.
+
+For [purchase disputes](sale_chain.md#trace-a-release-across-receipts), try this prompt.
+
+> Check all visible purchase receipts. Was a proposal closed before
+> the reported purchase? Separate those cases from conflicting
+> approvals. Give the counts of graded sales, unavailable lots,
+> open holdings and net wins. Keep private approval IDs out of the reply.
 
 For [sales linked to original forecasts](sales.md#trace-a-purchase-to-the-original-forecast),
 also supply `--book`, `--study-id` and the original selector. Ask the agent
@@ -273,6 +308,15 @@ computes the report once at startup. Restart after updating the evidence.
 > attempted exits were blocked? Did any later corrections change the
 > sample? Show the doubled-cost result and explain what remains unknown.
 
+To [check for repeated picks](horizons.md#check-whether-repeat-picks-matter),
+use the same report.
+
+> Compare all offers with the first forecast per issuer for each holding
+> period. How many repeats did you remove? Show the net profit model's
+> accuracy and the accuracy of always predicting no gain on the same
+> sales. Could unresolved exits reverse the difference? Keep price rises,
+> profitable sales and forecast accuracy separate.
+
 To [compare estimates learned from earlier errors](horizons.md#learn-from-earlier-forecast-errors),
 ask the following with the same tool enabled.
 
@@ -281,6 +325,15 @@ ask the following with the same tool enabled.
 > there is enough history, identify the additional and removed stocks and
 > compare matched errors and after-cost results. Explain any warmup,
 > missing sessions or unresolved outcomes. Keep the original call visible.
+
+For a [selection check](horizons.md#check-the-stocks-each-model-kept),
+use the same tool and compare only dates eligible for an adjustment.
+
+> Did the adjusted model reduce net-profit error on the same sales?
+> Does the conclusion change when each date gets one vote or when you
+> keep only the first offer per issuer? Show the number of scored sales,
+> missing outcomes, and the predicted and measured win rate for each
+> model's own selections. Explain what happened after doubling costs.
 
 Add `--peer-momentum` to compare [market and peer adjustments](horizons.md#test-market-and-peer-momentum).
 Add `--recover-sales` for [exits before a price interruption](recovery.md).
@@ -303,10 +356,28 @@ compare `spaced` and `gross_fit` at both costs. Have it state how many
 sales received an active correction. The server reads the result at
 startup. Only the CLI can write the optional dashboard.
 
+For the same replay, ask “Which orders would lose their projected
+gain with one lot less? What happened when the account skipped them?”
+Use `order_review` to distinguish a single lot from a nonpositive gain
+at the smaller size. In `lot_comparison`, compare the original and
+filtered accounts at the same costs. Report the cash change from
+removing the sales alone, the remaining change after replay and the
+difference in closing drawdown. If `effect` is null, explain which
+account is unfinished and withhold the comparison.
+
 For the [three return estimates](stop_correction.md), add
 `--stop-correction` to a horizon replay. Ask the agent to compare
 active sales, forecast errors and account outcomes. It should explain
 why a missing or inactive estimate limits the comparison.
+
+For [next-session checks](picks.md#check-the-next-session), ask the agent
+to compare `pick_stocks()` with `pick_stocks(require_entry_review=True)`
+on the same dated inputs. Report the local session date, known actions,
+expiry and exclusion counts. Keep the price direction and original
+forecasts separate. Check the paper book's proposal flag independently.
+For covered entries show the UTC interval from `opens_at` to just before
+`expires_at`. The inventory deadline `coverage_expires_at` can be later.
+An empty interval rules out a new proposal even if the review is current.
 
 For a [budget review](picks.md#check-which-picks-fit-a-budget), ask
 for `pick_stocks(affordable_first=True, capital=1700, limit=1, basis="technical", direction="rise")`.
@@ -381,7 +452,24 @@ For a [paper portfolio review](portfolio_risk.md), add `--risk-book` to
 `serve` with dated evidence. Supply `--prior-risk-id` on restart to verify
 the previous observations. This enables the read-only `review_risk()`
 tool. Its output includes holding sizes and balances. Connect only a
-client authorized to see them.
+client authorized to see them. Use the tool only when the user asks
+to review that paper account. A general stock screen needs no balances.
+
+> Review my paper account. Which holding details are missing? Show any
+> loss limit reached on both feeds, even if you cannot calculate a size.
+
+> Check my paper account against completed intraday bars. Which trades
+> are still pending verification? Show when any price or volume conflict
+> first blocked sizing and which stops were independently observed.
+
+> Revisa mi cartera simulada. ¿Falta algún precio de entrada, comisión o
+> nivel de salida? Indica si ambas fuentes confirman un límite de pérdidas.
+
+> मेरे सिम्युलेटेड पोर्टफोलियो की जाँच करें। क्या दोनों स्रोत दिखाते हैं कि
+> नुकसान की सीमा पार हुई? अगर शुल्क अज्ञात है तो शेयरों की संख्या न सुझाएँ।
+
+> 私の模擬口座を確認してください。両方の価格情報で損失上限に達しましたか。
+> 手数料が不明な場合は、購入株数を推定しないでください。
 
 > When did the account first reach a loss limit? Show the two valuations,
 > the amount available for a proposed purchase and any prior exit trigger.
@@ -394,6 +482,23 @@ For a [version 2 book](portfolio_risk.md#size-a-new-position), try this prompt.
 > stops? Compare that with the risk since entry. Show which limit prevents
 > the next whole lot under each price report. Give the number of shares
 > that would fit both calculations, and flag any unresolved exits first.
+
+For a book with a [correlation limit](portfolio_risk.md#compare-a-proposal-with-each-holding), try this prompt.
+
+> Compare the proposed stock with each holding. Show the dates, signed
+> correlations and absolute limit. Which pairs lack an estimate and
+> which reach the limit? Explain any unavailable size
+> and report existing stops and the first loss breach separately.
+
+For a book with [session volume](portfolio_risk.md#check-session-volume-after-an-approval), try this prompt.
+
+> Review my paper account. Show the highest volume recorded at a matched
+> approval today and both current readings. Why was sizing unavailable
+> even though the account stayed clear? Did later quotes resolve it?
+
+> Revisa mi cartera simulada. Compara el volumen acumulado de ambas fuentes
+> con el máximo registrado al aprobar la propuesta hoy. ¿Qué dato faltaba
+> o había disminuido? ¿Cuándo se pudo calcular el tamaño de la posición?
 
 When connected to a [profit forecast book](profit.md), an agent can now
 inspect the most recent fully elapsed [sale simulation](picks.md#check-the-last-sale).

@@ -74,6 +74,18 @@ class OutcomeReview(_Fields):
     limitations: list[str]
 
 
+class OutcomeTiming(_Fields):
+    paired_outcomes: int
+    doubled_unfilled: int
+    delayed_by_costs: int
+    ranking_uses: int
+
+
+class PairedOutcomeReview(OutcomeReview):
+    format: Literal[2]
+    timing: OutcomeTiming
+
+
 class SlotChecks(_Fields):
     checks: dict[str, bool | None]
     accounts: dict
@@ -81,6 +93,33 @@ class SlotChecks(_Fields):
     failed: int
     unknown: int
     status: Literal["failed", "insufficient_evidence", "met_in_sample"]
+
+
+class SlotChoices(_Fields):
+    dates: int
+    eligible: int
+    priority_dates: int
+    membership_dates: int
+    list_changed: int
+    order_only: int
+    membership_changed: int
+    replacements: int
+
+
+class SlotHorizon(_Fields):
+    dates: int
+    feasible: int
+    choices: dict[Literal["all", "earlier", "later"], SlotChoices]
+    details: list[dict]
+
+
+class SlotScreen(_Fields):
+    digest: str
+    preliminary_costs: Literal["normal"]
+    reserves_cash: Literal[False]
+    gain_preview: dict
+    swing: SlotHorizon
+    positional: SlotHorizon
 
 
 class ActionAudit(_Fields):
@@ -97,8 +136,69 @@ class ActionAudit(_Fields):
     training_allowed: Literal[False]
 
 
+class MarkComparisons(_Fields):
+    policy: Literal["shortlist-shared-close-v1"]
+    digest: str
+    groups: list[dict]
+    training_allowed: Literal[False]
+
+
+class CostClose(_Fields):
+    date: str
+    sessions: int
+    excluded_sessions: int
+    settled: bool
+    accounts: dict[str, dict]
+    comparisons: dict[str, dict[str, str]]
+    shared_effects: dict[str, dict[str, str]]
+
+
+class CostSetting(_Fields):
+    cohort: str
+    horizon: str
+    allocation: str
+    stop: str
+    review: str
+    first_signal: str
+    last_signal: str
+    planned_dates: int
+    due: str | None
+    common: CostClose | None
+    extensions: dict[str, dict] | None
+
+
+class CostComparisons(_Fields):
+    policy: Literal["shortlist-costs-v1"]
+    digest: str
+    settings: list[CostSetting]
+    training_allowed: Literal[False]
+
+
+class StressHorizon(_Fields):
+    cohorts: dict[Literal["all", "earlier", "later"], dict[str, int]]
+
+
+class StressExamples(_Fields):
+    details: list[dict]
+    omitted: int
+
+
+class StressScreen(_Fields):
+    policy: Literal["shortlist-stress-v1"]
+    digest: str
+    training_allowed: Literal[False]
+    purchase_probability_used: Literal[False]
+    sort: Literal["smaller_net_gain_desc"]
+    tie_break: Literal["screen_rank"]
+    swing: StressHorizon
+    positional: StressHorizon
+
+
 class SlotReview(_Fields):
     action_audit: ActionAudit
+    mark_comparisons: MarkComparisons
+    cost_comparisons: CostComparisons
+    stress_screen: StressScreen
     primary: Literal["swing"]
     review: Literal["first_close", "none"]
     split_on: str | None
@@ -142,6 +242,27 @@ class RenameReview(_Report):
     limitations: list[str]
 
 
+class EntryReview(_Fields):
+    status: Literal["covered", "blocked", "unavailable"]
+    reason: str
+    session: str | None
+    opens_at: str | None
+    coverage_expires_at: str | None
+    expires_at: str | None
+    actions: list[dict]
+    review_id: str
+
+
+class EntryChecks(_Fields):
+    required: bool
+    examined: int
+    covered: int
+    excluded: int
+    reasons: dict[str, int]
+    examples: list[dict[str, str]]
+    trading_authority: Literal[False]
+
+
 class RiskObservation(_Fields):
     risk_id: str
     compared_at: str
@@ -150,12 +271,71 @@ class RiskObservation(_Fields):
     primary: dict | None
     secondary: dict | None
     reasons: list[str]
+    proposal_reasons: list[str]
     protection: dict
 
 
 class SizedRiskObservation(RiskObservation):
     joint_quantity: int | None
     unresolved_holdings: list[str]
+
+
+class IncompleteHoldingObservation(SizedRiskObservation):
+    missing_holding_fields: dict[str, list[Literal["entry", "entry_cost", "stop"]]]
+
+
+class TradeAudit(_Fields):
+    retained: int
+    checked: int
+    pending: int
+    forming: int
+    conflicts: int
+
+
+class TradeRiskObservation(SizedRiskObservation):
+    trade_audit: TradeAudit
+
+
+class ProposalVolume(_Fields):
+    floor: int | None
+    approvals: int
+    primary: int | None
+    secondary: int | None
+
+
+class VolumeRiskObservation(SizedRiskObservation):
+    proposal_volume: ProposalVolume
+
+
+class CorrelationPair(_Fields):
+    ticker: str
+    issuer: str
+    observations: Literal[0, 20]
+    coefficient: float | None
+    status: Literal["clear", "limit", "unknown"]
+    reason: str | None
+
+
+class ProposalCorrelation(_Fields):
+    policy: Literal["paper-absolute-correlation-v1"]
+    max_abs_correlation_bps: int
+    first_session: str | None
+    last_session: str | None
+    reference_id: str | None
+    status: Literal["clear", "limit", "unknown"]
+    pairs: list[CorrelationPair]
+
+
+class CorrelationRiskObservation(SizedRiskObservation):
+    correlation: ProposalCorrelation
+
+
+class EntryRiskObservation(RiskObservation):
+    entry_review: EntryReview
+
+
+class SizedEntryRiskObservation(SizedRiskObservation):
+    entry_review: EntryReview
 
 
 class PortfolioRisk(_Report):
@@ -168,7 +348,9 @@ class PortfolioRisk(_Report):
     status: Literal["clear", "suspended", "withheld"]
     first_breaches: dict[str, str]
     first_incomplete_at: str | None
-    reviews: list[SizedRiskObservation | RiskObservation]
+    reviews: list[SizedEntryRiskObservation | EntryRiskObservation
+                  | CorrelationRiskObservation | VolumeRiskObservation | TradeRiskObservation | IncompleteHoldingObservation
+                  | SizedRiskObservation | RiskObservation]
     limitations: list[str]
 
 
@@ -215,6 +397,7 @@ class RsiMomentum(_Fields):
 
 class Signal(_Fields):
     date: str
+    entry_review: EntryReview | None
     sector: str | None
     sector_index: str | None
     sector_review: Literal["current", "pending", "expired", "conflict", "unreviewed"]
@@ -288,6 +471,7 @@ def _pick_schema(schema):
 
 class Picks(_Report):
     model_config = ConfigDict(json_schema_extra=_pick_schema)
+    entry_checks: EntryChecks
     signal_date: str
     previous_date: str | None
     matched: int
@@ -422,6 +606,14 @@ class PaperDecisions(_Fields):
     forecast_digest: str
 
 
+class DisputedPurchase(_Fields):
+    id: str
+    ticker: str
+    status: Literal["unavailable"]
+    sale_labels: None
+    purchase_conflict: Literal["proposal_closed", "decision_mismatch"]
+
+
 class PaperSales(_Report):
     kind: Literal["paper_sales_review"]
     version: Literal[1, 2, 3]
@@ -432,7 +624,7 @@ class PaperSales(_Report):
     states: dict
     price: SaleSummary
     economic: SaleSummary
-    details: list[dict]
+    details: list[DisputedPurchase | dict]
     details_omitted: int
     verified_accuracy: Literal[False]
     verified_forward: Literal[False]
@@ -497,11 +689,50 @@ class FundedPair(_Fields):
     last_common_close: dict | None
 
 
+class LotEffect(_Fields):
+    net_change: str
+    removed_only: str
+    subsequent_change: str
+    drawdown_change_pp: float
+
+
+class LotComparison(_Fields):
+    filtered: dict
+    filtered_review: dict
+    effect: LotEffect | None
+    digest: str
+
+
+class ReviewedFundedPair(FundedPair):
+    order_review: dict
+    lot_comparison: dict[str, LotComparison]
+
+
+class StressAccounts(_Fields):
+    policy: Literal["shortlist-stress-v1"]
+    digest: str
+    training_allowed: Literal[False]
+    charged_costs: Literal["normal", "doubled"]
+    hurdle_costs: Literal["doubled"]
+    control_hurdle: dict[str, dict[str, int]]
+    accounts: dict[Literal["guarded", "rescreened", "ranked"], dict]
+    orders: dict[Literal["guarded", "rescreened", "ranked"], dict]
+    marks: dict[str, dict | None]
+
+
+class SlotPair(FundedPair):
+    slot_stress: StressAccounts
+
+
+class ReviewedSlotPair(ReviewedFundedPair):
+    slot_stress: StressAccounts
+
+
 class FundedStudy(_Fields):
     comparison_id: str
     initial_cash: float
     currency: str
-    scenarios: list[FundedPair]
+    scenarios: list[ReviewedFundedPair | FundedPair]
     verified_accuracy: Literal[False]
     trading_authority: Literal[False]
     automatic_promotion: Literal[False]

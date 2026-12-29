@@ -174,6 +174,8 @@ class _Session:
     actions_received: datetime | None
     review_digest: str | None = None
     calendar_documents: tuple[tuple[str, str, int], ...] = ()
+    quote_open: datetime | None = None
+    quote_close: datetime | None = None
 
     def valid_at(self, clock):
         return self.calendar_start is None or self.calendar_start <= clock < self.calendar_end
@@ -227,7 +229,16 @@ def _calendar(sessions, zone):
                     _require(sources.setdefault(source, checksum) == checksum
                              and sizes.setdefault(checksum, length) == length,
                              "Conflicting calendar source or document size across reviews")
-        calendar[day] = _Session(opening, close, decision, review, start, end, received, inventory, digest, documents)
+        quote_open = quote_close = None
+        if "quote_open" in row or "quote_close" in row:
+            _require(start is not None and "quote_open" in row and "quote_close" in row,
+                     "Supply paired quote hours with a dated calendar review")
+            quote_open, quote_close = (_clock(row[k], zone=zone) for k in ("quote_open", "quote_close"))
+            _require(quote_open < quote_close and
+                     all(t.astimezone(zone).date() == day for t in (quote_open, quote_close)),
+                     "Use increasing quote hours on the exchange-local session date")
+        calendar[day] = _Session(opening, close, decision, review, start, end, received, inventory, digest, documents,
+                                 quote_open, quote_close)
         previous = decision
     return calendar
 
@@ -280,9 +291,11 @@ _AMOUNTS = ("revenue", "net_profit", "operating_cash_flow", "total_debt",
             "cash_and_equivalents", "total_equity")
 _FIELDS = {
     "sessions": ("date open close decision actions_reviewed_at actions_received_at calendar_known_at "
-                 "calendar_expires_at calendar_received_at calendar_review"),
+                 "calendar_expires_at calendar_received_at calendar_review quote_open quote_close"),
     "listings": "ticker issuer from through known_at eligible lot_size sector sector_index",
     "sector_reviews": "ticker issuer sector sector_index received_at reviewed_at expires_at",
+    "entry_reviews": ("ticker issuer from through received_at reviewed_at expires_at "
+                      "source_expires_at basis_expires_at complete"),
     "bars": "ticker issuer date open high low close volume received_at revision limit_down limit_up withdrawn",
     "actions": ("ticker issuer kind ex_date known_at numerator denominator amount pay_date settled_at "
                 "settlement_reviewed_at"),
@@ -385,7 +398,9 @@ class _Manifest:
             self.listings.append((*self._key(row), _clock(row["known_at"]), start, end,
                                   row["eligible"], _lot(row.get("lot_size", self.profile["lot_size"])),
                                   _label(row["sector"]) if "sector" in row else None, index))
+        from .entry_review import parse_entry_reviews
         from .sectors import parse_reviews
+        self.entry_reviews = parse_entry_reviews(data.get("entry_reviews", []), self._key)
         self.sector_reviews = parse_reviews(data.get("sector_reviews", []), self.exchange)
         self.indices.update(r.sector_index for r in self.sector_reviews)
         for row in data["bars"]:
@@ -588,6 +603,7 @@ class Evidence:
         self._unresolved_actions = set()
         self._rejected_actions = []
         self.actions = self._visible_actions()
+        self._unadjusted_dividends = set()
         self.bars = self._adjust()
         self._events = [e for e in source.disclosures if e[3] <= self.cutoff]
         from .disclosure_sources import VisibleSources
@@ -731,6 +747,7 @@ class Evidence:
                     bar = history.get(key, {}).get(prior[day])
                     if not bar or bar.close <= action["amount"]:
                         self.blocked[key].append("dividend_reference_missing")
+                        self._unadjusted_dividends.add((key, day))
                         continue
                     discount = Fraction(str(action["amount"])) / Fraction(str(bar.close))
                     changes[key, day] = (1 - discount, 1)

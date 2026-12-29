@@ -1,4 +1,4 @@
-"""Separate the close-time proposal and ordinary-cost test from any later opening."""
+"""Separate the close-time proposal and chosen cost test from any later opening."""
 
 from collections import Counter, deque
 from copy import deepcopy
@@ -8,6 +8,7 @@ from hashlib import sha256
 
 from .economics import _GAP, _decimal, _reservation_cost
 from .evidence import _require
+from .lot_sensitivity import LotOutcomes
 from .sale_labels import _plain
 from .snapshot import _encode
 
@@ -23,22 +24,25 @@ def _charges(terms, buy, sale, total, flat_sale):
     if not any(line.rate for line in rules):
         # A zero projected sale has no invoice. Break-even still requires a
         # positive sale, so price that ticket independently from the projection.
-        tickets = schedule.assess("buy", buy).total + schedule.assess("sell", flat_sale).total
+        tickets = (schedule.assess("buy", buy, terms.multiple).total
+                   + schedule.assess("sell", flat_sale, terms.multiple).total)
         return _plain(total), "0", str(Fraction(buy + tickets) / Fraction(flat_sale) - 1)
     if any(line.rate and (line.fixed or line.minimum or line.on) for line in rules):
         return None, None, None
     fixed = sum((line.amount(buy, {}) for line in schedule.buy + schedule.session if not line.rate), Decimal(0))
     if sale:
-        fresh = schedule.assess("sell", sale)
-        combined = schedule.sale_after_buy(buy, sale)
+        fresh = schedule.assess("sell", sale, terms.multiple)
+        combined = schedule.sale_after_buy(buy, sale, terms.multiple)
         lines = schedule.sell + (schedule.session if fresh.total >= combined.total else ())
         fixed += sum(line.amount(sale, {}) for line in lines if not line.rate)
+    # As in the venue invoice, multiply after each standalone line has rounded.
+    fixed *= terms.multiple
     # A rounded, variable invoice can jump across zero more than once.
     return _plain(fixed), _plain(total - fixed), None
 
 
 def proposal(row, stage, quantity=None, ordinary=None):
-    """Called at the close for the selected permutation only, using ordinary rates."""
+    """Use the selected hurdle schedule for the chosen permutation at the close."""
     value = row.get("expected_gross")
     details = {"stage": stage, "proposed_quantity": quantity,
                "forecast": _plain(_decimal(value)) if value is not None else None,
@@ -85,6 +89,7 @@ class OrderReview:
         self.sized = self.zero = self.shares = self.reserved = self.bought = 0
         self.details = deque(maxlen=limit)
         self.pending = {}
+        self.lots = LotOutcomes()
         self.digest = sha256()
 
     def record(self, day, row, plan):
@@ -105,6 +110,7 @@ class OrderReview:
             _require(key not in self.pending and qty == plan["quantity"], "Inconsistent proposed reservation")
             self.reserved += qty
             self.pending[key] = item
+            self.lots.reserve(day, row, item)
             item["opening"] = {"status": "pending"}
         else:
             self.reasons[reason] += 1
@@ -122,6 +128,7 @@ class OrderReview:
         self.bought += quantity
         if not filled:
             self.refusals[reason] += 1
+            self.lots.refuse(lot)
         item["opening"] = {"date": str(day), "status": status, "quantity": quantity, "reason": reason}
         self.digest.update(_encode([str(key[0]), *key[1:], item["opening"]]) + b"\n")
 
@@ -154,6 +161,7 @@ class OrderReview:
             "cost_causes": dict(self.causes),
             "quantity_veto": reasons["quantity_veto"], "quantity_unavailable": reasons["quantity_unavailable"],
             "reserved": book.reserved, "reserved_shares": self.reserved, "opening": opening,
+            "lot_test": self.lots.report(book),
             "completed": len(book.sales), "details": details, "details_omitted": total - len(details),
             "reconciled": True, "digest": digest.hexdigest(),
         }

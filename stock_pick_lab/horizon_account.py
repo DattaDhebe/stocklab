@@ -1,7 +1,7 @@
 """Chronological shared cash and closing valuations for a single historical scenario."""
 
 from collections import Counter, deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from decimal import Decimal, localcontext
 from fractions import Fraction
@@ -59,8 +59,20 @@ class Account:
     """Simultaneous reservations use only the cash available at the signal close."""
 
     def __init__(self, initial, terms, allocation, adverse, notices, method, detail, *, track=False,
-                 quantity_audit=None, openings=None, order_review=False, omission=None):
+                 quantity_audit=None, openings=None, order_review=False, omission=None, lot_filter=False,
+                 slot_repricing=False, stress_hurdle=False):
         _require(type(order_review) is bool, "Invalid order review flag")
+        _require(type(slot_repricing) is bool, "Invalid shortlist repricing flag")
+        _require(type(stress_hurdle) is bool and (not stress_hurdle or (
+            method == "original" and track is True and order_review and quantity_audit is None
+            and openings is None and omission is None and not lot_filter and not slot_repricing)),
+            "A stressed hurdle needs a separate tracked original account with order review")
+        self._stress_hurdle = stress_hurdle
+        self.slot_repricing = slot_repricing
+        self._slot_sales = {} if slot_repricing and terms.multiple == 1 else None
+        _require(type(lot_filter) is bool and (not lot_filter or order_review and quantity_audit is None),
+                 "A lot comparison needs its own order review")
+        self._lot_filter = lot_filter
         self._orders = OrderReview(detail) if order_review else None
         self._gross_fit = method in ("gross_fit", "stop_fit")
         self._return_method = method if self._gross_fit else None
@@ -168,8 +180,20 @@ class Account:
                                 quantity=result["quantity"], debit=float(position.cost))
                 if status == "completed":
                     sale = lot.sale(result)
-                    if (self.quantity_audit is not None or self.openings is not None) and self.terms.multiple == 1:
+                    if self.terms.multiple == 1 and (
+                            self.slot_repricing or self.quantity_audit is not None or self.openings is not None):
                         sale["repriced"] = reprice(position, result, self.terms)
+                    if self._slot_sales is not None:
+                        # A resized invoice needs the exact turnovers before the
+                        # original recurring exit price was rounded for billing.
+                        key = sale["signal_date"], sale["ticker"], sale["issuer"]
+                        _require(key not in self._slot_sales, "Duplicate shortlist purchase")
+                        slip = Fraction(self.terms.slip)
+                        doubled = Fraction(replace(self.terms, multiple=2).slip)
+                        raw_buy = Fraction(position.buy_gross) / (1 + slip)
+                        raw_sale = position._lot.executed_price * sale["exit_quantity"] * Fraction(self.terms.scale)
+                        self._slot_sales[key] = (raw_buy * (1 + doubled), raw_sale * (1 - doubled) / (1 - slip),
+                                                 Fraction(position.distributions))
                     self.sales.append(sale)
                     self.price_returns.append(Decimal(str(result["gross_return"])))
                     self.cash += position.proceeds
@@ -232,7 +256,8 @@ class Account:
         held = [lot.exposure() for lot in self.lots]
         plans = allocate(view, passed, held, self.terms, self.cash, self.equity, self.peak, self.initial,
                          allocation=self.allocation, returns_cache=returns_cache, quantity_check=check,
-                         order_review=self._orders is not None, gross_fit=self._gross_fit)
+                         order_review=self._orders is not None, gross_fit=self._gross_fit, lot_filter=self._lot_filter,
+                         stress_hurdle=self._stress_hurdle)
         commitment = Fraction(0)
         for row, plan in zip(passed, plans, strict=True):
             _require(row["ticker"] == plan["ticker"], "Reservation order changed")

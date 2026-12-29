@@ -8,8 +8,10 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from stock_pick_lab.evidence import Evidence, _Manifest
+from stock_pick_lab.portfolio_risk import review_risk
 from stock_pick_lab.quotes import review_quotes
 from tests.test_evidence import fixture
+from tests.test_portfolio_risk import account
 from tests.test_quotes import reports
 
 
@@ -50,6 +52,69 @@ class DisputeTests(unittest.TestCase):
         self.assertFalse(report["trading_authority"] or report["replaces_prices"])
         json.dumps(report, allow_nan=False)
         return report["rows"][0]
+
+    def proposal_review(self, data, pair):
+        view = Evidence(_Manifest(data), date.fromisoformat(pair["session"]), None).market()
+        paper = dict(account(pair), session=pair["session"])
+        self.path.write_text(json.dumps(paper), encoding="utf-8")
+        report = review_risk(view, self.path)
+        self.assertFalse(report["trading_authority"])
+        return report["reviews"][0]
+
+    def test_replacing_one_selected_value_blocks_the_proposal_without_a_price_conflict(self):
+        for offset in (-2, -3):
+            data, pair = case(offset)
+            initial = self.proposal_review(data, pair)
+            self.assertEqual(initial["entry_check"], "within_limits")
+            item = pair["listings"][0]
+            index = next(i for i, bar in enumerate(data["bars"])
+                         if bar["ticker"] == item["ticker"] and bar["date"] == item["selection"]["signal_date"])
+            for field in ("open", "high", "low", "close", "volume", "received_at"):
+                with self.subTest(offset=offset, field=field):
+                    changed = deepcopy(data)
+                    bar = changed["bars"][index]
+                    if field == "received_at":
+                        bar[field] = (datetime.fromisoformat(bar[field]) + timedelta(microseconds=1)).isoformat()
+                    else:
+                        bar[field] += 1 if field == "volume" else .01
+                    row = self.proposal_review(changed, pair)
+                    self.assertEqual(row["selection"]["reasons"], ["snapshot_mismatch"])
+                    self.assertNotEqual(row["selection"]["checks"]["decision"]["digest"],
+                                        initial["selection"]["checks"]["decision"]["digest"])
+                    for check in row["selection"]["checks"].values():
+                        self.assertEqual((check["count"], check["conflicts"]), (253, 0))
+                    self.assertEqual((row["status"], row["entry_check"]), ("clear", "proposal_unavailable"))
+                    for side in ("primary", "secondary"):
+                        self.assertNotIn("proposal", row[side])
+                        self.assertEqual(row[side]["positions"], initial[side]["positions"])
+
+    def test_quote_cutoff_allows_a_repeat_but_a_revision_withholds_only_the_new_purchase(self):
+        for offset in (-2, -3):
+            with self.subTest(offset=offset):
+                data, pair = case(offset)
+                data["sessions"][-1]["actions_reviewed_at"] = at(data, 1)
+                initial = self.proposal_review(data, pair)
+                original = data["bars"][20]
+                data["bars"].append(dict(original, received_at=at(data, 2)))
+                data["bars"].append(dict(original, revision=1, volume=1, received_at=at(data, 5, 1)))
+                repeated = self.proposal_review(data, pair)
+                self.assertEqual(repeated["selection"], initial["selection"])
+                self.assertEqual(repeated["entry_check"], "within_limits")
+
+                data["bars"][-1]["received_at"] = pair["compared_at"]
+                changed = self.proposal_review(data, pair)
+                self.assertEqual(changed["selection"]["first_changed"], "quote")
+                self.assertEqual(changed["selection"]["checks"]["quote"]["conflicts"], 0)
+                self.assertEqual(changed["entry_check"], "proposal_unavailable")
+
+                previous = data["sessions"][-2]
+                item = pair["listings"][0]
+                item["protection"] = {"signal_date": previous["date"], "input_id": selection(data)["input_id"],
+                                      "observed_at": previous["decision"], "stop": 103, "target": 120, "pending": None}
+                row = self.proposal_review(data, pair)
+                self.assertEqual(row["selection"], changed["selection"])
+                self.assertEqual(row["entry_check"], "proposal_unavailable")
+                self.assertEqual(row["protection"][item["ticker"]]["trigger"], "stop")
 
     def test_direct_and_carried_windows_end_at_the_signal_even_after_an_intervening_close(self):
         for offset, kind in ((-2, "direct"), (-3, "carried")):

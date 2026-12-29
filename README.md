@@ -12,10 +12,12 @@ Do the three highest-ranked stocks still beat the full group when trading costs 
 
 ### Open your first dashboard
 
+**[Get StockLab v0.2.0](https://github.com/DattaDhebe/stocklab/releases/tag/v0.2.0)** · [What's new and how to upgrade](docs/releases.md). To try it without Python, extract the offline ZIP and open `index.html`.
+
 In a Python 3.11+ virtual environment, install StockLab and generate a dashboard with fictional US prices.
 
 ```sh
-python -m pip install "https://github.com/DattaDhebe/stocklab/archive/refs/heads/main.zip"
+python -m pip install "https://github.com/DattaDhebe/stocklab/releases/download/v0.2.0/stock_pick_lab-0.2.0-py3-none-any.whl"
 stocklab dashboard --demo us
 ```
 
@@ -49,7 +51,9 @@ Try asking the agent to look for **contradictory signals** before summarizing a 
 | Can the portfolio add another stock in this sector? | Check the [dated sector classification](docs/evidence.md#update-a-sector-classification) and the [shared portfolio limits](docs/economics.md). |
 | Why did a rebound leave new entries suspended? | [Replay the account at three prices](docs/portfolio_risk.md). Compare two sources, the first loss limit reached and the remaining cash for a proposed entry. |
 | How many shares fit after protecting existing holdings? | [Compare two price reports](docs/portfolio_risk.md#size-a-new-position). See which risk limit rules out the next whole lot in four fictional markets. |
+| Does a new stock move with one I already hold? | [Check each holding](docs/portfolio_risk.md#compare-a-proposal-with-each-holding) over 20 prior returns and see how an absolute correlation limit affects a paper position. |
 | Why did a pick change? | Compare [two decision dates](docs/picks.md), including rejected stocks, conflicting evidence and missing forecasts. |
+| Is a corporate action coming up? | [Review the next session](docs/picks.md#check-the-next-session) for announced dividends, splits, missing records and expired reviews. |
 | Did a ticker change hide a stock? | [Replay both histories](docs/renames.md) and see which names entered or left the top three across four fictional markets. |
 | Can I keep a stock in view while narrowing a list? | [Open the pick dashboard](docs/picks.md#keep-a-stock-in-view). Check the original rank, what changed, the budget and the distance from entry to the stop and target. |
 | Will a forecast study fit? | [Budget for records and later prices](docs/forecast_capacity.md). [Compress the full history](docs/forecasts.md#store-complete-forecasts-in-less-space) and measure actual disk savings. |
@@ -59,6 +63,8 @@ Try asking the agent to look for **contradictory signals** before summarizing a 
 | Would yesterday's market have changed the picks? | [Replay two indexes and market breadth](docs/market_filter.md). See which proposals were blocked and how that changed cash after costs. |
 | Are more stocks clearing short-term averages than long-term averages? | [Chart participation at the previous close](docs/breadth_gap.md) and test whether it helped forecasts of price rises and profits. |
 | Should an expensive stock take a shortlist slot? | [Compare three shortlists](docs/slot_study.md) against the same cash and risk limits. See which lower ranks actually reached a simulated sale. |
+| Why did higher costs change the winning shortlist? | [Compare six paper accounts at one close](docs/slot_study.md#why-higher-costs-can-change-the-winner). Separate fees and slippage from changes in purchases, share counts and exits. |
+| Would the same picks still cover higher costs? | [Test a stricter entry rule](docs/slot_study.md#would-these-picks-cover-higher-costs). See what happens when you keep the original names, screen again or change their order. |
 | Why did a price almost halve overnight? | [Replay a bonus issue](docs/slot_study.md#when-the-share-count-changes). Compare the quoted price with the value of the changed share count and see why the sale remains unresolved. |
 | Did two strategies count the same holding twice? | [Check historical outcomes across strategies](docs/outcome_links.md). See overlap, unresolved identities and when each outcome entered training. |
 | Why did the account stay in cash? | [Open the order dashboard](docs/order_review.md). Follow signals through sizing, fees and fills. Compare original returns with a correction learned from earlier sales. |
@@ -66,6 +72,7 @@ Try asking the agent to look for **contradictory signals** before summarizing a 
 | Which picks fit my budget? | [Compare whole lots before filling the shortlist](docs/picks.md#check-which-picks-fit-a-budget). See why the second stock can take the first slot. |
 | Did a better forecast earn more after costs? | [Compare three return estimates](docs/stop_correction.md) on the same sales, then check the effect on cash and drawdown. |
 | Did a higher sale price cover costs? | [Review simulated sales](docs/sales.md) after fees. Compare the result with settled income and reconcile previous receipts. |
+| Was that winning paper trade ever approved? | [Trace a release across receipts](docs/sale_chain.md#trace-a-release-across-receipts) and see how it changes the sample behind the win rate. |
 | Can I trust a reported sale? | [Match positions, executions and signed returns](docs/sale_chain.md). Keep disputed and missing receipts visible. |
 | Did earlier positive calls help? | [Compare the next forecast with and without feedback](docs/feedback_review.md). Trace the same purchases through [shared accounts](docs/funded_matches.md) and stress the costs. |
 | Did a higher accuracy hide missed rises? | [Read both sides of the forecast](docs/shortlist.md#check-both-classes). [Test a probability correction](docs/forecast_deviation.md) on the same sales, then check the effect of changing purchases. |
@@ -75,6 +82,8 @@ Try asking the agent to look for **contradictory signals** before summarizing a 
 | Do related stocks improve a forecast? | [Test market and peer momentum](docs/horizons.md#test-market-and-peer-momentum) using previous closes. Compare later errors and changes in portfolio results against the original selections. |
 | Does the outlook change with the holding period? | Compare recorded [15- and 90-session forecasts](docs/horizons.md) for the same ranked stocks. Check what changed since the last forecast. |
 | Would the targets have held up? | [Replay the original ranked stocks](docs/horizons.md#replay-the-original-ranked-stocks) through gaps, blocked sales and price corrections. Compare net wins and benchmark returns under normal and doubled costs. |
+| Do repeat picks inflate accuracy? | [Compare first forecasts with all offers](docs/horizons.md#check-whether-repeat-picks-matter) and test each model against always predicting no gain on the same sales. |
+| Did a model improve on the stocks it picked? | [Check prediction errors and selected sales](docs/horizons.md#check-the-stocks-each-model-kept). Compare the probability of a gain with the share of profitable sales, then check fees and drawdown. |
 | Did a later gap hide losing trades? | [Check sales before missing prices](docs/recovery.md). Separate the effect of counting previously excluded sales from learning from them. |
 | Can the agent learn from past misses? | [Compare forecasts on later sales](docs/horizons.md#learn-from-earlier-forecast-errors). Check whether two adjustments reduced errors, which stocks they added or removed and how those stocks performed after costs. |
 | Would a second opinion have helped the portfolio? | [Compare two accounts with shared cash](docs/confirmation.md). Follow skipped purchases, later opportunities and closing drawdown across 15 and 90 sessions. |

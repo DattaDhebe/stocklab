@@ -9,12 +9,14 @@ from datetime import date, datetime
 from decimal import Decimal, localcontext
 from hashlib import sha256
 from itertools import pairwise
-from math import inf, isfinite
+from math import isfinite
 from statistics import correlation, fmean
 from typing import NamedTuple
 
 from .arithmetic import research_arithmetic
 from .charges import ChargeBill, ChargeSchedule
+from .correlation import aligned_closes
+from .correlation import simple_returns as _moves
 from .coverage import decision_coverage, decision_gap
 from .evidence import EvidenceMarket
 from .provenance import implementation_pin, require_implementation
@@ -1047,22 +1049,7 @@ def _sector_snapshot(evidence, day):
 
 
 def _prior_prices(series, days, ticker):
-    if len(days) < 61:
-        return None
-    prices = tuple(getattr(_bar_at(series, ticker, d), "close", None) for d in days)
-    if any(type(p) not in (int, float) or not 0 < p < inf for p in prices):
-        return None
-    return prices
-
-
-def _moves(prices):
-    if prices is None:
-        return None
-    try:
-        moves = tuple(b / a - 1 for a, b in pairwise(prices))
-    except OverflowError:
-        return None
-    return moves if all(map(isfinite, moves)) else None
+    return aligned_closes(series, days, ticker) if len(days) >= 61 else None
 
 
 def _prior_returns(series, days, ticker):

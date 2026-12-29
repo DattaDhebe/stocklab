@@ -30,6 +30,31 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
             subprocess.check_output([*CLI, "screen", *self.snapshot, "--limit", "3"], timeout=30)
         )
 
+    async def test_entry_checks_and_coverage_filter_match_cli(self):
+        from tests.test_entry_reviews import review, tape
+
+        data = tape()
+        review(data)
+        path = Path(self.snapshot[1]).with_name("review.json")
+        path.write_text(json.dumps(data), encoding="utf-8")
+        flags = ["--evidence", str(path), "--as-of", data["sessions"][-2]["date"]]
+        params = StdioServerParameters(command=CLI[0], args=[*CLI[1:], "serve", *flags])
+        async with stdio_client(params) as streams, ClientSession(*streams) as client:
+            await client.initialize()
+            tool, = [t for t in (await client.list_tools()).tools if t.name == "pick_stocks"]
+            self.assertTrue(tool.annotations.readOnlyHint)
+            self.assertIn("entry_checks", tool.outputSchema["required"])
+            self.assertIn("entry_review", tool.outputSchema["$defs"]["Signal"]["required"])
+            self.assertTrue({"opens_at", "expires_at", "coverage_expires_at"}
+                            <= set(tool.outputSchema["$defs"]["EntryReview"]["required"]))
+            expected = json.loads(await asyncio.to_thread(
+                subprocess.check_output, [*CLI, "pick-stocks", *flags, "--require-entry-review"], timeout=30))
+            result = await client.call_tool(tool.name, {"require_entry_review": True})
+            self.assertFalse(result.isError)
+            self.assertEqual(result.structuredContent, expected)
+            self.assertEqual(expected["entry_checks"]["covered"], 1)
+            self.assertTrue((await client.call_tool(tool.name, {"require_entry_review": 1})).isError)
+
     async def test_slot_study_compares_ranked_purchases_read_only(self):
         from tests.test_slot_replay import arguments
 
@@ -47,12 +72,101 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
             tool = next(t for t in (await client.list_tools()).tools if t.name == "replay_horizons")
             self.assertTrue(tool.annotations.readOnlyHint)
             self.assertIn("slot_review", tool.outputSchema["required"])
+            self.assertIn("mark_comparisons", tool.outputSchema["$defs"]["SlotReview"]["required"])
+            self.assertIn("cost_comparisons", tool.outputSchema["$defs"]["SlotReview"]["required"])
+            self.assertIn("cost_comparisons", tool.description)
+            self.assertIn("stress_screen", tool.outputSchema["$defs"]["SlotReview"]["required"])
+            self.assertIn("stress_examples", tool.outputSchema["$defs"]["SlotFunding"]["required"])
+            self.assertIn("slot_stress", tool.description)
+            self.assertIn("slot_stress", expected["funded"]["scenarios"][0])
+            self.assertEqual(len(expected["slot_review"]["cost_comparisons"]["settings"]), 2)
+            self.assertIn("slot_marks", tool.description)
+            self.assertIn("slot_marks", expected["funded"]["scenarios"][0])
+            fields = tool.outputSchema["$defs"]["SlotChoices"]["required"]
+            self.assertTrue({"membership_dates", "order_only", "replacements"} <= set(fields))
+            self.assertIn("gain_rank", tool.description)
+            self.assertIn("all", expected["funded"]["slot_screen"]["swing"]["choices"])
             self.assertEqual(tool.inputSchema["properties"], {})
             result = await client.call_tool(tool.name, {})
             self.assertFalse(result.isError)
             self.assertEqual(result.structuredContent, expected)
             self.assertNotIn("horizon_models", result.structuredContent)
         self.assertEqual(original, saved())
+
+    async def test_trade_bar_audit_matches_the_read_only_risk_review(self):
+        async def cli(*args):
+            return json.loads(await asyncio.to_thread(subprocess.check_output, [*CLI, *args], timeout=90))
+
+        root = Path(self.snapshot[1]).parent
+        evidence, risk = root / "market.json", root / "trade prints.json"
+        for kind, path in (("risk-trades", risk), ("evidence", evidence)):
+            await cli("demo", "--format", kind, "--market", "uk", "--output", str(path))
+        original = {path: path.read_bytes() for path in (risk, evidence)}
+        inputs = ["--evidence", str(evidence), "--as-of", "2025-12-31", "--risk-book", str(risk)]
+        report = await cli("review-risk", *inputs)
+        params = StdioServerParameters(command=CLI[0], args=[*CLI[1:], "serve", *inputs])
+        async with stdio_client(params) as streams, ClientSession(*streams) as client:
+            await client.initialize()
+            tool, = [t for t in (await client.list_tools()).tools if t.name == "review_risk"]
+            self.assertTrue(tool.annotations.readOnlyHint)
+            self.assertEqual(tool.inputSchema["properties"], {})
+            self.assertIn('"trade_audit"', json.dumps(tool.outputSchema))
+            result = await client.call_tool(tool.name, {})
+            self.assertFalse(result.isError)
+            self.assertEqual(result.structuredContent, report)
+            first, forming, final = result.structuredContent["reviews"]
+            self.assertEqual(first["trade_audit"], {"retained": 2, "checked": 1, "pending": 1,
+                                                    "forming": 0, "conflicts": 0})
+            self.assertEqual(forming["trade_audit"]["forming"], 1)
+            self.assertEqual(forming["trade_audit"]["pending"], 1)
+            self.assertEqual([r["status"] for r in (first, forming, final)], ["clear", "clear", "withheld"])
+            self.assertGreater(first["joint_quantity"], 0)
+            self.assertGreater(forming["joint_quantity"], 0)
+            self.assertIsNone(final["joint_quantity"])
+            self.assertEqual(final["trade_audit"]["pending"], 0)
+            self.assertEqual(final["trade_audit"]["conflicts"], 1)
+            self.assertTrue(any(reason.endswith("/primary_size_above_volume") for reason in final["reasons"]))
+            self.assertFalse(result.structuredContent["first_breaches"])
+            for side in ("primary", "secondary"):
+                self.assertIn("equity", final[side])
+        self.assertEqual(original, {path: path.read_bytes() for path in original})
+
+    async def test_incomplete_holding_and_paired_outcome_clocks_match_cli(self):
+        from tests.test_outcome_links import link, paired_book, paired_sale
+
+        async def cli(*args):
+            return json.loads(await asyncio.to_thread(subprocess.check_output, [*CLI, *args], timeout=90))
+
+        root = Path(self.snapshot[1]).parent
+        evidence, risk, sales = (root / name for name in ("market.json", "sizing.json", "outcomes.json"))
+        for sample, file in (("evidence", evidence), ("risk-sizing", risk)):
+            await cli("demo", "--format", sample, "--market", "uk", "--output", str(file))
+        account = json.loads(risk.read_bytes())
+        account["positions"][0]["entry_cost"] = None
+        risk.write_text(json.dumps(account), encoding="utf8")
+        receipt = link(trained_at="2025-01-08T10:00:00Z", ranking_zone="America/New_York")
+        sales.write_text(json.dumps(paired_book(paired_sale(issuer="A"), receipts=[receipt])), encoding="utf8")
+        original = {p: p.read_bytes() for p in (evidence, risk, sales)}
+        inputs = ["--evidence", str(evidence), "--as-of", "2025-12-31", "--risk-book", str(risk)]
+        expected = {"review_risk": await cli("review-risk", *inputs),
+                    "review_outcomes": await cli("review-outcomes", "--input", str(sales))}
+        self.assertTrue(expected["review_risk"]["reviews"][0]["missing_holding_fields"])
+        self.assertIsNone(expected["review_risk"]["reviews"][0]["joint_quantity"])
+        self.assertEqual(expected["review_outcomes"]["timing"]["delayed_by_costs"], 1)
+        args = [*CLI[1:], "serve", *inputs, "--outcomes", str(sales)]
+        async with stdio_client(StdioServerParameters(command=CLI[0], args=args)) as streams, ClientSession(
+                *streams) as client:
+            await client.initialize()
+            tools = {tool.name: tool for tool in (await client.list_tools()).tools}
+            self.assertIn("timing", tools["review_outcomes"].outputSchema["required"])
+            self.assertIn("missing_holding_fields", json.dumps(tools["review_risk"].outputSchema))
+            for name, report in expected.items():
+                self.assertTrue(tools[name].annotations.readOnlyHint)
+                self.assertEqual(tools[name].inputSchema["properties"], {})
+                result = await client.call_tool(name, {})
+                self.assertFalse(result.isError)
+                self.assertEqual(result.structuredContent, report)
+        self.assertEqual(original, {p: p.read_bytes() for p in original})
 
     async def test_breadth_and_separate_historical_outcomes_match_cli(self):
         from tests.test_outcome_links import book, sale
@@ -134,6 +248,7 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
                             "prior_sale": "any", "prior_sale_accuracy": "any", "prior_profit_accuracy": "any",
                             "horizon": "any", "horizon_filter": "any", "feedback_filter": "any",
                             "order_size": None, "affordable_first": True, "keep_slots": None,
+                            "require_entry_review": False,
                             "sector_review": "any", "call_filter": "any", "rsi_trend": "any",
                             "profit_filter": "any", "min_profit_probability": None, "max_stop_sigma": 4.0,
                             "news_days": 7, "report_days": 90, "compare_sessions": 5, "gross_move_pct": .4,
@@ -155,6 +270,7 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
             ("pick_stocks", {"call_filter": "called"}),
             ("pick_stocks", {"rsi_trend": "buy"}),
             ("pick_stocks", {"affordable_first": 1}),
+            ("pick_stocks", {"require_entry_review": True}),
             ("pick_stocks", {"affordable_first": True, "keep_slots": ["bad"]}),
             ("pick_stocks", {"feedback_filter": "trade"}),
             ("pick_stocks", {"feedback_filter": "reviewed", "horizon": "swing"}),
@@ -215,7 +331,8 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
             if name in {"compare_strategies", "paper_plan", "data_health", "explain_rejection", "pick_stocks"}:
                 flags = []
                 for k, v in args.items():
-                    if v is not None:
+                    # False is the default for CLI switches with no argument.
+                    if v is not None and v is not False:
                         flags.append(f"--{k.replace('_', '-')}")
                         if v is not True:
                             flags.append(str(v))
@@ -577,6 +694,13 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
             tool = next(t for t in tools if t.name == "replay_horizons")
             self.assertIn("funded", tool.outputSchema["required"])
             self.assertIn("account_dependence", json.dumps(tool.outputSchema))
+            self.assertIn("lot_comparison", json.dumps(tool.outputSchema))
+            self.assertIn("subsequent_change", json.dumps(tool.outputSchema))
+            for scenario in expected["funded"]["scenarios"]:
+                self.assertEqual(set(scenario["lot_comparison"]), {"original", "confirmed", "spaced"})
+                for name, pair in scenario["lot_comparison"].items():
+                    self.assertEqual(pair["effect"] is not None,
+                                     scenario[name]["complete"] and pair["filtered"]["complete"])
             self.assertIn("stop_review", tool.outputSchema["required"])
             self.assertIn("recency_review", tool.outputSchema["required"])
             self.assertEqual(expected["funded"]["account_dependence"]["controls_verified"], 8)

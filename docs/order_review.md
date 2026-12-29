@@ -117,6 +117,55 @@ present. A rounded variable fee can change in steps, so the review
 withholds a single threshold. A projected return below −100% stays
 visible for error measurement and cannot fund a purchase.
 
+## Would one lot less still cover costs?
+
+In **One lot less**, each segment of the bar counts reservations in the
+selected account. The review subtracts one full listing lot from the
+proposed size and recalculates charges and slippage at ordinary rates.
+The original reservations stay unchanged. For example, a 200-share
+order on a listing with 100-share lots is tested at 100 shares.
+
+| Segment | Smaller order at the signal close |
+| --- | --- |
+| One lot only | No full lot remains. Gain and charges are unavailable. |
+| No positive gain | The projection breaks even or loses money after costs. |
+| Positive gain | The projection still earns a strictly positive amount. |
+
+The sale counts and net results under each segment come from the
+original orders. A higher sale price can still leave a loss after costs.
+No completed sales means there is no result to measure. The JSON field
+`order_review[name].lot_test` keeps these groups even at `--detail-limit 0`.
+When details are available, `one_lot_less` shows the lot size, smaller
+quantity, gain and charges on reservations and proposals vetoed at the
+quantity check. Only reservations enter the bar.
+
+### Compare the filtered account
+
+Select **Original**, **Confirmed** or **Spaced** when available. An
+independent historical replay skips one-lot orders and orders with no
+positive gain at the smaller size. It keeps the full proposed quantity
+for orders that pass. Its own cash, open positions and risk limits can
+change which later orders fit.
+
+Read `lot_comparison[name]` in the same funded scenario. Check
+`filtered` for the account and `filtered_review.quantity_veto` for
+the number of additional refusals. When both accounts settle, `effect`
+explains the change in ending cash in local currency.
+
+| Field | Meaning |
+| --- | --- |
+| `removed_only` | The negative of the combined net result of completed sales in the first two groups. |
+| `subsequent_change` | Remaining change from replaying the account, including different purchases and sizes. |
+| `net_change` | Filtered ending cash minus the selected account's ending cash. Equals the two amounts above added together. |
+| `drawdown_change_pp` | Filtered minus selected maximum drawdown in percentage points. A positive number means a deeper drawdown. |
+
+A synthetic regression test illustrates why both amounts matter.
+Skipping a losing sale saves 9.09. The freed cash allows another
+purchase that loses 13.19. The filtered account ends with **4.10 less**
+after rounding. A zero difference means both paths ended with the same
+cash. An incomplete comparison has `effect: null`. These historical
+checks cannot establish future profitability.
+
 ## Test a change to the return estimate
 
 For a third estimate, [test the distance to the original stop](stop_correction.md)

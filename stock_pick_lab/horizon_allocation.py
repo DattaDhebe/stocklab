@@ -81,19 +81,19 @@ class _Returns:
         return None
 
 
-def _projected_gain(ordinary, row, quantity):
+def _projected_gain(hurdle, row, quantity):
     """Price the original forecast at the low end of the allowed opening band.
 
     Small tickets can face larger proportional costs. Include slippage on both
-    legs and the more expensive of a fresh or shared session invoice. A stress
-    run changes the affordable quantity, never the forecast or hurdle rates.
+    legs and the more expensive of a fresh or shared session invoice. The
+    hurdle schedule is independent of the account's execution costs.
     """
     if row["expected_gross"] < -1:
         return None
     opening = _decimal(row["close"]) * (1 - _GAP)
-    entry = opening * (1 + ordinary.slip)
+    entry = opening * (1 + hurdle.slip)
     sale = opening * (1 + _decimal(row["expected_gross"]))
-    _, loss = _reservation_cost(ordinary, entry, quantity, sale)
+    _, loss = _reservation_cost(hurdle, entry, quantity, sale)
     return -loss
 
 
@@ -125,7 +125,14 @@ def _listing_gate(evidence, row):
     return None
 
 
-def _attempt(view, order, held, terms, ordinary, limits, returns, retain, quantity_check):
+def _smaller(row, hurdle, quantity):
+    lot = row.get("lot_size", hurdle.lot_size)
+    _require(type(lot) is int and lot > 0 and quantity >= lot and quantity % lot == 0,
+             "Expected a positive whole-lot proposal")
+    return quantity - lot
+
+
+def _attempt(view, order, held, terms, hurdle, limits, returns, retain, quantity_check, lot_filter):
     base, gross, risk = limits
     sectors = Counter()
     slots = [(item["ticker"], item["issuer"]) for item in held]
@@ -168,14 +175,18 @@ def _attempt(view, order, held, terms, ordinary, limits, returns, retain, quanti
                 reason = plan["reason"]
             else:
                 _verify(plan, row, terms, budget, allowance)
-                projected = _projected_gain(ordinary, row, plan["quantity"])
+                projected = _projected_gain(hurdle, row, plan["quantity"])
                 if projected is None or projected <= 0:
                     plans[row["rank"]] = {"ticker": ticker, "quantity": 0, "reason": "cost_hurdle",
                                           "proposed_quantity": plan["quantity"], "allocation_rank": rank}
                     continue
                 else:
-                    if quantity_check is not None:
-                        approved = quantity_check(view.as_of, ticker, plan["quantity"], row["close"])
+                    if lot_filter or quantity_check is not None:
+                        if lot_filter:
+                            smaller = _smaller(row, hurdle, plan["quantity"])
+                            approved = smaller > 0 and _projected_gain(hurdle, row, smaller) > 0
+                        else:
+                            approved = quantity_check(view.as_of, ticker, plan["quantity"], row["close"])
                         _require(type(approved) is bool, "Quantity check must return a boolean")
                         if not approved:
                             plans[row["rank"]] = {"ticker": ticker, "quantity": 0, "reason": "quantity_veto",
@@ -195,7 +206,7 @@ def _attempt(view, order, held, terms, ordinary, limits, returns, retain, quanti
     return gain, plans
 
 
-def _review(row, plan, ordinary):
+def _review(row, plan, hurdle):
     qty = plan.get("proposed_quantity", plan["quantity"] or None)
     reason = plan["reason"]
     if plan["quantity"]:
@@ -210,10 +221,18 @@ def _review(row, plan, ordinary):
             qty = 0
     else:
         stage = "portfolio"
-    detail = proposal(row, stage, qty, ordinary)
+    detail = proposal(row, stage, qty, hurdle)
     if qty:
         _require((detail["gain"] is None or Decimal(detail["gain"]) <= 0) == (stage == "cost_hurdle"),
                  "Inconsistent proposal and cost hurdle")
+    if stage in ("reserved", "quantity"):
+        smaller = _smaller(row, hurdle, qty)
+        # Reprice both invoices. Fixed charges, minimums and rounding need
+        # not scale with quantity, even when the hurdle stays fixed.
+        test = proposal(row, "projection", smaller, hurdle)
+        status = "single_lot" if not smaller else "positive" if Decimal(test["gain"]) > 0 else "nonpositive"
+        detail["one_lot_less"] = {"status": status, "lot_size": qty - smaller, "quantity": smaller,
+                                  "gain": test["gain"], "charges": test["charges"]}
     return detail
 
 
@@ -224,7 +243,7 @@ def _amount(value):
 @_cash_arithmetic()
 def allocate(view: EvidenceMarket, offers, held, terms, cash, equity, peak, initial, *,
              allocation="rank", returns_cache=None, quantity_check=None, order_review=False,
-             gross_fit=False) -> list[dict]:
+             gross_fit=False, lot_filter=False, stress_hurdle=False) -> list[dict]:
     """Return one plan per original offer. The caller supplies dated holdings.
 
     Pass the same initially empty returns_cache only within a single signal
@@ -232,6 +251,8 @@ def allocate(view: EvidenceMarket, offers, held, terms, cash, equity, peak, init
     their total projected local gains, without observing any later prices.
     A quantity check receives the signal date, ticker, proposed shares and
     close for each otherwise admissible proposal. It must return a boolean.
+    The experimental stress hurdle doubles the projected costs at each
+    actual proposed quantity. Reservations always use the account's terms.
     """
     _require(isinstance(view, EvidenceMarket) and view.as_of == view.sessions[-1] == view.evidence.as_of
              and view.sessions == view.evidence.sessions
@@ -244,7 +265,12 @@ def allocate(view: EvidenceMarket, offers, held, terms, cash, equity, peak, init
                  and item.get("ticker") and item.get("issuer") for item in held), "Invalid standing position")
     _require(allocation in ("rank", "skip", "optimize"), "Unknown allocation policy")
     _require(quantity_check is None or callable(quantity_check), "Invalid quantity check")
+    _require(type(lot_filter) is bool and not (lot_filter and quantity_check is not None),
+             "Use only one quantity check per account")
     _require(type(order_review) is bool and type(gross_fit) is bool, "Invalid order review or gross fit")
+    _require(type(stress_hurdle) is bool and (not stress_hurdle or (
+        order_review and quantity_check is None and not lot_filter and not gross_fit)),
+        "A stressed hurdle needs an independent order review")
     previous = 0
     for row in offers:
         rank, move = row.get("rank"), row.get("expected_gross")
@@ -267,18 +293,19 @@ def allocate(view: EvidenceMarket, offers, held, terms, cash, equity, peak, init
     base = min(initial, equity)
     gross = min(cash, base / 5 - sum(item["exposure"] for item in held))
     risk = min(base / 100, equity - peak * Decimal(".9")) - sum(item["risk"] for item in held)
-    ordinary = terms if terms.multiple == 1 else replace(terms, multiple=1)
+    multiple = 2 if stress_hurdle else 1
+    hurdle = terms if terms.multiple == multiple else replace(terms, multiple=multiple)
     # The input has strictly ascending original ranks. permutations preserves
     # that lexicographic order and max keeps the first exact tie.
     orders = permutations(offers) if allocation == "optimize" else (offers,)
-    results = (_attempt(view, order, held, terms, ordinary, (base, gross, risk), returns,
-                        allocation == "rank", quantity_check) for order in orders)
+    results = (_attempt(view, order, held, terms, hurdle, (base, gross, risk), returns,
+                        allocation == "rank", quantity_check, lot_filter) for order in orders)
     _, best = max(results, key=lambda result: result[0])
     returns.check()
     for row in offers:
         plan = best[row["rank"]]
         if order_review:
-            plan["order_review"] = _review(row, plan, ordinary)
+            plan["order_review"] = _review(row, plan, hurdle)
         if plan["reason"] == "cost_hurdle":
             del plan["proposed_quantity"]
     return [best[row["rank"]] for row in offers]

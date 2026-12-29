@@ -328,6 +328,13 @@ for name in ("swing", "positional"):
         print(cost, "Matched sales", comparison["completed"],
               "Change in squared error", change["gross_mse_change_pp2"])
         print("Added sales", change["added"]["count"], "Removed sales", change["removed"]["count"])
+        print("Change in profit Brier score", change["profit_brier_change"],
+              "Missing outcome range", change["profit_brier_bounds"])
+        print("By signal date", comparison["by_date"])
+        for model in ("original", "score"):
+            kept = comparison["models"][model]["kept"]
+            print(model, kept["count"], kept["mean_profit_probability_pct"],
+                  kept["net_win_rate_pct"], kept["calibration_gap_pp"])
 ```
 
 ### Which sales can teach the next forecast?
@@ -349,6 +356,12 @@ for warmup. Adjustments start in a later year with at least 300 sales from
 120 distinct signal dates. Those counts measure sample size. Overlapping
 positions still share market conditions.
 
+The replay checks the issued estimates, training counts and last release
+against the current signal. It also checks the original window for gaps
+and replays unresolved outcomes against the appropriate interruption
+time. An unresolved receipt from another simulation could otherwise
+hide a sale from the next fit.
+
 ### What does the comparison measure?
 
 Each date contributes one unit of weight divided among its eligible sales.
@@ -369,13 +382,19 @@ A missed or empty date has no substitute. Each mature detail includes
 the estimate and training counts that applied on its own signal date.
 
 Read `normal`, `doubled` and `by_signal_year` within `walk_forward`.
-Only adjustment-eligible completed sales enter these comparisons.
-Each cost case scores all four estimates on identical sales. A negative
+Each cost case scores all four estimates on identical completed sales
+that were eligible for an adjustment. A negative
 `gross_mse_change_pp2` means the score adjustment reduced mean squared
 gross-return error in squared percentage points. Positive bias means the
 forecast was too high. Check Brier scores, profit factor and the signed
 net returns on added, removed and shared sales separately. A model may
 lower its errors while selecting losing positions.
+
+StockLab checks the reported probabilities, their exact values and the
+prior estimates even when a proposal was skipped or went unfilled. If
+both records give a ticker, issuer, signal date or rank, those fields
+must match. Skipped and unfilled proposals stay in the status counts
+and contribute no wins, losses or prediction scores.
 
 For the broader complete-path sample, `conditional_coverage_pct` divides
 completed sales by completed plus unresolved outcomes. The binary
@@ -384,6 +403,109 @@ prediction is wrong or every one is right. They exclude abstentions,
 unfilled entries, unavailable paths and pending windows. Show those
 counts alongside the bounds. These scenarios are descriptive and do
 not provide a confidence interval or independent validation.
+
+### Check the stocks each model kept
+
+Lower probability error across a whole market can coincide with losses
+on the stocks a model picks. Check both results, even if the average
+error improves.
+
+1. **Count the offers.** Within `walk_forward.normal` and
+   `walk_forward.doubled`, reconcile `adjusted_offers` with `dispositions`.
+   Skips, unfilled entries, unresolved outcomes and excluded paths stay
+   separate. Find warmup, abstentions and insufficient history under
+   `mature_forecasts`. Pending windows have no grade.
+2. **Compare the same sales.** In `score_minus_original`, a negative
+   `profit_brier_change` or `sale_rise_brier_change` means a smaller
+   average squared probability error for that target. StockLab subtracts
+   the errors before rounding. Each target's `_brier_bounds` allows an
+   unresolved offer to end with either label or no graded sale for both
+   models. A range across zero leaves the direction of the difference
+   uncertain. A missing comparison returns `null`.
+3. **Give each date equal weight.** In `by_date`, each date with scored
+   sales contributes one average error. A date with an unresolved offer
+   or excluded path remains `incomplete` for counting winning opportunities,
+   even if a winner is visible. Its known sales still enter error measures.
+   On the remaining dates, compare `no_sales`, `no_net_wins` and
+   `with_net_win`. Check whether the screen selected any of the winners.
+4. **Inspect each selection.** In `models.original.kept` and
+   `models.score.kept`, `calibration_gap_pp` is mean predicted chance of
+   profit minus the observed net win rate, in percentage points. A positive
+   gap means the model overestimated its win rate. Each model has its own
+   denominator. Flat sales count as non-wins. Read `profit_brier`, net
+   returns, average loss and sample size together.
+5. **Check timing and costs.** Repeat by signal year and under
+   `first_per_issuer.walk_forward`, which scores the same fitted models on
+   fewer offers. It never refits from the subset. Signal years can share
+   holding windows. Keep these retrospective comparisons separate from
+   an independent holdout. Use a funded replay to measure account drawdown.
+
+## Check whether repeat picks matter
+
+A company can appear on a shortlist for several days during one price
+move. Compare the full replay with `first_per_issuer` to see how much
+those repeat picks affect the result. Every replay includes this view,
+even with `--detail-limit 0`.
+
+| Session after first offer | 15-session view | 90-session view |
+| ---: | --- | --- |
+| 0 | Keep the first offer | Keep the first offer |
+| 15 | Skip the repeat on the final day | Skip the repeat |
+| 16 | Keep a new offer | Skip the repeat |
+
+The table follows one fictional issuer with offers on just these dates.
+StockLab uses the issuer identity across ticker changes and year ends.
+Each reservation lasts through the scheduled final session, even when
+the entry fails, the model abstains or the position exits early. Skipped
+repeats never extend it. A missing end on the frozen calendar blocks
+later offers for that issuer and horizon. `unknown_release_overlaps`
+counts those repeats within `overlapping`. Other issuers can still overlap.
+
+Try this with `report` from the [fictional replay](#replay-the-original-ranked-stocks).
+Selection happens before checking prices, costs or whether the filter
+kept the offer. The same `selection_digest` applies to both cost cases
+and both data vintages. Training, the full replay and the funded accounts
+continue to use their original rules.
+
+For a chart, add `--funded-horizons --order-review --order-dashboard first.stocklab.html`
+to `replay-horizons` and open the new file. The **Do repeat offers change
+the result?** panel compares profit forecasts at normal costs using the
+original evidence. Its dots and ranges stay fixed when you switch the
+account above. Use the JSON report below to check doubled costs.
+
+```python
+for name in ("swing", "positional"):
+    full = report[name]
+    first = full["first_per_issuer"]
+    print(name, first["reservations"], "retained", first["overlapping"], "repeats")
+    for label, sample in (("full", full), ("first", first)):
+        view = sample["original"]
+        print(label, sample["pending"], "pending", sample["outside_calendar"],
+              "outside calendar", view["excluded_paths"], "excluded paths")
+        for cost in ("normal", "doubled"):
+            result = view[cost]["all"]
+            p = result["profit_forecast"]
+            print(cost, result["states"], p["scored"], "scored",
+                  p["accuracy_pct"], p["always_negative_accuracy_pct"],
+                  p["paired_advantage_pp"], p["paired_advantage_bounds_pp"])
+```
+
+Read `paired_advantage_pp` as the difference in percentage points between
+the model and a constant negative prediction on the **same scored sales**.
+For example, six correct predictions out of ten trail a baseline of seven
+correct by ten points. The baseline predicts no net profit for
+`profit_forecast` and no price rise for `sale_rise_forecast`. Each model
+makes a positive call at an exact probability of 0.5 or higher.
+
+The paired bounds allow each unresolved forecast to become a positive
+outcome, a negative outcome or no graded sale. Only the
+`unresolved_positive_calls` can change which side gets more predictions
+right. When both sides predict no gain, a completed sale can still
+change the denominator. Without scored sales, the observed advantage
+is unknown. Bounds of `[0, 0]` alone can simply mean the two forecasts
+always agree. These scenarios exclude pending windows, missing paths
+and abstentions. They measure sensitivity to missing labels, separate
+from sampling uncertainty and after-cost profitability.
 
 ## Test market and peer momentum
 

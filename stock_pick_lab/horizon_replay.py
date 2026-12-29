@@ -9,7 +9,7 @@ from operator import itemgetter
 from .arithmetic import research_arithmetic
 from .coverage import decision_coverage, decision_gap
 from .economics import _bar_at, _decimal, _mature_sessions, _terms
-from .evidence import EvidenceMarket, _require
+from .evidence import EvidenceMarket, _label, _require
 from .forecasts import _reservation_set_id
 from .history import ForecastHistory
 from .horizon_coverage import coverage, window_views
@@ -18,7 +18,7 @@ from .horizon_metrics import summarize
 from .horizon_model import _measurements
 from .horizon_recovery import Recovery
 from .horizon_sale import replay_sale
-from .horizon_walk import WalkForward, _TrainingWindow
+from .horizon_walk import AdjustedSales, WalkForward, _TrainingWindow
 from .peer_context import peer_context
 from .peer_learning import PeerWalk
 from .peer_metrics import PeerComparison
@@ -84,6 +84,65 @@ class _Vintage:
         return result
 
 
+class _FirstOffers:
+    """Select once in signal order, before any vintage, fill or grade is known."""
+
+    def __init__(self, length):
+        self.length = length
+        self.views = {v: _Vintage() for v in _VIEWS}
+        self.until = {}
+        self.scores = AdjustedSales()
+        self.previous = None
+        self.selections = []
+        self.mature = self.outside = self.overlapping = self.unknown = 0
+
+    def reserve(self, index, day, ranked, calendar_stop):
+        # Count sessions on the study's verified calendar. A missing release
+        # never borrows a later calendar.
+        if self.previous is not None:
+            last_index, last_day = self.previous
+            _require(index > last_index and day > last_day, "Out-of-order forecast session")
+        identities = [(rank, row["issuer"], row["ticker"]) for rank, row, _, _ in ranked]
+        _require(len(identities) <= 3, "Too many forecasts on one date")
+        for n, (rank, issuer, ticker) in enumerate(identities, 1):
+            _require(type(rank) is int and rank == n and type(issuer) is str and type(ticker) is str and ticker,
+                     "Invalid ranked issuer")
+            _label(issuer)
+        _require(len({issuer for _, issuer, _ in identities}) == len({ticker for _, _, ticker in identities})
+                 == len(identities), "Repeated issuer or listing on one forecast date")
+        self.previous = index, day
+        release = index + self.length if index + self.length < calendar_stop else None
+        selected = set()
+        for rank, issuer, ticker in identities:
+            if issuer in self.until and (self.until[issuer] is None or index <= self.until[issuer]):
+                self.overlapping += 1
+                self.unknown += self.until[issuer] is None
+                continue
+            self.until[issuer] = release
+            self.outside += release is None
+            selected.add(rank)
+            self.selections.append((day.isoformat(), rank, issuer, ticker, release))
+        return selected
+
+    def include(self, item, decision):
+        self.mature += 1
+        original = item["original"]
+        self.scores.observe(decision, original if original["coverage"]["complete"] else None)
+        for name, view in self.views.items():
+            view.include(item["forecast"], item[name])
+
+    def report(self):
+        count = len(self.selections)
+        return {
+            "reservations": count, "issuers": len(self.until), "overlapping": self.overlapping,
+            "unknown_release_overlaps": self.unknown, "outside_calendar": self.outside,
+            "mature": self.mature, "pending": count - self.mature - self.outside,
+            "selection_digest": _digest([self.length, self.selections]),
+            "walk_forward": self.scores.report(),
+            **{name: view.report() for name, view in self.views.items()},
+        }
+
+
 class _Period:
     def __init__(self, length, detail_limit, peer_momentum=False, recover_sales=False, rsi_momentum=False,
                  retry_after_receipt=False, feedback_year=None, deviation_year=None, spacing_year=None,
@@ -96,6 +155,7 @@ class _Period:
             if recover_sales:
                 self.retry_timing["recovery"] = _retry_counts()
         self.views = {v: _Vintage() for v in _VIEWS}
+        self.first = _FirstOffers(length)
         self.details = deque(maxlen=detail_limit)
         self.reservations = self.mature = self.changed = self.coverage_gained = self.coverage_lost = 0
         self.elapsed_dates = 0
@@ -152,6 +212,7 @@ class _Period:
             "elapsed_recorded_dates": self.elapsed_dates,
             "mature": self.mature, "pending": self.reservations - self.mature - self.outside_calendar,
             "outside_calendar": self.outside_calendar,
+            "first_per_issuer": self.first.report(),
             "walk_forward": {**self.walk.report(), "last_projections": self.preview[:self.details.maxlen]},
             "changed_observations": self.changed, "coverage_gained": self.coverage_gained,
             "coverage_lost": self.coverage_lost,
@@ -262,13 +323,15 @@ def _reader(market):
 
 def _observe(market, i, name, audit, ranked, terms, history, batches, context, indicators=None, orders=None, pools=None,
              *, read=None, calendar=()):
+    day = market.sessions[i]
+    calendar_stop = history._schedule[0] + history.horizon_calendar_sessions
+    selected = audit.first.reserve(i, day, ranked, calendar_stop)
     audit.reservations += len(ranked)
-    if i + audit.length >= history._schedule[0] + history.horizon_calendar_sessions:
+    if i + audit.length >= calendar_stop:
         audit.outside_calendar += len(ranked)
         if batches is not None:
             batches[i] = None
         return
-    day = market.sessions[i]
     projected = {}
     refits = {}
     peer_decisions = {}
@@ -357,6 +420,8 @@ def _observe(market, i, name, audit, ranked, terms, history, batches, context, i
             audit.peer_walk.record(decision, period[-1], entry["original"])
             audit.peer_comparison.add(decision, entry["original"])
         audit.include(entry)
+        if rank in selected:
+            audit.first.include(entry, projected[rank])
 
 
 @research_arithmetic()
@@ -535,6 +600,7 @@ def replay_horizons(market: EvidenceMarket, history: ForecastHistory, *, detail_
             "Original uses claims by the terminal decision. Latest includes subsequent corrections.",
             "Original and latest summaries require complete paths, even for earlier sales. Inspect exclusions.",
             "Daily bars cannot prove execution order or auction liquidity. Overlaps can narrow Wilson intervals.",
+            "First forecasts remove repeats per issuer through scheduled release. Different issuers can overlap.",
             "Independent sale summaries use a budget per listing. Only funded reports measure account drawdown.",
             "The benchmark holds through the full window. Only completed matched results enter its comparison.",
             "Forecast corrections use only earlier original sales. Historical comparisons cannot verify a model.",

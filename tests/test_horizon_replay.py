@@ -30,6 +30,57 @@ class HistoricalHorizonTests(unittest.TestCase):
     def replay(self, *args, day=None):
         return self.invoke("replay-horizons", *self.inputs, "--as-of", day or self.demo["as_of"], *args)
 
+    def test_first_per_issuer_uses_signal_order_even_without_details(self):
+        self.create()
+        complete = self.replay()
+        # Only the first two swing windows have elapsed. The unfilled offer's
+        # scheduled end is still tomorrow, even though its opening has passed.
+        partial = self.replay("--detail-limit", "0", day=complete["swing"]["details"][0]["end_date"])
+        compact = self.replay("--detail-limit", "0")
+        for name in ("swing", "positional"):
+            section = complete[name]
+            first = section["first_per_issuer"]
+            self.assertEqual(first, compact[name]["first_per_issuer"])
+            self.assertEqual(compact[name]["details"], [])
+            self.assertNotIn("first_per_issuer", section["details"][0])
+            self.assertEqual(section["reservations"], 12)
+            self.assertEqual((first["reservations"], first["overlapping"]), (3, 9))
+            self.assertEqual((first["mature"], first["pending"], first["outside_calendar"]), (3, 0, 0))
+            self.assertEqual(sum(first["walk_forward"]["mature_forecasts"].values()), first["mature"])
+            self.assertEqual(first["walk_forward"]["by_signal_year"], {})
+            self.assertIsNone(first["walk_forward"]["normal"]["score_minus_original"]["profit_brier_change"])
+            preview = partial[name]["first_per_issuer"]
+            self.assertEqual((preview["reservations"], preview["overlapping"]), (3, 9))
+            elapsed = 2 if name == "swing" else 0
+            self.assertEqual(sum(preview["walk_forward"]["mature_forecasts"].values()), elapsed)
+            self.assertEqual((preview["mature"], preview["pending"], preview["outside_calendar"]),
+                             (elapsed, 3 - elapsed, 0))
+            self.assertRegex(first["selection_digest"], r"^[a-f0-9]{64}$")
+            self.assertEqual(first["selection_digest"], preview["selection_digest"])
+            # Three distinct issuers appear in the first three ranks across two dates.
+            # The third offer is unfilled even though its next appearance could fill.
+            selected = section["details"][:3]
+            self.assertEqual(len({r["issuer"] for r in selected}), 3)
+            for vintage in ("original", "latest"):
+                self.assertEqual(first[vintage]["complete_paths"], 3)
+                self.assertEqual(first[vintage]["excluded_paths"], 0)
+                for cost in ("normal", "doubled"):
+                    before = preview[vintage][cost]["all"]
+                    self.assertEqual(sum(before["states"].values()), elapsed)
+                    if not elapsed:
+                        self.assertIsNone(before["net_win_rate_pct"])
+                    sales = [r[vintage][cost] for r in selected]
+                    self.assertEqual(sales[-1]["status"], "unfilled")
+                    metrics = first[vintage][cost]["all"]
+                    self.assertEqual(sum(metrics["states"].values()), 3)
+                    self.assertEqual(metrics["states"]["unfilled"], 1)
+                    closed = [s for s in sales if s["status"] == "completed"]
+                    self.assertEqual(metrics["completed"], len(closed))
+                    self.assertEqual(metrics["wins"], sum(s["win"] for s in closed))
+                    self.assertEqual(metrics["profit_forecast"]["scored"], len(closed))
+                    kept = first[vintage][cost]["kept"]
+                    self.assertEqual(sum(kept["states"].values()), 3 if name == "swing" else 0)
+
     def test_opening_comparison_requires_funding_and_keeps_the_independent_offers(self):
         self.create()
         with self.assertRaisesRegex(ValueError, "funded-horizons"):
@@ -289,6 +340,16 @@ class HistoricalHorizonTests(unittest.TestCase):
         self.assertEqual(audit["latest"]["coverage"]["first_gap"], row["end_date"])
         self.assertEqual(audit["original"]["normal"], audit["latest"]["normal"])
         self.assertGreater(revised["latest"]["normal"]["excluded_completed"], 0)
+        # The withdrawn close belongs to a retained issuer. The repeated
+        # offers cannot replace it, even if they later have better evidence.
+        first = revised["first_per_issuer"]
+        prior = section["first_per_issuer"]
+        self.assertEqual(first["selection_digest"], prior["selection_digest"])
+        self.assertEqual(first["original"], prior["original"])
+        self.assertEqual(first["latest"]["excluded_paths"], 1)
+        for cost in ("normal", "doubled"):
+            self.assertEqual(first["latest"][cost]["excluded_completed"], 1)
+            self.assertEqual(first["latest"][cost]["all"]["completed"], 1)
 
     def test_book_without_horizon_forecasts_is_rejected(self):
         self.create("forecasts")
@@ -312,11 +373,12 @@ class HistoricalHorizonTests(unittest.TestCase):
         case.study_id = plan["study_id"]
         self.assertEqual(plan["plan"]["horizon_calendar"]["sessions"], 11)
         case.reserve(253)
+        case.reserve(258)
         extended = fixture(count=354)
         case.evidence.write_text(json.dumps(extended))
         replay = self.invoke("replay-horizons", "--as-of", extended["sessions"][-1]["date"],
                              "--selector", "full", "--book", str(case.book), "--study-id", case.study_id,
-                             "--evidence", str(case.evidence))
+                             "--evidence", str(case.evidence), "--detail-limit", "0")
         for name in ("swing", "positional"):
             period = replay[name]
             self.assertGreater(period["reservations"], 0)
@@ -324,6 +386,13 @@ class HistoricalHorizonTests(unittest.TestCase):
             self.assertEqual(period["pending"] + period["mature"], 0)
             self.assertEqual(period["walk_forward"]["released_sales"], 0)
             self.assertFalse(period["walk_forward"]["last_projections"])
+            self.assertEqual(period["reservations"], 2)
+            first = period["first_per_issuer"]
+            self.assertEqual((first["reservations"], first["overlapping"]), (1, 1))
+            self.assertEqual((first["outside_calendar"], first["pending"], first["mature"]), (1, 0, 0))
+            for vintage in ("original", "latest"):
+                self.assertEqual(first[vintage]["complete_paths"], 0)
+                self.assertEqual(first[vintage]["normal"]["all"]["completed"], 0)
 
     def test_replay_changes_beyond_the_fifth_session_require_the_original_calendar(self):
         self.create()

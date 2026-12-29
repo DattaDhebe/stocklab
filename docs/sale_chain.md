@@ -71,10 +71,117 @@ To audit the original selection too, include both `study_id` and
 and supply the corresponding `--book`, `--study-id` and selector.
 Without those fields the reviewer makes no inference about the original pick.
 
+## Check purchase approvals
+
+Version 3 optionally checks whether the saved approval history agrees
+with each simulated purchase. This historical consistency check cannot
+verify a fill or grant trading authority. Omit `purchase_checks` to keep
+the original review. This top-level array accepts up to 20,000 records.
+When supplied, it requires one visible record per lot, including open lots.
+
+Try adding `"purchase_checks": []` to a copy of the fictional UK book
+and repeat `review-sales` on that copy. All five lots become
+`unavailable` with reason `purchase_missing`. Both win rates are
+`null` because neither outcome has a graded sale.
+
+| Fields in each purchase check | What to record |
+| --- | --- |
+| `lot_id`, `entry_id`, `ticker`, `issuer` | The lot ID, its entry fill ID and the exact listing and issuer. Keep each purchase distinct. Reusing a proposal ID or submitting competing entry records makes the evidence ambiguous. |
+| `received_at`, `quantity` | The same instant as `entry.received_at` and the original whole shares in `entry.quantity`, before any split. |
+| `entry_history` | The [retained history](portfolio_risk.md#review-retained-entry-decisions) with `proposal_id`, `recovered_at`, `last_consumed_at`, `steps` and `decisions`. Supply only evidence available by `entry.filled_at`. |
+| `approval_id` | The ID of the latest accepted approval for this proposal by the fill time. Both lists must contain matching copies. An accepted release closes the proposal even if another approval follows. |
+| `session_volume` | Cumulative shares traded in this listing at purchase. Use a whole number from 0 through 10¹⁵ or `null` if unknown and no earlier approved session total exists. |
+
+Match all proposal records across the two lists. Give each approval
+a distinct `observed_at`. The purchase must follow the last consumed
+quote. Manual approvals omit `approval_quote`. For an automatic approval, save
+its `event_at`, `received_at` and `session_volume` together in
+[`approval_quote`](portfolio_risk.md#check-session-volume-after-an-approval)
+on both copies. The quote must have arrived by the approval time.
+
+Each reported total at approval or purchase must cover earlier buys
+and sales of this listing in the session plus the proposed shares.
+After buying 40 and selling 10, a new 20-share purchase requires at
+least 70 shares of volume. The check includes simultaneous fills and
+disputed lots in the supplied history.
+
+The [sizing review](portfolio_risk.md#check-session-volume-after-an-approval)
+compares current quotes with the highest matched approval reading in
+the session. This historical check also tests **each replacement
+automatic approval** against the highest earlier reading. A missing
+or lower total at any replacement leaves the purchase disputed even
+if volume recovers by the fill. For example, approval readings of
+120 and 119 followed by a purchase reading of 130 still fail.
+A manual approval supplies no reading and cannot erase a prior one.
+The purchase itself must meet the highest earlier session total.
+
+Read `reasons` and `details[].reason` for the cause. A failed check
+withholds both price and economic results before the review applies
+corporate actions to that lot.
+
+| Reason | What failed |
+| --- | --- |
+| `purchase_missing` | No purchase record was visible by the cutoff. |
+| `purchase_ambiguous` | Competing records or reused approvals prevent a unique match. |
+| `purchase_volume` | Volume was too low, exceeded a visible session bar or a required reading was missing. |
+| `purchase_unverified` | The purchase details conflict or the approval history cannot support the fill. |
+
+When the records match, `details[].purchase_volume` shows the first
+disputed approval or the final purchase. Compare `reported` with both
+`required` and `floor`. A reading of 99 covers two shares but still
+falls below an earlier total of 100. A `null` floor means no earlier
+reading established a minimum for that session.
+
+### Trace a release across receipts
+
+Use the fictional UK market from the first example. This second book
+adds purchase approvals to the same five lots.
+
+```sh
+stocklab demo --market uk --format sale-approvals --output approvals.json
+stocklab review-sales --evidence market.json --as-of 2025-12-31 --paper-sales approvals.json
+```
+
+The apparent winner has two matching approval records. A minute before
+the purchase, the proposal was released. The open lot's receipt retained
+that release. StockLab follows the proposal ID across the visible book.
+
+```mermaid
+flowchart LR
+    A[Approval] --> B[Release before purchase]
+    B --> C[Reported purchase]
+    D[Open lot receipt] -->|Retains the release| B
+    C --> E[Withhold price and profit grades]
+    D --> F[Open lot stays open]
+```
+
+| Fictional book | Graded sales | Net wins | Flat | Net losses | Unavailable | Open |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `sale-chain` | 3 | 1 | 1 | 1 | 1 | 1 |
+| `sale-approvals` | 2 | 0 | 1 | 1 | 2 | 1 |
+
+Look for `purchase_unverified` and read `details[].purchase_conflict`.
+The counts in `chain.purchase_conflicts` appear when conflicts exist,
+including with `--sales-limit 0`.
+
+- `proposal_closed` means that either list records an accepted rejection,
+  cancellation, release, expiry, supersession or prior fill by purchase
+  time. A later approval cannot reopen that proposal.
+- `decision_mismatch` means that a retained decision about the proposal
+  disagrees with its history or the history omits a relevant record.
+  Another receipt cannot supply a missing approval.
+
+Only receipts visible by the review cutoff contribute evidence. An
+event in a different receipt observed after the purchase cannot cancel
+it retroactively. An unsuccessful attempt with a separate ID leaves
+the proposal open. The example demonstrates record consistency and
+provides no evidence of stock-picking accuracy.
+
 ## Follow the clocks
 
 Supply timestamps with seconds and a UTC offset. Equivalent instants
-match across offsets. Digits after six fractional places must be zero.
+match across offsets. For lot, position and execution timestamps,
+digits after six fractional places must be zero.
 Only receipts visible by the [evidence cutoff](evidence.md) enter the
 counts, conflict checks and review identity. Invalid receipt timestamps
 prevent the review from determining visibility and cause an error.
@@ -129,11 +236,12 @@ Unmatched executions lack a visible lot, entry and exit combination.
 If a visible execution points to a lot without a visible exit by lot ID,
 entry ID, position ID or the same ticker and opening receipt time, the
 lot is unavailable. Look for `execution_without_exit` in the lot reasons.
-`chain.conflicted_open_lots` counts these separately from checked sales.
+`chain.conflicted_open_lots` counts these and any open lots with failed
+purchase checks separately from checked sales.
 A later exit receipt can resolve the conflict only from its receipt time.
 Inspect `chain.reasons` for failed checks even if a decision also failed.
 An internally matched chain still needs the standard issuer, volume,
-action and optional decision checks. Read `states`, `decisions`,
+action and optional purchase and decision checks. Read `states`, `decisions`,
 `price.completed` and `economic.completed` separately.
 
 Daily bars can contradict a receipt but cannot prove an intraday print,

@@ -10,10 +10,11 @@ from . import __version__
 # The list is local and fixed. No file names or executable content come from a record.
 _MODULES = (
     "__init__", "account_dependence", "archive", "arithmetic", "calendar_receipts", "charges", "coverage",
-    "calendar_worksheet", "data", "demo", "direction", "disclosure_sources", "updates",
+    "calendar_worksheet", "correlation", "data", "demo", "direction", "disclosure_sources", "updates",
     "breadth_input", "breadth_fit", "breadth_study", "spaced_alternative", "market_coverage",
-    "outcome_links", "exit_history",
-    "screen_forecasts", "slot_screen", "slot_metrics", "slot_review", "entry_history", "quote_disputes",
+    "outcome_links", "exit_history", "trade_bars", "proposal_volume", "purchase_checks", "lot_sensitivity",
+    "screen_forecasts", "slot_screen", "slot_metrics", "slot_review", "slot_marks", "slot_costs", "slot_stress",
+    "entry_history", "entry_review", "quote_disputes",
     "action_audit", "action_scenario",
     "economics", "evidence", "forecast_calendar", "forecast_codec", "forecast_sales", "forecast_windows",
     "deviation_fit", "deviation_metrics", "forecast_deviation", "forecasts", "funding", "history", "quotes",

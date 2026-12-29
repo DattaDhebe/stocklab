@@ -81,8 +81,10 @@ def parser():
     demo.add_argument("--compress", action="store_true", help="Store fictional forecast reservations as gzip")
     demo.add_argument("--format", choices=("csv", "evidence", "forecasts", "funded", "joint", "intraday",
                                           "stops", "stop-controls", "horizons", "horizon-replay", "interrupted",
-                                          "quotes", "risk", "risk-sizing", "sales", "forecast-sales", "sale-chain",
-                                          "minute-panel", "renames", "market-replay", "slot-replay", "bonus-replay"),
+                                          "quotes", "risk", "risk-sizing", "risk-trades", "risk-volume",
+                                          "risk-correlation", "entry-review", "sales", "forecast-sales", "sale-chain",
+                                          "sale-approvals", "minute-panel", "renames", "market-replay",
+                                          "slot-replay", "bonus-replay"),
                       default="csv")
     minutes = commands.add_parser("audit-intraday", help="Verify a recorded setup against local minute bars")
     minutes.add_argument("--input", type=Path, required=True)
@@ -291,6 +293,8 @@ def parser():
                              help="Compare membership of the original rise calls across two recorded dates")
             sub.add_argument("--rsi-trend", choices=RSI_TRENDS, default="any",
                              help="Filter on the five-session change in 14-change RSI without changing forecasts")
+            sub.add_argument("--require-entry-review", action="store_true",
+                             help="Require next-session action coverage and time for a quote before expiry")
             sub.add_argument("--affordable-first", action="store_true",
                              help="Check individual lot size and net target before assigning contested shortlist slots")
             sub.add_argument("--keep-slot", dest="keep_slots", action="append", metavar="REF",
@@ -416,18 +420,20 @@ def run(args):
         if args.format == "sales":
             from .paper_sales import write_sales_demo
             return write_sales_demo(args.output, args.market)
-        if args.format == "sale-chain":
+        if args.format in ("sale-chain", "sale-approvals"):
             from .sale_chain import write_chain_demo
-            return write_chain_demo(args.output, args.market)
+            return write_chain_demo(args.output, args.market, approvals=args.format == "sale-approvals")
         if args.format == "stops":
             from .stop_demo import write_stop_demo
             return write_stop_demo(args.output, args.market)
         if args.format == "quotes":
             from .quotes import write_quote_demo
             return write_quote_demo(args.output, args.market)
-        if args.format in {"risk", "risk-sizing"}:
+        if args.format in {"risk", "risk-sizing", "risk-trades", "risk-volume", "risk-correlation"}:
             from .portfolio_risk import write_risk_demo
-            return write_risk_demo(args.output, args.market, sizing=args.format == "risk-sizing")
+            return write_risk_demo(args.output, args.market, sizing=args.format != "risk",
+                                   trades=args.format == "risk-trades", volume=args.format == "risk-volume",
+                                   correlation=args.format == "risk-correlation")
         if forecast_demo:
             from .forecasts import write_forecast_demo
             return write_forecast_demo(args.output, args.market, funded=args.format == "funded",
@@ -450,9 +456,9 @@ def run(args):
             with args.output.open("x", encoding="utf-8") as stream:
                 json.dump(data, stream, indent=2, allow_nan=False)
             return {"synthetic": True, "input": str(args.output), "ticker": data["ticker"]}
-        if args.format == "evidence":
+        if args.format in {"evidence", "entry-review"}:
             from .demo import write_evidence_demo
-            return write_evidence_demo(args.output, args.market)
+            return write_evidence_demo(args.output, args.market, entry_review=args.format == "entry-review")
         return write_demo(args.output, args.market)
     if args.command == "audit-intraday":
         from .intraday import audit_intraday
@@ -721,6 +727,7 @@ def run(args):
                              order_size=args.order_size,
                              sector_review=args.sector_review, call_filter=args.call_filter, rsi_trend=args.rsi_trend,
                              affordable_first=args.affordable_first, keep_slots=args.keep_slots,
+                             require_entry_review=args.require_entry_review,
                              profit_filter=args.profit_filter, min_profit_probability=args.min_profit_probability,
                              max_stop_sigma=args.max_stop_sigma,
                              report_days=args.report_days,

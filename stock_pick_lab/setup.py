@@ -21,7 +21,7 @@ _LEGACY_RULE = (
     "backtest_picks and report sample size, costs and baseline. Flag synthetic "
     "data and missing evidence. Research only. Never place orders."
 )
-RULE = (
+_PREVIOUS_RULE = (
     "For stock research, check Stock Pick Lab data_health and market_overview for the cutoff and coverage. "
     "Use pick_stocks to compare previous and current signals, dated reports, forecast history, and "
     "hypothetical entry, stop, target and gap scenarios. Preserve WATCH and NO_TRADE. "
@@ -29,6 +29,12 @@ RULE = (
     "Use compare_strategies for economic evidence and backtest_picks for the CSV target simulation. "
     "Report completed profitable fills, costs, drawdown, benchmark, missing data and uncertainty. "
     "Label fictional inputs. Research only. Never place orders."
+)
+RULE = (
+    _PREVIOUS_RULE
+    + " Reply in the user's language. Preserve qualified tickers, currencies and dates. "
+    "Use review_risk only when configured and the user explicitly authorizes a paper account review. "
+    "Never fetch portfolio data for general screening."
 )
 _MARKER = "<!-- stock-pick-lab:"
 
@@ -47,10 +53,10 @@ def _plan(before: str | None, undo: bool) -> str | None:
         if text.count(_MARKER) == 2:
             for origin in ("created", "empty", "append", "join"):
                 for newline in ("\n", "\r\n"):
-                    left, found, right = text.partition(_block(origin, newline))
-                    if not found:
-                        left, found, right = text.partition(_block(origin, newline, _LEGACY_RULE))
-                    if found:
+                    for rule in (RULE, _PREVIOUS_RULE, _LEGACY_RULE):
+                        left, found, right = text.partition(_block(origin, newline, rule))
+                        if not found:
+                            continue
                         if not undo:
                             return left + _block(origin, newline) + right
                         if left and right and not left.endswith("\n"):

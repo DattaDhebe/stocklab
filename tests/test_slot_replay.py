@@ -40,10 +40,71 @@ class SlotReplayTests(unittest.TestCase):
         json.dumps(study, allow_nan=False)
         self.assertNotIn("slot_review", base)
         self.assertNotEqual(study["evidence_id"], base["evidence_id"])
+        stress = study["slot_review"]["stress_screen"]
+        self.assertFalse(stress["training_allowed"] or stress["purchase_probability_used"])
+        self.assertEqual(stress["swing"]["cohorts"]["all"]["positive"], 33)
+        self.assertEqual(stress["swing"]["cohorts"]["all"]["normal"], 24)
+        self.assertEqual(study["slot_review"], hidden["slot_review"])
+        self.assertNotIn("details", stress["swing"])
+        self.assertTrue(study["funded"]["stress_examples"]["swing"]["details"])
+        self.assertEqual(hidden["funded"]["stress_examples"]["swing"], {"details": [], "omitted": 33})
+        for full, brief in zip(study["funded"]["scenarios"], hidden["funded"]["scenarios"], strict=True):
+            experiment = full["slot_stress"]
+            self.assertEqual(experiment["digest"], brief["slot_stress"]["digest"])
+            self.assertFalse(experiment["training_allowed"])
+            self.assertEqual(experiment["charged_costs"], full["costs"])
+            self.assertEqual(experiment["hurdle_costs"], "doubled")
+            for method in ("guarded", "rescreened", "ranked"):
+                account = experiment["accounts"][method]
+                orders = experiment["orders"][method]
+                mark = experiment["marks"][method + "_vs_affordable"]
+                self.assertTrue(account["complete"] and mark["settled"])
+                self.assertEqual(orders["considered"], account["considered"])
+                self.assertEqual(orders["reserved"], account["reserved"])
+                self.assertEqual(orders["completed"], account["sales"]["completed"])
+                self.assertFalse(brief["slot_stress"]["orders"][method]["details"])
+                self.assertAlmostEqual(float(mark["equity_change"]),
+                                       account["ending_cash"] - full["affordable"]["ending_cash"])
+            self.assertEqual(experiment["accounts"]["guarded"]["considered"], full["affordable"]["considered"])
         self.assertEqual(study["funded"]["comparison_id"], hidden["funded"]["comparison_id"])
+        costs = study["slot_review"]["cost_comparisons"]
+        self.assertEqual(costs, hidden["slot_review"]["cost_comparisons"])
+        self.assertFalse(costs["training_allowed"])
+        self.assertEqual(len(costs["settings"]), 2)
+        for row in costs["settings"]:
+            common = row["common"]
+            self.assertTrue(common["settled"])
+            self.assertEqual(common["date"], row["due"])
+            for cost in ("normal", "doubled"):
+                case, = [s for s in study["funded"]["scenarios"]
+                         if s["costs"] == cost and s["horizon"] == row["horizon"]]
+                for name, account in common["accounts"].items():
+                    self.assertEqual(account[cost]["completed"], case[name]["sales"]["completed"])
+                    self.assertEqual(account[cost]["open"], 0)
+                for pair, comparison in common["comparisons"].items():
+                    self.assertEqual(comparison[cost + "_change"], case["slot_marks"][pair]["equity_change"])
+                    tail = row["extensions"][cost][pair]
+                    self.assertEqual((tail["extra_sessions"], tail["later_change"]), (0, "0"))
+        swing, = [r for r in costs["settings"] if r["horizon"] == "swing"]
+        self.assertGreater(swing["common"]["accounts"]["affordable"]["added"]["purchases"], 0)
+        marks = study["slot_review"]["mark_comparisons"]
+        self.assertEqual(marks, hidden["slot_review"]["mark_comparisons"])
+        self.assertFalse(marks["training_allowed"])
+        self.assertEqual(len(marks["groups"]), 12)
+        for group in marks["groups"]:
+            self.assertEqual(group["cohort"], "all")
+            self.assertEqual(group["settings"], 1)
+            self.assertEqual(sum(group["settled"].values()) + sum(group["partial"].values())
+                             + group["unavailable"], group["settings"])
         self.assertFalse(study["verified_accuracy"])
         self.assertEqual(study["slot_review"]["swing"]["status"], "insufficient_evidence")
         self.assertFalse(hidden["funded"]["slot_screen"]["swing"]["details"])
+        for horizon in ("swing", "positional"):
+            screen = study["funded"]["slot_screen"][horizon]
+            self.assertEqual(screen["choices"], hidden["funded"]["slot_screen"][horizon]["choices"])
+            counts = screen["choices"]["all"]
+            self.assertEqual((counts["dates"], counts["eligible"]), (screen["dates"], screen["feasible"]))
+            self.assertIn("gain_rank", screen["details"][0])
         for case, control in zip(study["funded"]["scenarios"], base["funded"]["scenarios"], strict=True):
             for key in ("original", "confirmed", "difference", "last_common_close"):
                 self.assertEqual(case[key], control[key])
@@ -88,6 +149,18 @@ class SlotReplayTests(unittest.TestCase):
             args = arguments(Path(tmp), "india")
             result = cli("replay-horizons", *args, "--slot-study", "--funded-horizons", "--split-on", "2025-08-25")
         review = result["slot_review"]
+        self.assertEqual(len(review["mark_comparisons"]["groups"]), 24)
+        settings = review["cost_comparisons"]["settings"]
+        self.assertEqual({(s["cohort"], s["horizon"]) for s in settings},
+                         {(c, h) for c in ("earlier", "later") for h in ("swing", "positional")})
+        for horizon in ("swing", "positional"):
+            screen = result["funded"]["slot_screen"][horizon]
+            self.assertEqual(set(screen["choices"]), {"earlier", "later"})
+            self.assertEqual(sum(c["eligible"] for c in screen["choices"].values()), screen["feasible"])
+            self.assertEqual(sum(c["dates"] for c in screen["choices"].values()), screen["dates"])
+            for case in result["funded"]["scenarios"]:
+                if case["horizon"] == horizon:
+                    self.assertEqual(screen["choices"][case["cohort"]]["dates"], case["planned_dates"])
         primary = review["swing"]
         self.assertEqual(primary["passed"] + primary["failed"] + primary["unknown"], 10)
         self.assertEqual(review["positional"]["unknown"], 10)

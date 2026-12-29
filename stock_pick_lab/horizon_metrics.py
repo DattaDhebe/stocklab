@@ -99,10 +99,22 @@ def _estimate(row, target):
     return probability
 
 
+def _prediction(forecast, target):
+    """Validate supplied terms even when the offer never became a position."""
+    probability = _estimate(forecast, target)
+    prior = forecast.get(target + "_prior")
+    if probability is None:
+        if prior is not None:
+            _probability(prior)
+        return None
+    return probability, _probability(prior)
+
+
 @dataclass
 class _Forecast:
     scored: int = 0
     unresolved: int = 0
+    unresolved_calls: int = 0
     correct: int = 0
     positives: int = 0
     calls: int = 0
@@ -111,15 +123,15 @@ class _Forecast:
     error: Decimal = Decimal(0)
     prior_error: Decimal = Decimal(0)
 
-    def add(self, forecast, target, actual):
-        probability = _estimate(forecast, target)
-        if probability is None:
+    def add(self, prediction, actual):
+        if prediction is None:
             return
-        prior = _probability(forecast.get(target + "_prior"))
+        probability, prior = prediction
+        call = probability >= _HALF
         if actual is None:
             self.unresolved += 1
+            self.unresolved_calls += call
             return
-        call = probability >= _HALF
         self.scored += 1
         self.correct += call == actual
         self.positives += actual
@@ -132,6 +144,17 @@ class _Forecast:
     def report(self, completed, unresolved):
         total = self.scored + self.unresolved
         negative = self.scored - self.positives
+        margin = self.correct - negative
+
+        # Both forecasts get the same outcome. Only a positive call can
+        # change the margin. For either extreme settle those calls together
+        # and try both including and omitting all remaining agreements.
+        paired = None
+        if total:
+            changes = [_ratio(100 * (margin + swing), count)
+                       for swing in (-self.unresolved_calls, self.unresolved_calls)
+                       for count in (self.scored + self.unresolved_calls, total) if count]
+            paired = [min(changes), max(changes)]
 
         def bounds(correct):
             # Worst and best cases if all unresolved predictions were settled.
@@ -153,6 +176,9 @@ class _Forecast:
             "always_negative_correct": negative, "always_negative_accuracy_pct": _ratio(100 * negative, self.scored),
             "always_negative_accuracy_bounds_pct": bounds(negative),
             "always_negative_brier": _ratio(self.positives, self.scored),
+            "unresolved_positive_calls": self.unresolved_calls,
+            "paired_advantage_pp": _ratio(100 * margin, self.scored),
+            "paired_advantage_bounds_pp": paired,
         }
 
 
@@ -208,17 +234,19 @@ def summarize(observations) -> dict:
         _require(isinstance(sale, dict) and isinstance(forecast, dict), "Expected a forecast and sale")
         status = sale.get("status")
         _require(isinstance(status, str) and status in states, "Invalid sale status")
+        _require(all(type(forecast[k]) is type(sale[k]) and forecast[k] == sale[k]
+                     for k in _OFFER.intersection(forecast, sale)), "Sale differs from the frozen offer")
+        net = _prediction(forecast, "profit")
+        direction = _prediction(forecast, "sale_rise")
         states[status] += 1
         if status != "completed":
             check_incomplete(sale)
             if status == "unresolved":
-                profit.add(forecast, "profit", None)
-                sale_rise.add(forecast, "sale_rise", None)
+                profit.add(net, None)
+                sale_rise.add(direction, None)
             continue
 
         _check_exit(sale)
-        _require(all(type(forecast[k]) is type(sale[k]) and forecast[k] == sale[k]
-                     for k in _OFFER.intersection(forecast, sale)), "Sale differs from the frozen offer")
         pnl, change = _number(sale.get("net_pnl")), _number(sale.get("net_return"))
         win, rose = sale.get("win"), sale.get("sale_rise")
         _require(type(rose) is bool and win is (pnl > 0) and (change > 0) == win
@@ -231,8 +259,8 @@ def summarize(observations) -> dict:
         win_returns += max(change, 0)
         loss_returns += min(change, 0)
         returns += change
-        profit.add(forecast, "profit", win)
-        sale_rise.add(forecast, "sale_rise", rose)
+        profit.add(net, win)
+        sale_rise.add(direction, rose)
         gross.add(forecast, sale)
         if reference is not None:
             index_return = _number(reference)
