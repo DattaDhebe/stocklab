@@ -11,6 +11,7 @@ from io import BytesIO
 from pathlib import Path
 
 _CHUNK = 64 * 1024
+_WINDOWS = os.name == "nt"
 _CHANGED = "Input changed during validation. Retry with stable local files."
 
 
@@ -18,7 +19,16 @@ def file_identity(info: os.stat_result) -> tuple[int, ...]:
     """Compare an open regular file with the path naming it, ignoring access time."""
     if not stat.S_ISREG(info.st_mode):
         raise ValueError("Supply a regular local input file")
-    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+    # On Windows, stat and fstat can disagree on whether ctime describes
+    # creation or a later metadata change. Compare creation times explicitly
+    # when available. Older Windows runtimes report creation in both views.
+    stamp = getattr(info, "st_birthtime_ns", info.st_ctime_ns) if _WINDOWS else info.st_ctime_ns
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, stamp
+
+
+def file_version(info: os.stat_result) -> tuple[int, ...]:
+    """Keep the change time when rechecking the same path or the same handle."""
+    return (*file_identity(info), info.st_ctime_ns)
 
 
 @dataclass(frozen=True)
@@ -35,7 +45,7 @@ class Snapshot:
 
     def _check_identity(self) -> None:
         try:
-            if file_identity(self.path.stat()) != self._identity:
+            if file_version(self.path.stat()) != self._identity:
                 raise ValueError(_CHANGED)
         except OSError:
             raise ValueError("Local input is no longer available") from None
@@ -46,12 +56,13 @@ def _scan(path: Path, limit: int, buffer: BytesIO | None) -> Snapshot:
         raise ValueError("Supply a nonnegative byte limit")
     try:
         info = path.stat()
-        identity = file_identity(info)
+        identity = file_version(info)
         if info.st_size > limit:
             raise ValueError(f"Input exceeds the limit of {limit} bytes")
         digest = hashlib.sha256()
         with path.open("rb") as source:
-            if file_identity(os.fstat(source.fileno())) != identity:
+            opened = os.fstat(source.fileno())
+            if file_identity(opened) != file_identity(info):
                 raise ValueError(_CHANGED)
             remaining = info.st_size
             while remaining:
@@ -62,7 +73,7 @@ def _scan(path: Path, limit: int, buffer: BytesIO | None) -> Snapshot:
                 digest.update(chunk)
                 if buffer is not None:
                     buffer.write(chunk)
-            if source.read(1) or file_identity(os.fstat(source.fileno())) != identity:
+            if source.read(1) or file_version(os.fstat(source.fileno())) != file_version(opened):
                 raise ValueError(_CHANGED)
     except OSError:
         raise ValueError("Cannot read local input file") from None
@@ -78,10 +89,15 @@ def read_snapshot(path: str | Path, limit: int) -> tuple[bytes, Snapshot]:
         return buffer.getvalue(), receipt
 
 
+def verify_identities(receipts: Iterable[Snapshot]) -> None:
+    """Recheck path metadata after a potentially long comparison."""
+    for receipt in receipts:
+        receipt._check_identity()
+
+
 def verify_snapshots(receipts: Iterable[Snapshot]) -> None:
     """Check bytes, then catch earlier files replaced while checking later ones."""
     receipts = tuple(receipts)
     for receipt in receipts:
         receipt.check()
-    for receipt in receipts:
-        receipt._check_identity()
+    verify_identities(receipts)
