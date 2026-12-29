@@ -118,7 +118,17 @@ python -m stock_pick_lab collect early.csv late-clean.csv --output merged.csv
 
 Check for `"rows": 3` in the summary. The merged file has one bar each for January 2, 3 and 6.
 
-If you repeat the corrected command, choose a fresh output name such as `merged-v2.csv`. StockLab leaves an existing `merged.csv` untouched. Both a duplicate input row and an existing output file return exit code `2`, so check the JSON message on standard error before editing any rows.
+If you repeat the corrected command, StockLab reports that `merged.csv` already exists. This and a duplicate input bar both return exit code `2`. Check the JSON error on standard error before editing any rows.
+
+To verify a repeat import against the existing file, rerun the corrected command with `--reuse`.
+
+```sh
+python -m stock_pick_lab collect early.csv late-clean.csv --output merged.csv --reuse
+```
+
+When all three bars match, the summary shows `"rows": 3`, `"added": 0` and `"duplicates": 3`. These duplicates are matches against the saved output. Overlapping input rows still fail, even with `--reuse`.
+
+If a price or volume changed, StockLab leaves `merged.csv` untouched. Choose a fresh path such as `--output merged-v2.csv` to save the revision separately and compare the two files.
 
 ## Working across exchanges
 
