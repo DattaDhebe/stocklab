@@ -1078,6 +1078,90 @@ class BenchmarkCase(_Fields):
     first_per_issuer: dict
 
 
+class AccountYear(_Fields):
+    year: int
+    first_close: str
+    last_close: str
+    closes: int
+    opening_equity: float
+    closing_equity: float
+    equity_change: float
+    return_pct: float
+    max_drawdown_pct: float
+    open_positions: int
+    open_pnl_change: float
+    completed: int
+    sale_rises: int
+    wins: int
+    carried_sales: int
+    net_pnl: float
+    charges: float
+    mean_net_pnl: float | None
+    profit_factor: float | None
+    wilson_95_pct: list[float] | None
+
+
+class SaleQuarter(_Fields):
+    quarter: str
+    completed: int
+    net_pnl: float
+
+
+class AccountCalendar(_Fields):
+    complete: bool
+    years: list[AccountYear]
+    selling_years: int
+    profitable_years: int
+    best_quarter: SaleQuarter | None
+    net_without_best_quarter: float | None
+    digest: str
+
+
+class BenchmarkAccount(_Fields):
+    cohort: str
+    horizon: str
+    costs: str
+    complete: bool
+    calendar: AccountCalendar
+
+
+class SwingChange(_Fields):
+    complete: bool
+    extra_offers: int | None
+    extra_reserved: int | None
+    extra_sales: int | None
+    net_change: str | None
+    max_drawdown_change_pp: float | None
+
+
+class SwingComparison(_Fields):
+    costs: str
+    allocation: str
+    stop: str
+    review: str
+    matched_closes: int
+    complete: bool
+    distinct_extra_sales: int | None
+    shared_extra_sales: int | None
+    original: SwingChange
+    confirmed: SwingChange
+
+
+class SwingWindows(_Fields):
+    status: Literal["compared", "no_swing_windows", "no_common_dates", "no_extension"]
+    common_dates: int
+    swing_dates: int
+    extra_dates: int
+    scenarios: list[SwingComparison]
+
+
+class BenchmarkAccounts(_Fields):
+    comparison_id: str
+    policy: Literal["original"]
+    cases: list[BenchmarkAccount]
+    window_extension: SwingWindows | None
+
+
 class BenchmarkSummary(_Report):
     kind: Literal["historical_benchmarks"]
     study_id: str
@@ -1086,7 +1170,7 @@ class BenchmarkSummary(_Report):
     synthetic: bool
     currency: str
     cases: list[BenchmarkCase]
-    accounts: dict | None
+    accounts: BenchmarkAccounts | None
     cash: dict | None
     verified_accuracy: Literal[False]
     verified_forward: Literal[False]

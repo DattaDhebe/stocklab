@@ -33,6 +33,8 @@ Open **stocklab.html** in your browser. Switch to **Doubled costs** and check wh
 
 **Did the model put winners near the top?** In that example, the profit score ranked the winner above six of seven losing or flat sales. Only one date had both outcomes to compare. [Read the ranking charts](docs/benchmarks.md#did-higher-scores-find-winners) to see why the cutoff, the ranking and the money earned tell different stories.
 
+**What changed when the study included five more dates?** In the fictional US replay, ten extra offers produced just one more sale. It cost the account $3.40 at normal fees. [Reproduce the comparison](docs/benchmarks.md#what-did-the-extra-dates-add) and open **Account by calendar year** to see how closed sales and open positions affected the balance.
+
 **Could missing sales change the conclusion?** [Check the range of possible results](docs/benchmarks.md#could-missing-sales-change-the-conclusion). Compare the observed win rate with the range if unresolved sales went either way. See how many positive calls could be correct and whether the model could slip behind its prior forecast.
 
 **Can a more accurate cash forecast lead to worse picks?** The order dashboard puts forecast error beside the cash earned by the stocks each method kept. Compare 15 and 90 sessions, earlier and later dates, and normal and doubled costs. The [two-stage walkthrough](docs/two_stage_cash.md) separates the chance of buying from the cash earned after buying. The [participation study](docs/participation_cash.md) tests whether a broad market advance changes the result.

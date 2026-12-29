@@ -9,6 +9,7 @@ from itertools import pairwise, product
 from pathlib import Path
 
 from . import spacing_metrics
+from .account_calendar import AccountCalendar, checked_calendar
 from .action_audit import bonus_halt, price_halt, summarize_actions
 from .arithmetic import research_arithmetic
 from .deviation_metrics import check_vote, funded_sales
@@ -32,6 +33,7 @@ from .slot_marks import MarkHistory, summarize_marks
 from .slot_screen import LISTS, SlotScreen
 from .slot_stress import StressAccounts, StressScreen
 from .validation import _digest
+from .window_extension import WindowExtension
 
 _POLICY = "confirmed-horizon-accounts-v1"
 _ALLOCATIONS = ("rank", "skip", "optimize")
@@ -242,6 +244,7 @@ class _Pair:
                           openings=OpeningLedger(name == "capped") if "capped" in methods and name in _CAP else None)
             for name in methods
         }
+        self.calendars = {name: AccountCalendar(capital) for name in self.books}
         _require(type(stress_study) is bool and (not stress_study or self.slots), "Expected a funded slot study")
         self.stress = StressAccounts(self.books["affordable"], detail) if stress_study else None
         # Only compare controls whose original ranked rows go straight to
@@ -276,6 +279,8 @@ class _Pair:
             if book.terms.bps is None:
                 book.stop(day, "costs_unknown")
             book.close(view)
+            if book.last == day:
+                self.calendars[name].observe(day, book)
             if name in self.slots and book.halt and (record := bonus_halt(book, view, self.slots[name])):
                 self.halts[name] = record
         for book in self.filtered.values():
@@ -372,6 +377,9 @@ class _Pair:
             if value is not None:
                 benchmark = value * 100
         accounts = {name: book.report(self.due, benchmark) for name, book in self.books.items()}
+        for name, data in accounts.items():
+            data["calendar"] = self.calendars[name].report(complete=data["complete"], ledger_id=data["ledger_id"])
+            checked_calendar(data)
         bridge = self._difference(accounts, "original", "confirmed")
         complete = bridge is not None
         extra = {}
@@ -575,8 +583,22 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
 
     pairs = [p for group, dates in cohorts.items() for name in lengths for p in new_pairs(group, name, dates)]
     released = []
+    controls = []
+    extension = None
     if release_before is not None:
         released = [p for name, indexes in eligible.items() for p in new_pairs("released", name, indexes, end)]
+        if lengths.get("swing") == 15 and lengths.get("positional") == 90:
+            common = eligible.get("positional", ())
+            swing = [p for p in released if p.settings["horizon"] == "swing"]
+            if common and len(common) < len(eligible["swing"]):
+                # Independent controls keep settling after their last signal.
+                # Their valuation date and benchmark match the longer schedule.
+                controls = [
+                    _Pair(days, "released", common, "swing", 15, cost, model, initial, variant,
+                          active[variant[2]], 0, _BASELINE, None, days[schedule[0]].year, through=end)
+                    for cost, model in terms.items() for variant in variants
+                ]
+            extension = WindowExtension(swing, controls, common)
     cost_history = CostHistory(pairs) if slots is not None else None
     runs = list(pairs)
     if account_dependence:
@@ -595,7 +617,7 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
                 for cost, model in terms.items()
             )
         audit = Dependence(market, days, offers, schedule, notices, detail_limit)
-    timeline = runs + released
+    timeline = runs + released + controls
     last = min(len(market.sessions), len(days), max(pair.end for pair in timeline) + 1)
     mature = len(_mature_sessions(market))
     for i in range(schedule[0], last):
@@ -628,6 +650,8 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
             if pair.first <= i <= pair.end:
                 name = pair.settings["horizon"]
                 pair.step(i, view, offers[name], periods[name], opened, cache, observation, selections.get(name))
+        if extension is not None and i < mature:
+            extension.observe(i)
         if cost_history is not None:
             cost_history.observe(i, view.as_of)
     for model in terms.values():
@@ -676,6 +700,8 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
             "Historical simulations on the original shortlist. Unobserved executions and daily bar order are unknown.",
             "Both accounts use the original gross estimate and ordinary cost hurdle. Actual costs affect sizing.",
             "Each signal cohort starts with fresh cash. Earlier exits can overlap later signals across cohorts.",
+            ("A calendar row covers observed closes in one account. Equity includes open positions. "
+             "Sale net and charges use the exit year. Removing the best sale quarter fixes all other fills."),
             "Per-position charges and one venue only. Idle cash earns zero interest. Sales can overlap.",
             "A halt withholds the full comparison. Closed sales before it remain descriptive.",
         ],
@@ -694,6 +720,12 @@ def compare_accounts(market, schedule, offers, lengths, terms, capital, options,
             "notice_input_supplied": options.notices is not None,
             "verified_accuracy": False, "automatic_promotion": False, "trading_authority": False,
         }
+        if extension is not None:
+            extra = extension.report()
+            if extra["status"] == "no_swing_windows":
+                extra["through"] = str(days[end])
+            report["release_review"]["window_extension"] = extra
+            report["release_review"]["window_extension_id"] = _digest([str(release_before), extra])
     if peer_momentum:
         report["peer_momentum"] = True
     if peer_momentum or recover_sales or market_filter or slots is not None:

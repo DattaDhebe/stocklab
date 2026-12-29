@@ -408,6 +408,9 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
             In ranking compare roc_auc with within_date_auc and mixed_dates, average_precision with
             prevalence, and recall with all_positive_recall. Quote positive_abstentions separately.
             Use profit_by_direction to test whether higher rise scores also rank net winners higher.
+            In accounts.cases compare realized net by sale year with the equity change including open
+            positions. Check whether omitting the best sale quarter leaves a gain. Use window_extension
+            for extra swing dates at the same cutoff. Do not pool the two schedules or count shared sales twice.
             Ranking cannot establish calibration or profitability.
             Historical simulations cannot establish forward accuracy or change the picks.
             """
@@ -499,8 +502,9 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
             Check retry_after_receipt before comparing different retry clocks.
             For recovery, keep full paths separate from sales before a gap. Report unresolved
             holdings and separate the effect of adding sales from changing the forecast.
-            When funded is present, check the cash accounts and their last common close before
-            reporting the effect of vetoing a purchase.
+            When funded is present, check the accounts and their last common close before reporting
+            the effect of a veto. Use calendar.years for one continuous account per cohort. Compare
+            release_review.funded.window_extension on the same terminal close when available.
             """
             return saved_replay
 

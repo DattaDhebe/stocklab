@@ -148,7 +148,10 @@ class ReleaseReview:
                      and all(funded["horizons"][k]["eligible_dates"] == result[k]["released"]["planned_dates"]
                              for k in self.windows), "Inconsistent funded release dates")
             result["funded"] = funded
-            funded_id = replay["funded"]["comparison_id"]
+            funded_id = [replay["funded"]["comparison_id"], funded["window_extension_id"]]
+            result["limitations"].append(
+                "Window extension compares two swing schedules with the same closing date. "
+                "The longer schedule is a coverage diagnostic and cannot reverse a prior decision.")
         replay["release_review"] = result
         replay["evidence_id"] = _digest([replay["evidence_id"], result["method"], result["before"], funded_id,
                                          [result[k]["withheld"]["detail_digest"] for k in self.windows]])

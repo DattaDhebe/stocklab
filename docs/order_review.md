@@ -97,6 +97,26 @@ with private data local. Choose a fresh HTML filename for each export.
 For JSON alone, replace `--order-dashboard orders.stocklab.html` with
 `--order-review`. Neither option changes a simulated purchase.
 
+## Track one account across years
+
+**Account by calendar year** follows the selected scenario and account.
+In the example’s loop, read `case[name]["calendar"]`. Check each row’s dates.
+Years can be partial. **Observed closes only** means the pending or
+halted account shows results through its last known valuation.
+
+- **Return** measures equity change relative to starting cash for the
+  first row and the previous year’s closing equity thereafter. Holdings
+  carry forward. **Drawdown** is the largest drop during that year from
+  the running peak since the account began.
+- **Equity change** equals **Realized net** plus **Open P&L change**.
+  A January sale can book a gain while equity falls from December’s
+  higher valuation. Sales and charges count in the exit year. A price
+  rise can still leave a loss after costs. The summary counts years
+  with positive realized net among years with sales.
+- For a complete account, **Best sale quarter** identifies the largest
+  positive quarterly net result, if any. **Net without it** subtracts
+  that contribution while keeping every other fill fixed.
+
 ## Follow a refusal
 
 ```mermaid

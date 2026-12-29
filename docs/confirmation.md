@@ -57,6 +57,25 @@ and how many the volume limit allows. That day cannot supply a final
 price for the whole holding. In the Japan demo, look for
 `size_below_lot` when the budget cannot buy a whole lot.
 
+## Did more signal dates change the result?
+
+Add `--release-before 2025-12-25` to the funded replay above. In
+`release_review.funded.window_extension.scenarios`, read `original`
+and `confirmed` separately. Each compares [two swing schedules](release_review.md#which-swing-dates-would-a-longer-horizon-exclude)
+under the same cost and allocation assumptions.
+
+- `extra_offers` counts additional shortlist entries. `extra_reserved`
+  counts funded orders. `extra_sales` counts completed sales from those
+  later signals. An earlier purchase that closes during the extension
+  belongs to the common schedule.
+- Use `distinct_extra_sales` once per scenario. It already includes
+  `shared_extra_sales`, matched by signal date, ticker and issuer.
+- `net_change` gives extended minus common net proceeds in local
+  currency as a decimal string, calculated before rounding.
+  A positive `max_drawdown_change_pp` means a deeper drawdown.
+  Check each account's `halt` and `last_valued` if either side remains
+  incomplete. Its comparison fields stay null.
+
 ## What did each pick earn?
 
 The account can make money on a handful of sales while most of its

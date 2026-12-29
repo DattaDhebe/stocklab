@@ -58,6 +58,51 @@ maximum drawdown and the index over the same window. A missing account
 return stays blank even if some sales have settled. Without
 `--funded-horizons`, `accounts` is null.
 
+## What did the extra dates add?
+
+Continue in the same PowerShell session. Set the boundary before
+examining results. The last eligible close in this demo is December 24.
+
+```powershell
+$cut = stocklab replay-horizons @inputs --release-before 2025-12-25 --benchmark-summary | ConvertFrom-Json
+$w = $cut.accounts.window_extension
+$w | Format-List status, common_dates, swing_dates, extra_dates, through, observed_through
+$w.scenarios | ForEach-Object { $_.costs; $_.original }
+$cut.accounts.cases[0].calendar.years | Format-Table year, first_close, last_close, net_pnl, open_pnl_change, equity_change
+```
+
+Only one signal date leaves room for 90 sessions. Six leave room for
+15. StockLab runs two **15-session** accounts through the same end date.
+One takes signals only on the shared date. The other uses all six dates.
+The original policy gives the following fictional results.
+
+| Costs | Extra offers | Extra reservations | Extra sales | Change in net cash |
+| --- | ---: | ---: | ---: | ---: |
+| Normal | 10 | 1 | 1 | −$3.40 |
+| Doubled | 10 | 1 | 1 | −$7.27 |
+
+The confirmed policy shares that extra sale. Count it once. These
+overlapping replays show sensitivity to the dates included. They cannot
+validate a strategy on fresh data. Check each side's `complete` flag
+before interpreting a change. See the [release review](release_review.md)
+for unavailable comparisons.
+
+## Read a year in the account
+
+Open **Account by calendar year** in the dashboard. The first original
+account covers just 21 closes from August 20 to September 17, 2025.
+Its three sales lost $147.91 in total after charges. No positions were
+open at the end. The row describes that observed period only.
+
+If a December purchase closes in January, the sale and its charges
+belong to January. December's closing equity already includes the
+position's value. For each year, `net_pnl + open_pnl_change` explains
+`equity_change` before display rounding. The drawdown uses the account's
+running peak across year boundaries. For a complete account with a
+profitable quarter, `net_without_best_quarter` subtracts the strongest
+quarter by sale date and keeps all other fills fixed. A blank means the
+comparison is unavailable.
+
 ## Did higher scores find winners?
 
 Start with `$sample.profit.ranking`. In the fictional example the one winner

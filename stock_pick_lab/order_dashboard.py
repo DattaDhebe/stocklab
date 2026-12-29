@@ -385,6 +385,76 @@ def _mark_axis(amount, scale):
 style="left:{50 + min(0, offset):.5f}%;width:{abs(offset):.5f}%"></i></div>"""
 
 
+_CALENDAR_STYLE = """
+.account-calendar{margin:16px 0}
+.year-row{display:grid;grid-template-columns:1fr 1.25fr 1fr;align-items:center;gap:18px;
+border-top:1px solid #d8e2ee;margin-top:12px;padding-top:12px}
+.year-row h4{margin:0;font-size:16px}
+.year-row p{margin:3px 0 0;font-size:13px}
+.year-amounts{padding:10px 12px;border-radius:10px;background:#f1f5fc}
+.year-amounts>div{display:grid;grid-template-columns:112px 1fr minmax(76px,auto);gap:8px;
+align-items:center;font-size:13px;line-height:1.8}
+.year-amounts .mark-axis{margin:0;height:8px}
+.year-amounts .mark-axis:after{height:14px}
+.year-amounts b{text-align:right}
+.year-quarter{border-top:1px solid #d8e2ee;padding-top:10px;margin-top:12px}
+@media(max-width:960px){.year-row{grid-template-columns:1fr 1.1fr;gap:5px 14px}
+.year-amounts{grid-column:2;grid-row:1/3}}
+@media(max-width:700px){.year-row{grid-template-columns:minmax(0,1fr);gap:8px}
+.year-amounts{grid-area:auto;padding:8px}.year-amounts>div{grid-template-columns:100px 1fr minmax(55px,auto);
+font-size:12px;gap:5px}}
+@media print{.account-calendar{break-inside:auto}.year-row{break-inside:avoid;print-color-adjust:exact}}
+"""
+
+
+def _account_calendar(book, currency):
+    if "calendar" not in book:
+        return ""
+    from .account_calendar import checked_calendar
+
+    report = checked_calendar(book)
+    years = report["years"]
+    status = "Complete account" if report["complete"] else "Observed closes only"
+    title = (f'<section class="account-calendar"><div class="line"><h3>Account by calendar year</h3>'
+             f'<span class="pill">{status} · {escape(currency)}</span></div>')
+    if not years:
+        return title + '<p>No closing valuations available.</p></section>'
+    measures = (("Equity change", "equity_change"), ("Realized net", "net_pnl"),
+                ("Open P&amp;L change", "open_pnl_change"))
+    scale = max(abs(Fraction(row[k])) for row in years for _, k in measures) or 1
+    rows = []
+    for row in years:
+        bars = "".join(
+            f'<div><span>{label}</span>{_mark_axis(row[key], scale)}<b>{_number(row[key], signed=True)}</b></div>'
+            for label, key in measures)
+        rows.append(f"""<div class="year-row"><div>
+<h4>{_count(row["year"])} · Return {_number(row["return_pct"], suffix="%", signed=True)}</h4>
+<p>{escape(row["first_close"])} to {escape(row["last_close"])} · Closes {row["closes"]:,}</p>
+<p>Equity {_number(row["opening_equity"])} → {_number(row["closing_equity"])}
+<br>Drawdown {_number(row["max_drawdown_pct"], suffix="%")}</p></div>
+<div class="year-amounts">{bars}</div>
+<div><p><b>Sales {row["completed"]:,}</b> · Price rises {row["sale_rises"]:,} · Net wins {row["wins"]:,}</p>
+<p>Bought in prior years {row["carried_sales"]:,} · Charges {_number(row["charges"])}
+<br>Open positions {row["open_positions"]:,}</p></div></div>""")
+    selling = report["selling_years"]
+    summary = (f'Realized net was positive in <b>{report["profitable_years"]:,} of {selling:,}</b> '
+               'years with sales' if selling else 'No completed sales in this interval')
+    best = report["best_quarter"]
+    if report["complete"] and best:
+        summary += (f' · Best sale quarter <b>{escape(best["quarter"])}</b> · Sales {best["completed"]:,}'
+                    f' · Realized net <b>{_number(best["net_pnl"], signed=True)}</b>'
+                    f' · Net without it <b>{_number(report["net_without_best_quarter"], signed=True)}</b>'
+                    '<br>The calculation removes that quarter’s net result and keeps all other fills fixed.')
+    elif report["complete"] and selling:
+        summary += ' · No sale quarter had a net gain.'
+    return title + f"""<p>Years may be partial. Holdings carry forward. Each sale counts in its exit year.
+Equity change includes realized net and the change in open profit or loss.</p>
+{''.join(rows)}
+<p class="hint">Bars share a scale with zero at the center. Drawdown is the largest drop during each year
+from the running peak since the account began.</p>
+<p class="year-quarter">{summary}</p></section>"""
+
+
 def _slot_marks(case, currency):
     """Display only the common window. Later account totals may include different sales."""
     marks = case.get("slot_marks") or {}
@@ -985,13 +1055,14 @@ def _panel(case, name, currency, benchmark, first, preview="", costs="", stress=
         badge = '<span class="pill">Halted</span>' if halt else '<span class="pill">Pending</span>'
         reason = (f"Stopped on {halt['date']} · {_name(halt['reason'])}." if halt
                   else "The full account window has not settled.")
-        warning = f'<p class="warning">{escape(reason)} Only completed sales contribute to the amounts below.</p>'
+        warning = f'<p class="warning">{escape(reason)} Sale totals include only completed exits.</p>'
     heading = escape(_name(name) + " · " + _scenario(case))
     span = (f"Signal on {case['first_signal']}" if case["planned_dates"] == 1 else
             f"Signals {case['first_signal']} to {case['last_signal']} · {case['planned_dates']} planned dates")
     return f"""<article{'' if first else ' hidden'}>
 <div class="line"><h2>{heading}</h2>{badge}</div><p>{escape(span)}</p>{warning}
 <div class="grid">{_flow(order)}{_performance(case, book, benchmark)}</div>
+{_account_calendar(book, currency)}
 {proposal}
 {_market_panel(case, name, currency)}
 {preview}
@@ -2041,8 +2112,12 @@ def _page(report):
         style += _SHORTLIST_STYLE
     if any(stress):
         style += _STRESS_STYLE
-    if any(proposals) or any(costs) or any("affordable_vs_original" in (c.get("slot_marks") or {}) for c in cases):
+    calendars = any("calendar" in case[name] for case in cases for name in names)
+    if (calendars or any(proposals) or any(costs)
+            or any("affordable_vs_original" in (c.get("slot_marks") or {}) for c in cases)):
         style += _MARK_STYLE
+    if calendars:
+        style += _CALENDAR_STYLE
     if any("lot_test" in order for case in cases for order in case["order_review"].values()):
         style += _LOT_STYLE
     if any(case.get("action_audit") for case in cases):

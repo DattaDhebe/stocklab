@@ -3,10 +3,12 @@
 from collections import Counter
 from copy import deepcopy
 
+from .account_calendar import checked_calendar
 from .arithmetic import research_arithmetic
 from .evidence import _require
 from .horizon_metrics import _advantage_bounds, _positive_bounds
 from .score_ordering import compact_ordering
+from .validation import _digest
 
 _STATES = ("completed", "unfilled", "skipped", "unresolved")
 
@@ -175,7 +177,28 @@ def _cases(report):
             }
 
 
-def _accounts(funded):
+def _extension(review):
+    if review is None:
+        return None
+    released = review["funded"]
+    extra = released["window_extension"]
+    _require(released["before"] == review["before"] and released["through"] == review["through"]
+             and _digest([review["before"], extra]) == released["window_extension_id"],
+             "Changed swing window comparison")
+    brief = {k: extra[k] for k in ("status", "common_dates", "swing_dates", "extra_dates", "first_signal",
+                                   "last_common_signal", "last_swing_signal", "through", "observed_through")}
+    cases = brief["scenarios"] = []
+    for scenario in extra["scenarios"]:
+        row = {k: scenario[k] for k in ("costs", "allocation", "stop", "review", "benchmark_return_pct",
+                                        "matched_closes", "complete", "distinct_extra_sales", "shared_extra_sales")}
+        for method in ("original", "confirmed"):
+            row[method] = {k: scenario[method][k] for k in ("complete", "extra_offers", "extra_reserved",
+                                                            "extra_sales", "net_change", "max_drawdown_change_pp")}
+        cases.append(row)
+    return brief
+
+
+def _accounts(funded, review):
     if funded is None:
         return None
     cases = []
@@ -188,9 +211,11 @@ def _accounts(funded):
             **{k: book[k] for k in ("complete", "last_valued", "reserved", "unfilled", "unresolved",
                                      "return_pct", "max_drawdown_pct", "excess_vs_benchmark_pp")},
             **{k: book["sales"][k] for k in ("completed", "wins", "wilson_95_pct", "net_pnl", "profit_factor")},
+            "calendar": checked_calendar(book),
         })
     return {"comparison_id": funded["comparison_id"], "initial_cash": funded["initial_cash"],
-            "split_on": funded["split_on"], "policy": "original", "cases": cases}
+            "split_on": funded["split_on"], "policy": "original", "cases": cases,
+            "window_extension": _extension(review)}
 
 
 @research_arithmetic()
@@ -206,7 +231,7 @@ def benchmark_summary(replay):
                                    "recorded_dates", *flags)},
         **{k: len(replay[k]) for k in ("missed_dates", "open_dates", "empty_dates")},
         "dates_with_gaps": replay["decision_coverage"]["dates_with_gaps"],
-        "cases": list(_cases(replay)), "accounts": _accounts(replay.get("funded")),
+        "cases": list(_cases(replay)), "accounts": _accounts(replay.get("funded"), replay.get("release_review")),
         "cash": None,
         "limitations": [
             "Original outcomes use evidence at the scheduled close. Later corrections remain separate.",
@@ -220,6 +245,8 @@ def benchmark_summary(replay):
             "Always negative predicts no rise or no profit for each scored sale. It never simulates an order.",
             "The index uses matched windows. Independent offers can overlap and narrow win intervals.",
             "Funded results follow the original account in each scenario. Completed sales can precede a halt.",
+            "Calendar years use observed closes and include partial years. Sale net is assigned on exit.",
+            "The extra swing dates are a coverage check on the same history. Never pool the two schedules.",
             "Historical results cannot establish future accuracy or authorize a trade.",
         ],
     }

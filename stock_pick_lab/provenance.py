@@ -9,7 +9,8 @@ from . import __version__
 
 # The list is local and fixed. No file names or executable content come from a record.
 _MODULES = (
-    "__init__", "account_dependence", "archive", "arithmetic", "calendar_receipts", "charges", "coverage",
+    "__init__", "account_calendar", "account_dependence", "archive", "arithmetic", "calendar_receipts", "charges",
+    "coverage",
     "calendar_worksheet", "correlation", "data", "demo", "direction", "disclosure_sources", "updates",
     "breadth_input", "breadth_fit", "breadth_study", "spaced_alternative", "market_coverage",
     "cash_fit", "cash_metrics", "cash_ordering", "cash_replay", "participation",
@@ -40,7 +41,7 @@ _MODULES = (
     "recency", "recency_fit", "research", "rsi_metrics", "rsi_momentum", "sale_labels", "sectors", "shortlist", "snapshot",
     "sale_chain", "scenario_overlap", "score_ordering", "stop_attribution", "stop_budget", "stop_metrics",
     "stop_model", "stop_reference",
-    "spacing_metrics", "stop_return_metrics", "stop_study", "study", "training_spacing", "validation",
+    "spacing_metrics", "stop_return_metrics", "stop_study", "study", "training_spacing", "validation", "window_extension",
 )
 _SCHEME = "stock-pick-lab-source-lf-v1"
 _GUIDANCE = "Use the original release with matching installed sources. Keep the archived files unchanged."

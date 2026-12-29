@@ -455,6 +455,18 @@ Check `scored`, `abstained` and `positive_calls` before using a percentage.
 If the model made no positive calls, its precision is undefined. Keep
 the original and corrected views separate.
 
+> Which year earned the money? Show the dates actually covered, the
+> change in open positions and the net result of sales. How much would
+> remain without the strongest profitable quarter?
+
+Read `accounts.cases[].calendar` in `review_benchmarks()`. A position
+can span two years. Include `carried_sales` and keep the account's
+running drawdown across January. With `--release-before` set at startup,
+use `accounts.window_extension` to [compare the extra swing dates](benchmarks.md#what-did-the-extra-dates-add).
+Check the observation end and each account's completion. Parse
+`net_change` as a decimal string when available. Keep missing changes
+unknown and count shared sales only once within each scenario.
+
 > For each horizon and cost, did higher scores identify more profitable
 > sales? Show pooled and within-date ROC AUC, the number of dates that
 > had both outcomes, and average precision against the positive share.

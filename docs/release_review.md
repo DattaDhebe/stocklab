@@ -57,6 +57,43 @@ Friday, September 12. The other six and all 12 positional windows
 cross Sunday's cutoff. There are no later signals. A missing
 positional account means there was no full window to fund.
 
+## Which swing dates would a longer horizon exclude?
+
+Combine `--funded-horizons` and `--release-before` to replay two
+15-session swing accounts. The `common` schedule accepts signals with
+room for all 90 positional sessions. The `extended` schedule accepts
+every signal with room for 15 sessions. Both use the same starting
+cash, rules and final close. The replay checks that their ledgers and
+holdings agree through the last common signal.
+
+Continue the fictional example with a later cutoff.
+
+```python
+later = lab("replay-horizons", *inputs, "--funded-horizons", "--release-before", "2025-12-25",
+            "--reservation-set-id", audit["reservation_set_id"])
+windows = later["release_review"]["funded"]["window_extension"]
+print(windows["status"], windows["common_dates"], windows["swing_dates"], windows["extra_dates"])
+for case in windows["scenarios"]:
+    print(case["costs"], case["complete"], case["distinct_extra_sales"])
+```
+
+September gives `no_common_dates`. In December, one date fits both
+horizons and six fit swing, so `extra_dates` is five. Each cost case
+adds one sale shared by both [forecast methods](confirmation.md).
+These overlapping replays measure coverage and supply no independent
+validation.
+
+| `status` | Interpretation |
+| --- | --- |
+| `no_swing_windows` | No complete swing window fits. |
+| `no_common_dates` | Swing windows fit, but none allow 90 sessions. |
+| `no_extension` | Both schedules contain the same dates. |
+| `compared` | Both schedules ran. Check each method's `complete` flag before using the differences. |
+
+The first three statuses have empty `scenarios`. With
+`--benchmark-summary`, find the compact comparison at
+`accounts.window_extension`.
+
 ## Read the groups
 
 | Group | Which offers count |

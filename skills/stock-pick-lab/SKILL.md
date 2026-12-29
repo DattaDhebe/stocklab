@@ -39,6 +39,8 @@ For a corrected headline, compare `pick_stocks(basis="reports", compare_sessions
 
 ## Compare picks
 
+- In a funded benchmark, use `accounts.cases[].calendar.years` to reconcile sale net with changes in open positions. State the actual first and last closes. Attribute charges to the sale year and preserve the running peak. Removing the best quarter keeps other sales fixed.
+- For `accounts.window_extension`, report shared and extra signal dates, extra offers, reservations and sales by policy and cost. Check `status`, `observed_through` and each side's `complete` flag before quoting changes. Count shared sales once. These schedules overlap and cannot provide independent accuracy evidence.
 - When `review_trial()` is configured, report its own venue, dates, kind and blockers. Separate estimated positive returns from actual wins in `outer.net.policy_payoffs.realized.positive`. Use that group's `double_cost` for identical fills. Report sample size, mean return and uncertainty. Never transfer archived probabilities to the live screen.
 - Use `review_risk()` only when configured and the user explicitly requests a paper account review. Never retrieve balances for a general screen. Reply in the user's language and preserve qualified tickers, currencies and dates.
 - When `proposal_window` appears, report its `status`, `checked_at`, exclusive `expires_at`, `limits` and `changed` tickers. Use its `quantity` only at the stated check time. Keep `joint_quantity` as the historical comparison. A null window quantity stays unavailable, even if the account is clear. The server returns a frozen review.

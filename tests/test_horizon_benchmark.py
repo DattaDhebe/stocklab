@@ -58,6 +58,10 @@ class HistoricalBenchmarkTests(unittest.TestCase):
         self.assertEqual(brief["accounts"]["comparison_id"], self.full["funded"]["comparison_id"])
         self.assertEqual(len(brief["accounts"]["cases"]), 4)
         self.assertEqual(brief["accounts"]["cases"][0]["completed"], 3)
+        for case, original in zip(brief["accounts"]["cases"], self.full["funded"]["scenarios"], strict=True):
+            self.assertEqual(case["calendar"], original["original"]["calendar"])
+            self.assertNotIn("last_events", case["calendar"])
+            self.assertEqual(sum(y["completed"] for y in case["calendar"]["years"]), case["completed"])
         original = brief["cases"][0]["original"]
         self.assertEqual(original["included"]["completed"], 8)
         self.assertEqual(original["included"]["unfilled"], 4)
@@ -93,6 +97,24 @@ class HistoricalBenchmarkTests(unittest.TestCase):
                 benchmark_summary(changed)
         with self.assertRaisesRegex(ValueError, "summary"):
             self.case.replay("--benchmark-summary", "--cash-summary")
+
+    def test_released_swing_extension_matches_the_full_report_and_preserves_main_accounts(self):
+        from stock_pick_lab.horizon_benchmark import benchmark_summary
+        report = self.case.replay("--funded-horizons", "--release-before", "2025-12-25")
+        review = report["release_review"]["funded"]["window_extension"]
+        brief = benchmark_summary(report)
+        self.assertEqual(brief["accounts"]["cases"], benchmark_summary(self.full)["accounts"]["cases"])
+        summary = brief["accounts"]["window_extension"]
+        self.assertEqual(summary["status"], "compared")
+        self.assertEqual((summary["swing_dates"], summary["common_dates"], summary["extra_dates"]), (6, 1, 5))
+        self.assertEqual(len(summary["scenarios"]), 2)
+        for row, full in zip(summary["scenarios"], review["scenarios"], strict=True):
+            for method in ("original", "confirmed"):
+                self.assertEqual(row[method]["net_change"], full[method]["net_change"])
+                self.assertNotIn("extended", row[method])
+        review["scenarios"][0]["original"]["net_change"] = "1234"
+        with self.assertRaises(ValueError):
+            benchmark_summary(report)
 
     def test_unelapsed_orders_do_not_create_a_model_score(self):
         r = self.case.replay("--benchmark-summary", day=self.case.demo["first_signal"])
@@ -150,6 +172,8 @@ class HistoricalBenchmarkTests(unittest.TestCase):
                 self.assertFalse(tool.annotations.openWorldHint)
                 self.assertEqual(tool.inputSchema["properties"], {})
                 self.assertIn("cases", tool.outputSchema["required"])
+                for field in ("opening_equity", "carried_sales", "net_without_best_quarter"):
+                    self.assertIn(field, json.dumps(tool.outputSchema))
                 result = await client.call_tool(tool.name, {})
                 self.assertFalse(result.isError)
                 self.assertEqual(result.structuredContent, expected)

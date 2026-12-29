@@ -29,6 +29,13 @@ Use a separate environment and follow the [source installation
 example](../README.md#try-the-development-checkout). For v0.2.0, use
 the release links above.
 
+The [funded benchmark](benchmarks.md#what-did-the-extra-dates-add)
+compares swing results on dates shared with the longer study and on
+all eligible dates. The [order dashboard](order_review.md) now shows
+the selected account by calendar year, including open positions,
+sales carried from earlier years and drawdown from the running peak.
+The same diagnostics are available through `review_benchmarks()`.
+
 The [cash ranking comparison](two_stage_cash.md#when-a-better-ranking-keeps-the-same-leader)
 shows when a better ordering could change the leading candidate. Both
 cash studies report missing results, missed winners and dates with a
