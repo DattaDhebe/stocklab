@@ -154,7 +154,7 @@ def _inspect(market, first, last, lot, totals, link=None, chain_issue=None):
         return dict(row, reason="issuer_unknown")
     for day, fill in ((first, buy), (last, sale)):
         if fill is None:
-            return dict(row, status="open", reason="no_visible_exit")
+            break
         if not evidence.calendar_allows_fill(day):
             return dict(row, reason="calendar_unavailable")
         bar, issue = _raw_quote(market, ticker, day)
@@ -167,9 +167,15 @@ def _inspect(market, first, last, lot, totals, link=None, chain_issue=None):
     if first not in evidence._inventory or (ticker, first) in evidence._unresolved_actions:
         return dict(row, reason="actions_unknown")
     scale = Decimal(str(evidence.unit_scale))
-    shares, income, reason = _income(market, ticker, first, last, buy["quantity"], scale)
-    if reason or shares != sale["quantity"]:
-        return dict(row, reason=reason or "share_mismatch")
+    # An unseen exit cannot certify the purchase share basis. Validate
+    # only the entry session in that case, without inferring any sale.
+    shares, income, reason = _income(market, ticker, first, last or first, buy["quantity"], scale)
+    if reason:
+        return dict(row, reason=reason)
+    if sale is None:
+        return dict(row, status="open", reason="no_visible_exit")
+    if shares != sale["quantity"]:
+        return dict(row, reason="share_mismatch")
     opening, closing = Decimal(buy["price"]), Decimal(sale["price"])
     debit, credit = opening * buy["quantity"] * scale, closing * shares * scale
     buy_fee, sell_fee = Decimal(buy["fee"]), Decimal(sale["fee"])

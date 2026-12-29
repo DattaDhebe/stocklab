@@ -1761,6 +1761,82 @@ Orders can overlap. These separate budgets cannot establish funded returns or fu
     return html, _CASH_STYLE.replace(".participation-cash", "." + panel)
 
 
+_BENCHMARK_STYLE = """
+.benchmark-board{margin:18px 0}
+.benchmark-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:14px}
+.benchmark-grid article{min-width:0;background:#f3f6fb;padding:16px;border-radius:14px}
+.benchmark-grid h3{font-size:16px;margin:0 0 10px}
+.benchmark-grid h4{margin:15px 0 6px;color:#153567;font-size:14px}
+.benchmark-grid p{margin:6px 0;font-size:13px}
+.benchmark-grid .baseline{display:grid;grid-template-columns:110px 1fr 74px;gap:6px;
+align-items:center;font-size:13px;margin:4px 0}
+.benchmark-grid .baseline b{text-align:right}
+.benchmark-grid .track{background:#dfe7f3;height:8px;border-radius:3px;overflow:hidden}
+.benchmark-grid .track i{display:block;height:100%;background:#637692}
+.benchmark-grid .prediction i{background:#2454d5}
+.benchmark-grid .entry-audit{border-top:1px solid #cfd9e8;padding-top:10px;margin-top:14px}
+@media(max-width:800px){.benchmark-grid{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:420px){.benchmark-grid article{padding:12px}
+.benchmark-grid .baseline{grid-template-columns:98px 1fr 76px;font-size:12px}}
+@media print{.benchmark-grid article{break-inside:avoid}
+.benchmark-grid .track,.benchmark-grid .track i{print-color-adjust:exact;-webkit-print-color-adjust:exact}}
+"""
+
+
+def _benchmark_bars(label, data):
+    calls, hits, n = data["positive_calls"], data["correct_positive_calls"], data["scored"]
+    parts = [f'<h4>{label} · {n} scored</h4>']
+    if not n:
+        return parts[0] + '<p>No scored forecasts</p>'
+    for key, title in (("accuracy_pct", "Forecast"), ("prior_accuracy_pct", "Prior"),
+                       ("always_negative_accuracy_pct", "Always negative")):
+        value = data[key]
+        if type(value) not in (int, float) or not 0 <= value <= 100:
+            raise ValueError("Invalid historical forecast percentage")
+        style = "baseline prediction" if key == "accuracy_pct" else "baseline"
+        parts.append(f'<div class="{style}"><span>{title}</span><span class="track" aria-hidden="true">'
+                     f'<i style="width:{value:.6f}%"></i></span><b>{_number(value, suffix="%")}</b></div>')
+    parts.append(f'<p>Positive calls {calls} · Correct {hits} · Missed positives {data["missed_positives"]}'
+                 f' · Abstentions {data["abstained"]}</p>')
+    return "".join(parts)
+
+
+def _benchmark_card(case):
+    sample = case["original"]
+    sales = sample["sales"]
+    included, excluded = sample["included"], sample["excluded"]
+    total = {k: included[k] + excluded[k] for k in ("unresolved_before_entry", "unresolved_after_entry",
+                                                   "unresolved_stage_unknown",
+                                                   "missing_opening_session", "unfilled", "skipped")}
+    unknown = total["unresolved_stage_unknown"]
+    unknown_label = f"<br>Unknown stage {unknown}" if unknown else ""
+    rates = sales["wilson_95_pct"]
+    confidence = "Unavailable" if rates is None else " to ".join(_number(n, suffix="%") for n in rates)
+    return f"""<article><h3>{_name(case["horizon"])} · {_name(case["cost"])}</h3>
+<p><b>{sales["wins"]} of {sales["completed"]} sales profitable</b> · {_number(sales["net_win_rate_pct"], suffix="%")}
+<br>95% Wilson interval · {confidence}</p>
+{_benchmark_bars("Price direction", sample["direction"])}
+{_benchmark_bars("Profit after costs", sample["profit"])}
+<div class="entry-audit"><b>{case["mature"]} mature offers · {sample["excluded_paths"]} excluded paths</b>
+<p>Unfilled {total["unfilled"]} · Skipped {total["skipped"]} · Unknown before entry {total["unresolved_before_entry"]}
+<br>Missing opening session {total["missing_opening_session"]} · Unknown after entry {total["unresolved_after_entry"]}
+{unknown_label}<br>Pending {case["pending"]} · Outside calendar {case["outside_calendar"]}</p></div></article>"""
+
+
+def _benchmark_chart(report):
+    from .horizon_benchmark import benchmark_summary
+    rows = benchmark_summary(report)["cases"]
+    cards = "".join(_benchmark_card(case) for case in rows)
+    return f"""<section class="benchmark-board"><div class="line"><h2>How much did the forecast add?</h2>
+<span class="pill">Original evidence · Independent orders</span></div>
+<p>Bars show correct predictions from 0 to 100% on the same scored sales. The prior uses the frozen baseline.
+Always negative predicts no rise or no profit every time. Check how many positive outcomes each forecast missed.</p>
+<div class="benchmark-grid">{cards}</div>
+<p class="hint">Sales rates require complete paths. Entry and exit counts include excluded paths.
+Missing opening sessions are a subset of unknown entries. Overlapping orders can narrow the intervals.
+These results cover the original offers regardless of the account selected above.</p></section>"""
+
+
 def _page(report):
     funded, context = report["funded"], report["context"]
     cases = funded["scenarios"]
@@ -1797,6 +1873,9 @@ def _page(report):
         style += _LOT_STYLE
     if any(case.get("action_audit") for case in cases):
         style += _ACTION_STYLE
+    if report.get("kind") == "historical_horizon_replay":
+        panels += _benchmark_chart(report)
+        style += _BENCHMARK_STYLE
     if any("first_per_issuer" in report.get(k, {}) for k in ("swing", "positional")):
         panels += _issuer_chart(report)
         style += _ISSUER_STYLE

@@ -7,9 +7,10 @@ import unittest
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest.mock import patch
 
-from stock_pick_lab import collection
+from stock_pick_lab import collection, stable_input
 from stock_pick_lab.stable_input import Snapshot, read_snapshot, verify_snapshots
 from tests.test_evidence import fixture
 
@@ -29,6 +30,49 @@ class CollectionStabilityTests(unittest.TestCase):
 
     def extend(self):
         return collection.extend_evidence(self.base, self.batch, self.dest)
+
+    def test_windows_path_and_handle_can_use_different_change_times(self):
+        def metadata(birth, change):
+            return SimpleNamespace(st_mode=self.batch.stat().st_mode, st_dev=2, st_ino=10, st_size=100,
+                                   st_mtime_ns=200, st_birthtime_ns=birth, st_ctime_ns=change)
+
+        path, handle = metadata(8, 8), metadata(8, 17)
+        with patch.object(stable_input, "_WINDOWS", True):
+            self.assertEqual(stable_input.file_identity(path), stable_input.file_identity(handle))
+            self.assertNotEqual(stable_input.file_identity(path), stable_input.file_identity(metadata(9, 8)))
+            del path.st_birthtime_ns
+            del handle.st_birthtime_ns
+            self.assertNotEqual(stable_input.file_identity(path), stable_input.file_identity(handle))
+        with patch.object(stable_input, "_WINDOWS", False):
+            self.assertNotEqual(stable_input.file_identity(metadata(8, 8)), stable_input.file_identity(metadata(8, 17)))
+
+    def test_unmodified_input_and_retry_after_prior_timestamp_change(self):
+        raw = self.batch.read_bytes()
+        before = self.batch.stat()
+        os.utime(self.batch, ns=(before.st_atime_ns, before.st_mtime_ns - 2_000_000_000))
+        data, snapshot = read_snapshot(self.batch, len(raw))
+        self.assertEqual(data, raw)
+        snapshot.check()
+        self.assertFalse(collection._publish(self.batch, raw, ()))
+
+    def test_descriptor_change_during_read_remains_invalid(self):
+        fstat = os.fstat
+        calls = 0
+
+        def changing(fd):
+            nonlocal calls
+            calls += 1
+            info = fstat(fd)
+            values = {key: getattr(info, key) for key in
+                      ("st_mode", "st_dev", "st_ino", "st_size", "st_mtime_ns", "st_ctime_ns")}
+            values["st_birthtime_ns"] = getattr(info, "st_birthtime_ns", info.st_ctime_ns)
+            values["st_ctime_ns"] += calls
+            return SimpleNamespace(**values)
+
+        with (patch.object(stable_input, "_WINDOWS", True), patch.object(os, "fstat", changing),
+              self.assertRaisesRegex(ValueError, "changed")):
+            read_snapshot(self.batch, collection._LIMIT)
+        self.assertEqual(calls, 2)
 
     def test_hashes_cover_exact_bytes_including_bom_and_trailing_whitespace(self):
         report = self.extend()
@@ -78,7 +122,7 @@ class CollectionStabilityTests(unittest.TestCase):
     def test_retry_rejects_output_removed_or_replaced_during_final_source_check(self):
         self.extend()
         original = self.dest.read_bytes()
-        for change in ("removed", "replaced", "truncated"):
+        for change in ("removed", "replaced", "rewritten", "truncated"):
             self.dest.write_bytes(original)
             checks = 0
 
@@ -88,12 +132,13 @@ class CollectionStabilityTests(unittest.TestCase):
                 if checks == 2:
                     if change == "removed":
                         self.dest.unlink()
-                    elif change == "replaced":
-                        alternate = self.root / "replacement.json"
-                        alternate.write_bytes(original[:-1] + b" ")
+                    elif change in ("replaced", "rewritten"):
                         stamp = self.dest.stat()
+                        alternate = self.dest if change == "rewritten" else self.root / "replacement.json"
+                        alternate.write_bytes(original[:-1] + b" ")
                         os.utime(alternate, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
-                        alternate.replace(self.dest)
+                        if change == "replaced":
+                            alternate.replace(self.dest)
                     else:
                         self.dest.write_bytes(original[:-1])
                 verify_snapshots(receipts)
@@ -106,7 +151,7 @@ class CollectionStabilityTests(unittest.TestCase):
                     self.assertEqual(set(self.root.iterdir()), {self.base, self.batch})
                 else:
                     self.assertEqual(set(self.root.iterdir()), {self.base, self.batch, self.dest})
-                    self.assertEqual(self.dest.read_bytes(), original[:-1] + (b" " if change == "replaced" else b""))
+                    self.assertEqual(self.dest.read_bytes(), original[:-1] + (b"" if change == "truncated" else b" "))
 
     def test_bounded_input_checks_and_rechecks(self):
         raw = b"x" * 131072

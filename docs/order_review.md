@@ -7,6 +7,13 @@ benchmark and see whether a revised return estimate changed the outcome.
 
 ## Open the order dashboard
 
+Find **How much did the forecast add?** to compare price direction and
+profit accuracy on the same sales as the prior and the always-negative
+rule. Review all four cards. They follow the original offers at normal
+and doubled costs, independent of the selected funded account. The
+[benchmark walkthrough](benchmarks.md) shows why an apparently high
+accuracy can coincide with zero correct positive calls.
+
 In the development checkout, add a [two-stage cash
 comparison](two_stage_cash.md#run-the-six-date-example) or a
 [participation comparison](participation_cash.md#compare-the-decisions)

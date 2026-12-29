@@ -966,6 +966,78 @@ class HorizonReplay(_Report):
     grading_enabled: Literal[False]
 
 
+class BenchmarkForecast(_Fields):
+    scored: int
+    abstained: int
+    correct: int
+    positive_calls: int
+    missed_positives: int
+    false_positives: int
+    correct_negatives: int
+    accuracy_pct: float | None
+    prior_accuracy_pct: float | None
+    always_negative_accuracy_pct: float | None
+    always_positive_accuracy_pct: float | None
+    balanced_accuracy_pct: float | None
+    paired_advantage_pp: float | None
+    brier: float | None
+    prior_brier: float | None
+
+
+class BenchmarkOutcomes(_Fields):
+    completed: int
+    skipped: int
+    unfilled: int
+    unresolved: int
+    unresolved_before_entry: int
+    missing_opening_session: int
+    unresolved_after_entry: int
+    unresolved_stage_unknown: int
+    before_entry_reasons: dict[str, int]
+    after_entry_reasons: dict[str, int]
+
+
+class BenchmarkVintage(_Fields):
+    complete_paths: int
+    excluded_paths: int
+    included: BenchmarkOutcomes
+    excluded: BenchmarkOutcomes
+    sales: dict
+    benchmark: dict
+    direction: BenchmarkForecast
+    profit: BenchmarkForecast
+
+
+class BenchmarkCase(_Fields):
+    horizon: Literal["swing", "positional"]
+    cost: Literal["normal", "doubled"]
+    reservations: int
+    pending: int
+    mature: int
+    outside_calendar: int
+    original: BenchmarkVintage
+    latest: BenchmarkVintage
+    first_per_issuer: dict
+
+
+class BenchmarkSummary(_Report):
+    kind: Literal["historical_benchmarks"]
+    study_id: str
+    evidence_id: str
+    reservation_set_id: str
+    synthetic: bool
+    currency: str
+    cases: list[BenchmarkCase]
+    accounts: dict | None
+    cash: dict | None
+    verified_accuracy: Literal[False]
+    verified_forward: Literal[False]
+    trading_authority: Literal[False]
+    automatic_promotion: Literal[False]
+    grading_enabled: Literal[False]
+    limitations: list[str]
+
+
 class ReleaseCount(_Fields):
     reservations: int
     mature: int

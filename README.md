@@ -29,6 +29,8 @@ Open **stocklab.html** in your browser. Switch to **Doubled costs** and check wh
 
 ### Try the development checkout
 
+**Could a forecast get seven of eight answers right and miss the only winner?** [Run the fictional benchmark](docs/benchmarks.md) to see how that happens. Compare direction and profit calls with a simple rule, inspect missing entries and exits, then check the funded account against its index. Use `stocklab replay-horizons` with `--benchmark-summary` or ask a connected agent for `review_benchmarks()`.
+
 **Can a more accurate cash forecast lead to worse picks?** The order dashboard puts forecast error beside the cash earned by the stocks each method kept. Compare 15 and 90 sessions, earlier and later dates, and normal and doubled costs. The [two-stage walkthrough](docs/two_stage_cash.md) separates the chance of buying from the cash earned after buying. The [participation study](docs/participation_cash.md) tests whether a broad market advance changes the result.
 
 These experiments require the **0.3.0.dev0 source checkout**. The v0.2.0 wheel and offline challenge above cover the published release. Keep each existing study with its original installation. From this checkout in a separate Python 3.11+ virtual environment, run the following in PowerShell with a fresh output directory.

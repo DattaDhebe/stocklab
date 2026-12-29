@@ -391,6 +391,20 @@ def serve(market: Market, forward: dict | None = None, *, history: ForecastHisto
                 """
                 return saved_cash
 
+        from .horizon_benchmark import benchmark_summary
+        benchmarks = schema.BenchmarkSummary.model_validate(benchmark_summary(horizon_replay))
+
+        @server.tool(annotations=readonly)
+        def review_benchmarks() -> schema.BenchmarkSummary:
+            """Compare the frozen direction and profit calls with simple controls at both costs.
+
+            Separate forecast accuracy from after-cost wins. Show missed positives, abstentions,
+            unresolved entries and exits, excluded paths, sample sizes and uncertainty. Check
+            original and corrected results separately. Report funded drawdown only if available.
+            Historical simulations cannot establish forward accuracy or change the picks.
+            """
+            return benchmarks
+
         @server.tool(annotations=readonly)
         def replay_horizons() -> replay_schema:
             """Inspect historical 15- and 90-session simulations, never verified forward grades.

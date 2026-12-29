@@ -292,6 +292,8 @@ def parser():
             sub.add_argument("--account-dependence", action="store_true",
                              help="With --funded-horizons, replay without each issuer and signal quarter")
             if name == "replay-horizons":
+                sub.add_argument("--benchmark-summary", action="store_true",
+                                 help="Compare direction and profit calls with baselines, sales and optional accounts")
                 sub.add_argument("--cash-summary", action="store_true",
                                  help="Show the eight historical cases for --participation-panel or --two-stage-cash")
                 sub.add_argument("--order-dashboard", type=Path, metavar="FILE.html",
@@ -590,6 +592,8 @@ def run(args):
                                              "demo": None, "as_of": args.as_of or _day(demo["last_date"])}))
     if args.command == "dashboard" and args.as_of is None:
         raise ValueError("Specify --as-of for local data")
+    if args.command == "replay-horizons" and args.benchmark_summary and args.cash_summary:
+        raise ValueError("Choose one summary per replay")
     if (args.command == "replay-horizons" and args.cash_summary
             and args.participation_panel is None and not args.two_stage_cash):
         raise ValueError("Use --cash-summary with --participation-panel or --two-stage-cash")
@@ -799,6 +803,9 @@ def run(args):
                 if args.cash_summary:
                     from .cash_replay import cash_summary
                     return cash_summary(comparison)
+                if args.benchmark_summary:
+                    from .horizon_benchmark import benchmark_summary
+                    return benchmark_summary(comparison)
                 return comparison
             if feedback_index is not None:
                 feedback_index.bind(comparison)

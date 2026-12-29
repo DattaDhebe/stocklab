@@ -2,12 +2,12 @@
 
 from decimal import Decimal
 from fractions import Fraction
-from math import ulp
+from math import nextafter, ulp
 from sys import float_info
 
 from .arithmetic import research_arithmetic
 from .economics import _GAP, _REFUSALS, _UNKNOWN, _sensitivity_bill, _Terms
-from .evidence import _clock, _day, _require
+from .evidence import _clock, _day, _require, share_factor
 from .sale_labels import _reported, _same, sale_labels
 
 _BLOCKERS = ("locked", "volume", "price_limit", "target_retry_not_yet_known")
@@ -227,6 +227,28 @@ def _grade(sale):
     return (principal[0] / (entry_high * quantity), principal[1] / (entry_low * quantity)), income
 
 
+def _level_range(value):
+    """Exact values that round to this displayed stop or target, with even ties."""
+    center = Fraction(value)
+    _require(float(value) == center, "Invalid displayed protection")
+    # The spacing below a power of two is half the spacing above it.
+    low = (Fraction(nextafter(value, 0)) + center) / 2
+    high = center + Fraction(ulp(value)) / 2
+    # At an excluded midpoint, order the lower bound immediately above
+    # that point, and the upper bound immediately below it.
+    excluded = int(float(low) != center)
+    return (low, excluded), (high, -excluded)
+
+
+def _adjusted_range(prior, value, ratio, deduction):
+    """Require one original price to explain every displayed ex-date adjustment."""
+    left, right = (((price - deduction) / ratio, side) for price, side in prior)
+    low, high = _level_range(value)
+    result = max(left, low), min(right, high)
+    _require(result[0] <= result[1], "Changed protection at ex-date")
+    return result
+
+
 def _shares(sale, purchase, exit_day, scale, income):
     """Follow protected prices at each ex-date and quantities after purchase."""
     changes = sale.get("adjustments")
@@ -234,6 +256,8 @@ def _shares(sale, purchase, exit_day, scale, income):
     previous, shares = None, sale["quantity"]
     stop, target = sale["initial_stop"], sale["initial_target"]
     _require(stop < target, "Invalid original protection")
+    if changes:
+        stops, targets = _level_range(stop), _level_range(target)
     adjustments = {}
     credits = []
     for item in changes:
@@ -247,12 +271,11 @@ def _shares(sale, purchase, exit_day, scale, income):
         _require(_same(item.get("shares_before"), before), "Inconsistent pre-action quantity")
         ratio, deduction = 1, 0
         if item.get("kind") == "split":
-            n, d = item.get("numerator"), item.get("denominator")
+            ratio = share_factor(item)
             _require(item.keys() == _ACTION | {"numerator", "denominator"}
-                     and _whole(n) and _whole(d) and n != d and (before * n) % d == 0, "Invalid split at exit")
+                     and before % ratio.denominator == 0, "Invalid split at exit")
             if before:
-                shares = before * n // d
-            ratio = Fraction(n, d)
+                shares = before * ratio.numerator // ratio.denominator
         else:
             _require(item.keys() == _ACTION | {"amount", "credit"} and item.get("kind") == "dividend"
                      and _price(item.get("amount")) and _nonnegative(item.get("credit")),
@@ -262,10 +285,8 @@ def _shares(sale, purchase, exit_day, scale, income):
             _require(_matches(item["credit"], amount * scale[0], amount * scale[1]),
                      "Dividend credit differs from entitled shares")
             credits.append(item["credit"])
-        for level, adjusted in ((stop, item["stop"]), (target, item["target"])):
-            low, high = _bounds(level)
-            _require(_matches(adjusted, (low - deduction) / ratio, (high - deduction) / ratio),
-                     "Changed protection at ex-date")
+        stops = _adjusted_range(stops, item["stop"], ratio, deduction)
+        targets = _adjusted_range(targets, item["target"], ratio, deduction)
         stop, target = item["stop"], item["target"]
         _require(_same(item.get("shares_after"), shares if before else 0), "Inconsistent post-action quantity")
         adjustments[day] = shares, stop, target
@@ -428,6 +449,22 @@ def _execution(lot, sale, period, funded, adverse):
     _require(all(_same(sale[k], lot.result[k]) for k in ("entry_day", "initial_stop", "initial_target",
                                                         "prior_volume_cap", "quantity", "adjustments")),
              "Changed original entry or adjustment record")
+    # The simulator can return a shallow copy of its result. Reconcile
+    # protection against the independent trace and original exact levels.
+    stop, target = lot.initial_levels
+    _require(_same(sale["initial_stop"], float(stop)) and _same(sale["initial_target"], float(target))
+             and len(sale["adjustments"]) == len(lot.adjustment_trace), "Changed original protection or adjustments")
+    for item, observed in zip(sale["adjustments"], lot.adjustment_trace, strict=True):
+        _require(_same(item, observed) and _date(item["date"]) in period, "Changed adjustment evidence")
+        if item["kind"] == "split":
+            ratio = Fraction(item["numerator"], item["denominator"])
+            stop, target = stop / ratio, target / ratio
+        else:
+            amount = Fraction(str(item["amount"]))
+            stop, target = stop - amount, target - amount
+        _require(_same(item["stop"], float(stop)) and _same(item["target"], float(target)),
+                 "Changed adjusted protection")
+    _require(lot.stop == stop and lot.target == target, "Changed final protection")
     attempts = sale["attempts"]
     index = period.index(end) + 1
     _require(len(attempts) == len(lot.execution_trace) <= index

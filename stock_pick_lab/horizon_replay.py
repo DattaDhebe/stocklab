@@ -13,6 +13,7 @@ from .economics import _bar_at, _decimal, _mature_sessions, _terms
 from .evidence import EvidenceMarket, _label, _require
 from .forecasts import _reservation_set_id
 from .history import ForecastHistory
+from .horizon_benchmark import OutcomeEvidence
 from .horizon_coverage import session_coverage, window_views
 from .horizon_funding import FundingOptions, compare_accounts
 from .horizon_metrics import summarize
@@ -61,6 +62,7 @@ class _Vintage:
         self.gap_sessions = 0
         self.session_reasons = Counter()
         self.excluded = {name: Counter() for name in _COSTS}
+        self.evidence = {cost: {key: OutcomeEvidence() for key in ("included", "excluded")} for cost in _COSTS}
         self.observations = {name: [] for name in _COSTS}
 
     def include(self, forecast, result):
@@ -72,6 +74,7 @@ class _Vintage:
                 self.session_reasons.update(gap["reasons"])
         for name in _COSTS:
             sale = result[name]
+            self.evidence[name]["included" if complete else "excluded"].add(sale)
             if complete:
                 self.observations[name].append((forecast, sale, result["benchmark"][name]))
             else:
@@ -87,6 +90,7 @@ class _Vintage:
                 "kept": summarize([obs for obs in observations if obs[0]["judgment"] == "kept"]),
                 "excluded_states": dict(self.excluded[name]),
                 "excluded_completed": self.excluded[name]["completed"],
+                "outcome_evidence": {key: row.report() for key, row in self.evidence[name].items()},
             }
         return result
 

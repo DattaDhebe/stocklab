@@ -437,6 +437,24 @@ the [paired ranking report](paired_orders.md) to ask
 > unresolved orders and explain which differences can still be calculated.
 > Compare the original and doubled costs on the same names.
 
+### Compare forecasts with benchmarks
+
+In the development checkout, `serve --horizon-replay` exposes
+`review_benchmarks()` alongside `replay_horizons()`. Both use the same
+startup book and evidence. The [fictional benchmark](benchmarks.md)
+shows how to build the inputs. Add `--funded-horizons` at startup to
+include the original funded account for every scenario.
+
+> Compare the direction and after-cost profit forecasts with the prior
+> and the always-negative rule. How many winners did each model miss?
+> Show the win rate for completed sales, the interval, missing opening
+> evidence, unknown exits and excluded paths. Did the funded account
+> beat its index? Did it make money?
+
+Check `scored`, `abstained` and `positive_calls` before using a percentage.
+If the model made no positive calls, its precision is undefined. Keep
+the original and corrected views separate.
+
 ### Review cash forecasts
 
 The development checkout offers two historical comparisons. Pick one at

@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 572" width="1120" height="572" role="img" aria-labelledby="normal-title normal-desc" font-family="Segoe UI, Arial, sans-serif">
 <title id="normal-title">StockLab · Cumulative net return</title>
-<desc id="normal-desc">SYNTHETIC DEMO. XNAS   /   INDEX:DEMO_US   /   Window end 2025-12-31. Cumulative net return. 50 five-session windows. 57 profitable out of 96 completed. Simulated results only.</desc>
+<desc id="normal-desc">SYNTHETIC DEMO. XNAS   /   INDEX:DEMO_US   /   Window end 2025-12-31. Cumulative net return. 50 five-session windows. 57 profitable out of 96 completed. 96 selected, 0 unfilled, 0 skipped, 0 unresolved before entry, 0 unresolved after entry. 6 dates without picks. Simulated results only.</desc>
 <defs><linearGradient id="normal-glow" x1="0" x2="0" y1="0" y2="1"><stop stop-color="#3ad6b3" stop-opacity=".21"/><stop offset="1" stop-color="#3ad6b3" stop-opacity="0"/></linearGradient></defs>
 <rect width="1120" height="572" rx="22" fill="#0e2036"/>
 <path d="M46 64V53M57 64V44M68 64V34" stroke="#50e2bd" stroke-width="7" stroke-linecap="round"/>

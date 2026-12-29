@@ -1,0 +1,130 @@
+# Did the forecast beat a simple rule?
+
+A model can identify most losing trades and miss every winner. StockLab
+compares each forecast with a fixed prior and a rule that always predicts
+a negative outcome. It reports the money earned by completed sales and
+the drawdown of a funded account separately.
+
+This walkthrough uses the development checkout and **fictional** US data.
+It illustrates how to read a report. It provides no evidence of real
+stock-picking accuracy.
+
+## Run a benchmark
+
+In a fresh Python 3.11+ virtual environment, run
+`python -m pip install ".[mcp]"` from the checkout. In PowerShell, choose
+a directory where `benchmark-demo` does not exist.
+
+```powershell
+$d = stocklab demo --market us --format horizon-replay --output benchmark-demo | ConvertFrom-Json
+$inputs = @(
+  "--evidence", $d.evidence, "--as-of", $d.as_of, "--selector", "full",
+  "--book", $d.book, "--study-id", $d.study_id, "--funded-horizons"
+)
+$b = stocklab replay-horizons @inputs --benchmark-summary --order-dashboard benchmark-demo/orders.html | ConvertFrom-Json
+$b.cases | Format-Table horizon, cost, reservations, mature, pending, outside_calendar
+$sample = $b.cases[0].original
+$sample.included
+$sample.profit
+$sample.sales
+$b.accounts.cases | Format-Table horizon, costs, complete, completed, wins, return_pct, max_drawdown_pct, benchmark_return_pct
+```
+
+Open **benchmark-demo/orders.html** and scroll to **How much did the
+forecast add?** Each chart uses a 0–100% scale. The bars compare answers
+to the same question on the same scored sales. The account controls
+above the section change the funded account view. The four forecast
+cards always show the original offers.
+
+## Read the example
+
+For the fictional 15-session window at normal costs, the original
+shortlist contains 12 offers. Four go unfilled. Eight complete.
+
+| Question | What the example shows |
+| --- | --- |
+| Did the model predict profit correctly? | Seven of eight answers were correct. The model predicted no profit eight times, matching the always-negative rule. |
+| How many profitable sales did the model identify? | Zero. It missed the one profitable sale. Recall is zero. Precision is undefined because there were no positive calls. |
+| How often did a sale actually make money? | One of eight completed sales earned a strictly positive net gain. The 95% Wilson interval is wide, about 2% to 47%. |
+| Was the sale price higher than the entry? | The direction model predicted eight rises. Only one occurred. This question excludes the effect of fees on profit. |
+| Did the funded account make money? | The original account completed three sales and lost about 148 USD. Its return still exceeded the index over that account window. |
+
+The two groups of sales differ because a funded account has a shared
+cash balance and position limits. Use `accounts.cases` for account return,
+maximum drawdown and the index over the same window. A missing account
+return stays blank even if some sales have settled. Without
+`--funded-horizons`, `accounts` is null.
+
+## Check the denominator
+
+Each case covers one horizon (15 or 90 sessions) and one cost schedule
+(normal or doubled). Check these counts before comparing percentages.
+
+1. **Signal dates.** Start with `planned_dates`, `elapsed_dates` and
+   `recorded_dates`. Check `missed_dates`, `open_dates`, `empty_dates` and
+   `dates_with_gaps`. An empty recorded shortlist is a valid decision.
+2. **Offers.** `reservations` equals `mature` plus `pending` plus
+   `outside_calendar`. Maturity requires the entire scheduled window
+   to have elapsed, even when a trade exited early.
+3. **Price paths.** For each evidence version, `complete_paths` plus
+   `excluded_paths` equals `mature`. Read `included` and `excluded` separately.
+   A sale before a later gap can appear under `excluded.completed`.
+   Only completed sales on complete paths enter the observed win rate.
+4. **Outcomes.** Within either group, sum `completed`, `unfilled`, `skipped`
+   and `unresolved`. Unresolved offers split into `unresolved_before_entry`
+   and `unresolved_after_entry` for simulated orders. A statistical row
+   without execution fields stays in `unresolved_stage_unknown`.
+   A missing or unusable opening session
+   contributes to `missing_opening_session`, a subset of the first count.
+   Check the reason maps for other causes such as missing cost evidence.
+   An unknown opening cannot establish a refusal or a zero return.
+5. **Scored forecasts.** Each of `direction` and `profit` has its own
+   `scored` and `abstained` counts. Check `unresolved_predictions` and
+   `accuracy_bounds_pct` for sensitivity to the unresolved predictions on
+   included paths. The bounds leave excluded paths and pending dates out.
+
+`original` reconstructs what was available at each scheduled end.
+`latest` uses corrections available by the requested cutoff. Compare
+`coverage_gained` and `coverage_lost` before attributing any change to
+the model. `first_per_issuer` omits repeated offers through each original
+holding window. Overlap can make conventional win intervals too narrow.
+
+## Understand the controls
+
+- The prior uses the frozen baseline probability. Both it and the
+  original forecast make a positive call at 0.5 or above. The constant
+  controls predict the same answer on every scored sale.
+- `paired_advantage_pp` is the model's accuracy minus the always-negative
+  accuracy, in percentage points. `balanced_accuracy_pct` weights the
+  positive and negative classes equally and requires both to occur.
+  `precision` and `recall` are fractions between zero and one.
+- `brier` measures mean squared probability error. Compare it with
+  `prior_brier` on the same scored observations. Lower is better.
+- `benchmark` compares independent sales with the configured index on
+  matched windows. Check `matched` and `unmatched`. Use the separate
+  [five-session dashboard](dashboard.md) to compare ranking with the
+  eligible pool, or [check the ranking review](rank_review.md) for a
+  uniform-selection control.
+- With [two-stage](two_stage_cash.md) or [participation](participation_cash.md)
+  settings, `cash.cases` reports date-weighted forecast errors and paired
+  cash changes. A known refusal earns zero cash in that study. Use
+  `--cash-summary` in a separate run for the complete decision checks.
+
+## Ask an agent
+
+Configure [the local MCP server](agents.md) with `serve --horizon-replay`
+and the same arguments in `$inputs`. The read-only tool
+`review_benchmarks()` returns the same summary. Use `replay_horizons()`
+for order detail. Match `study_id`, `reservation_set_id` and `evidence_id`
+before joining the reports. Match `accounts.comparison_id` for a funded
+comparison and `cash.review_id` for a cash study.
+
+> For both cost schedules, did the profit forecasts identify any winners
+> that the always-negative rule missed? Show missed winners and false
+> positives. Compare original and corrected coverage. Give the completed
+> sales, net wins, interval and index comparison. Separately report each
+> funded account's return and drawdown. Flag any missing evidence.
+
+Historical comparisons do not validate a model for live use. For
+prospective evaluation, [register the schedule](study.md) and preserve
+the original inputs and decisions before outcomes arrive.

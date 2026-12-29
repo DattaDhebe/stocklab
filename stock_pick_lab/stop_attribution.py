@@ -3,8 +3,7 @@
 from collections import defaultdict
 from decimal import Decimal
 
-from .arithmetic import research_arithmetic
-from .economics import _check_fill, _common_horizon, _Portfolio
+from .economics import _cash_arithmetic, _check_fill, _common_horizon, _Portfolio
 from .evidence import _require
 from .funding import _reconcile_windows
 from .profit_metrics import _read, _value
@@ -95,7 +94,7 @@ def _bridge(before, after, cash_difference):
     return report
 
 
-@research_arithmetic()
+@_cash_arithmetic()
 def attribute_accounts(baseline: _Portfolio, alternative: _Portfolio, baseline_sales, alternative_sales) -> dict:
     """Match completed simulations by original signal, listing and issuer, independent of model scores."""
     horizon = _common_horizon(baseline, alternative, ("baseline", "alternative"))

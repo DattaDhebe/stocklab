@@ -757,7 +757,10 @@ class AgentIntegrationTests(unittest.IsolatedAsyncioTestCase):
         async with stdio_client(params) as streams, ClientSession(*streams) as client:
             await client.initialize()
             tools = (await client.list_tools()).tools
-            self.assertEqual(len(tools), 12)
+            self.assertEqual(len(tools), 13)
+            benchmarks = next(t for t in tools if t.name == "review_benchmarks")
+            self.assertTrue(benchmarks.annotations.readOnlyHint)
+            self.assertEqual(benchmarks.inputSchema["properties"], {})
             reactions = next(t for t in tools if t.name == "review_reactions")
             self.assertTrue(reactions.annotations.readOnlyHint)
             self.assertFalse(reactions.annotations.openWorldHint)

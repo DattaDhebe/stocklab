@@ -6,6 +6,13 @@ file of simulated long positions. Each lot has one purchase and at most
 one sale of the whole holding. The review reads the files without changing
 them. It cannot place orders or verify that a fill actually occurred.
 
+In the development checkout, even a position without a visible exit
+needs valid corporate-action evidence for the purchase session. Missing
+or stale coverage can produce `actions_unknown`. An unsupported purchase-day
+bonus produces `unsupported_action`. A later notice stays outside an
+earlier cutoff. For the separate historical simulator, see how StockLab
+[checks adjusted stops and targets](horizons.md#when-displayed-prices-tie).
+
 ## Try the UK example
 
 Run these commands in a new directory.

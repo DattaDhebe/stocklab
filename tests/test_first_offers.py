@@ -40,6 +40,9 @@ class FirstOffersTests(unittest.TestCase):
             if selected:
                 first.include({"original": original, "latest": original, "forecast": FORECAST}, decision)
         self.assertEqual(walk.report()["normal"]["completed"], 2)
+        evidence = first.report()["original"]["doubled"]["outcome_evidence"]["included"]
+        self.assertEqual(evidence["unresolved_stage_unknown"], 1)
+        self.assertEqual(evidence["unresolved_before_entry"] + evidence["unresolved_after_entry"], 0)
         subset = first.report()["walk_forward"]
         self.assertEqual(subset["mature_forecasts"], {"adjusted": 1})
         self.assertEqual(subset["by_signal_year"]["2022"]["normal"], subset["normal"])
