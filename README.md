@@ -1,14 +1,29 @@
-<h1 id="stocklab"><img src="./docs/assets/stocklab-logo.svg" width="34" height="34" alt=""> StockLab</h1>
+# StockLab
 
 **Free, open-source stock research for people and AI agents.** See which stocks passed the screen, what changed since the last forecast and how the picks compared with a benchmark after costs. Runs locally with Python 3.11+. MIT licensed. No account or broker connection required.
 
-[**Try the challenge in English →**](https://dattadhebe.github.io/stocklab/) · [**Probar el reto en español →**](https://dattadhebe.github.io/stocklab/es/)
+[**▶ Get the animated sector replay**](docs/sectors.html) · [**Try the benchmark challenge**](https://dattadhebe.github.io/stocklab/) · [**Probar el reto en español**](https://dattadhebe.github.io/stocklab/es/)
 
-Do the three highest-ranked stocks still beat the full group when trading costs double? Compare two simulations using fictional prices. Solve three questions to download a result card or copy a summary with a link. Everything runs in your browser, with no sign-in or installation.
+### Which sectors led before the signal?
+
+Watch Materials, Technology and Utilities move ahead of or behind the benchmark across six fictional dates. Switch between the US, UK, India and Japan without losing your place.
+
+On GitHub, open [**sectors.html**](docs/sectors.html), choose **Download raw file** and open the saved file in your browser. It runs offline. If you use reduced motion, press **Play** to start.
+
+**Try the US on August 22.** A striped bar marks a late Materials price. Jump to **August 27** and Technology reads **0.00 pp**. Its return matched the benchmark exactly. [Explore all six dates and the two data gaps](docs/dashboard.md#play-the-sector-replay).
+
+### Did the top three still beat the full group when costs doubled?
+
+Yes, in the [fictional US challenge](https://dattadhebe.github.io/stocklab/). The top three earned a higher total return over 50 five-session windows even though a smaller share of their trades made money.
+
+| Round-trip cost | Top three return | Eligible group return | Profitable top three trades | Profitable group trades |
+| --- | ---: | ---: | ---: | ---: |
+| 0.20% | +13.97% | +11.69% | 57 of 96 | 67 of 110 |
+| 0.40% | +6.93% | +4.79% | 52 of 96 | 61 of 110 |
+
+The replay and challenge use separate fictional examples. Neither establishes real-world accuracy. [Read the benchmark results](docs/dashboard.md#read-the-comparison).
 
 [Connect an agent](docs/agents.md) · [Compare stock picks](docs/picks.md) · [Import prices](docs/data.md) · [Dated evidence](docs/evidence.md) · [Screening rules](docs/method.md) · [Compare strategies](docs/economics.md) · [MIT license](LICENSE)
-
-[![StockLab benchmark demo showing simulated top-three, eligible pool and index returns, drawdown and completed trades on fictional prices](docs/assets/benchmark.svg)](docs/dashboard.md)
 
 ### Open your first dashboard
 
@@ -25,7 +40,25 @@ Open **stocklab.html** in your browser. Switch to **Doubled costs** and check wh
 
 ### How it works
 
-![Dated inputs flow through validation and ranking. StockLab freezes predictions before simulating entries and exits. Completed results inform later experiments. Missing outcomes stay ungraded.](docs/assets/how-stocklab-works.svg)
+StockLab checks what was available on the signal date, saves the picks and evaluates them after the holding period. Missing outcomes stay ungraded.
+
+```mermaid
+flowchart LR
+    A("Check dated inputs") a@--> B("Rank and save picks")
+    B b@--> C("Simulate entry and exit")
+    C c@--> D("Compare after costs")
+    C d@--> E("Keep gaps ungraded")
+    a@{ animation: slow }
+    b@{ animation: slow }
+    c@{ animation: slow }
+    d@{ animation: slow }
+    classDef process fill:#13364a,color:#e7f7ff,stroke:#63b8eb
+    classDef complete fill:#094f45,color:#e5fff5,stroke:#55dab2
+    classDef gap fill:#493425,color:#fff2dd,stroke:#ffbc70
+    class A,B,C process
+    class D complete
+    class E gap
+```
 
 ### Ask an agent
 

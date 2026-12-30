@@ -1,0 +1,228 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>StockLab · Before the signal</title>
+<style>
+:root{color-scheme:dark;--bg:#0b1120;--ink:#f3f5ff;--soft:#c0c8de;--rule:#354462;
+  --mint:#69ebca;--peach:#ffb18d;--lavender:#beaaff}
+*{box-sizing:border-box}
+body{margin:0;background:radial-gradient(ellipse at 70% 0,#222848,transparent 65%),var(--bg);min-height:100vh;
+  color:var(--ink);font:16px/1.45 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main{width:min(946px,100% - 36px);margin:auto;padding:clamp(16px,4vh,42px) 0 24px}
+header,.row,nav,.player,.base{display:flex;align-items:center;flex-wrap:wrap;gap:10px}
+header,.row{justify-content:space-between}
+.brand{display:flex;align-items:center;gap:8px;font-size:21px;letter-spacing:-.04em}
+.logo{display:flex;align-items:end;gap:3px;height:21px;transform:skew(-14deg)}
+.logo i{width:5px;height:43%;background:var(--mint)}.logo i+i{height:100%}.logo i+i+i{height:70%}
+.eyebrow{font-weight:650;letter-spacing:.1em;text-transform:uppercase;font-size:12px;color:var(--lavender)}
+h1,h2,p{margin:0}
+h1{font-size:clamp(29px,4.6vw,46px);letter-spacing:-.045em;line-height:1.1;margin:24px 0 10px}
+p,footer,.base,.scale,output{color:var(--soft)}
+nav{margin:20px 0 12px;gap:6px}
+button{font:650 14px system-ui;color:var(--ink);background:transparent;border:1px solid var(--rule);
+  border-radius:10px;padding:6px 16px;cursor:pointer;min-height:44px}
+button:hover,button[aria-pressed=true]{background:#333453;border-color:var(--lavender)}
+button[aria-pressed=true]{box-shadow:inset 0 -3px var(--lavender)}
+:focus-visible{outline:3px solid var(--peach);outline-offset:2px}
+section{padding:clamp(13px,3vw,26px);border:1px solid var(--rule);border-radius:20px;
+  background:linear-gradient(130deg,#1c2842,#131a2e)}
+h2{font-size:clamp(19px,3vw,24px);letter-spacing:-.03em}
+#group{color:var(--lavender);font-weight:650}
+.base{margin:7px 0 22px;font-size:14px;gap:5px 22px}
+.base b{color:var(--ink)}
+.scale,.series{display:grid;grid-template-columns:118px minmax(0,1fr) 85px;gap:14px;align-items:center}
+.scale{font-size:13px}
+.axis{display:flex;justify-content:space-between}
+.series{min-height:58px;border-bottom:1px solid #ffffff12;font-weight:600}
+.series strong,.scale>span{text-align:right}
+.track{height:26px;position:relative;background:linear-gradient(90deg,transparent 49.8%,#8094b4 49.8% 50.2%,transparent 50.2%),
+  repeating-linear-gradient(90deg,#b7c0f432 0 1px,transparent 1px 16.66667%),#0d1529;overflow:hidden;border-radius:4px}
+.bar{position:absolute;inset:4px auto 4px 50%;width:50%;border-radius:3px;transform-origin:left;transform:scaleX(0);
+  background:var(--mint)}
+.behind .bar{background:var(--peach)}
+.ahead strong{color:var(--mint)}
+.behind strong,.gap strong{color:var(--peach)}
+.gap .track{background:repeating-linear-gradient(125deg,#553831 0 5px,#392937 5px 10px)}
+.gap .bar{visibility:hidden}
+#explain{margin:14px 0;min-height:3em;font-size:15px}
+#count{font-weight:650;color:var(--ink)}
+.player{gap:15px;margin:14px 0 0}
+#play{background:var(--mint);color:#11312d;border:0;min-width:95px}
+input{accent-color:var(--mint);min-height:44px;flex:1;min-width:30px;cursor:pointer;margin:0}
+output{font-size:14px}
+#dates{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:6px}
+#dates button{padding:6px 0;display:grid;gap:5px;place-items:center;font-variant-numeric:tabular-nums}
+#dates button span{font-weight:500;color:var(--soft);font-size:12px}
+#dates button[aria-current=true]{background:#303b57;border-color:var(--mint);box-shadow:inset 0 -3px var(--mint)}
+#dates button[data-gap=true] span{color:#ffcfac}
+footer{font-size:14px;margin:18px 0 0}
+#alert{color:var(--peach)}
+@media(prefers-reduced-motion:no-preference){
+  .bar{transition:transform .65s cubic-bezier(.18,.72,.3,1),background-color .55s;transition-delay:var(--wait)}
+  #dates button{transition:background-color .3s,box-shadow .3s}
+}
+@media(max-width:600px){
+  main{width:calc(100% - 20px)}
+  nav button{flex:1;padding:5px 3px}
+  .row{gap:3px}
+  .scale,.series{grid-template-columns:minmax(0,1fr) auto;font-size:14px;gap:5px}
+  .scale{grid-template-columns:1fr}
+  .scale>span,.scale>b{display:none}
+  .track{grid-column:1/-1;grid-row:2;height:20px}
+  .bar{inset-block:3px}
+  .series{padding:9px 0}
+  .base{margin-bottom:12px}
+  .axis{font-size:12px}
+  .player{gap:8px}
+  #play{min-width:74px;padding:5px}
+  #dates{gap:4px}
+  #dates button{font-size:13px}
+  #dates button span{font-size:11px}
+  #explain{min-height:5.8em;font-size:14px}
+}
+</style>
+</head>
+<body>
+<main>
+<header><strong class="brand"><span class="logo" aria-hidden="true"><i></i><i></i><i></i></span>StockLab</strong>
+<span class="eyebrow">Fictional market replay</span></header>
+<h1>Which sectors led the benchmark?</h1>
+<p>Follow six August 2025 signals. Each bar compares a sector with the benchmark over the previous 20 sessions, in percentage points.</p>
+<nav aria-label="Fictional market">
+<button data-market="us" aria-pressed="true">US</button>
+<button data-market="uk" aria-pressed="false">UK</button>
+<button data-market="india" aria-pressed="false">India</button>
+<button data-market="japan" aria-pressed="false">Japan</button>
+</nav>
+<section aria-labelledby="signal">
+<div class="row"><h2 id="signal"></h2><span id="group"></span></div>
+<div class="base"><span>Data through <b id="cutoff"></b></span><span>Benchmark <b id="benchmark"></b></span>
+<span>Second index <b id="market"></b></span></div>
+<div class="scale"><b>Sector</b><div class="axis"><span>−3 pp</span><span>0</span><span>+3 pp</span></div><span>Gap</span></div>
+<div id="chart"></div>
+<p id="explain"><span id="note"></span> <span id="count"></span></p>
+<div id="dates" role="group" aria-label="Choose a signal date"></div>
+<div class="player">
+<button id="play" disabled>Play</button>
+<input id="step" type="range" min="1" max="6" value="1" aria-label="Signal date" disabled>
+<output id="position" for="step"></output>
+</div>
+</section>
+<footer>One vote per sector index. The two market indices and all sector histories need 21 consecutive closes.
+A late price can help the next decision. It cannot rewrite an earlier one. These observations never change the picks or establish profitability.</footer>
+<p role="alert" id="alert"></p>
+<noscript>Enable JavaScript to play this offline example.</noscript>
+</main>
+<script id="sector-data" type="application/json">{"us":[{"date":"2025-08-20","as_of":"2025-08-19","group":"more_led","benchmark":0.007329500879087667,"market":1.0911074740861975,"sectors":[2.1001539195184606,-0.6000439770052609,1.2000879540105627],"orders":2},{"date":"2025-08-21","as_of":"2025-08-20","group":"more_lagged","benchmark":-0.831491336892057,"market":1.0905125408942202,"sectors":[0.7933480693048636,-1.3883591212835111,-0.34708978032086885],"orders":2},{"date":"2025-08-22","as_of":"2025-08-21","group":"market_only","benchmark":-1.3989799876013196,"market":-0.8174386920980926,"sectors":[null,1.5776163201983788,-0.7888081600991894],"orders":2},{"date":"2025-08-25","as_of":"2025-08-22","group":"more_lagged","benchmark":-0.4439988864047379,"market":-0.8169934640522876,"sectors":[-1.6924520189311194,-0.8960040100223574,0.44800200501116516],"orders":2},{"date":"2025-08-26","as_of":"2025-08-25","group":"unavailable","benchmark":-0.9948990553673611,"market":null,"sectors":[1.386071413224857,2.277117321726542,-0.5940306056677959],"orders":2},{"date":"2025-08-27","as_of":"2025-08-26","group":"more_lagged","benchmark":-0.5509227107658029,"market":1.088139281828074,"sectors":[-0.7955926183138736,0.0,-2.3867778549416205],"orders":2}],"uk":[{"date":"2025-08-20","as_of":"2025-08-19","group":"more_led","benchmark":-0.3242049302921131,"market":1.0911074740861975,"sectors":[2.0931916964638475,-0.5980547704182473,1.1961095408364946],"orders":1},{"date":"2025-08-21","as_of":"2025-08-20","group":"more_lagged","benchmark":-1.8535495420039614,"market":1.0905125408942202,"sectors":[0.7851716036639593,-1.3740503064119445,-0.3435125766029861],"orders":2},{"date":"2025-08-22","as_of":"2025-08-21","group":"market_only","benchmark":-0.2887254857842299,"market":-0.8174386920980926,"sectors":[null,1.5953803922274523,-0.7976901961137262],"orders":2},{"date":"2025-08-25","as_of":"2025-08-22","group":"more_lagged","benchmark":-0.05942081623537321,"market":-0.8169934640522876,"sectors":[-1.6989898461239987,-0.8994652126538817,0.4497326063269273],"orders":1},{"date":"2025-08-26","as_of":"2025-08-25","group":"unavailable","benchmark":-1.4560477314871827,"market":null,"sectors":[1.3796153317591706,2.266510902175777,-0.5912637136110769],"orders":2},{"date":"2025-08-27","as_of":"2025-08-26","group":"more_lagged","benchmark":-0.05075223183727583,"market":1.088139281828074,"sectors":[-0.7995939821452928,0.0,-2.3987819464359053],"orders":1}],"japan":[{"date":"2025-08-20","as_of":"2025-08-19","group":"more_led","benchmark":-0.42299329133996405,"market":1.0911074740861975,"sectors":[2.0911171408818516,-0.5974620402519603,1.1949240805039205],"orders":0},{"date":"2025-08-21","as_of":"2025-08-20","group":"more_lagged","benchmark":0.17323087123579506,"market":1.0905125408942202,"sectors":[0.8013858469698864,-1.4024252321973012,-0.3506063080493253],"orders":0},{"date":"2025-08-22","as_of":"2025-08-21","group":"market_only","benchmark":0.3494253204640642,"market":-0.8174386920980926,"sectors":[null,1.605590805127425,-0.8027954025637125],"orders":0},{"date":"2025-08-25","as_of":"2025-08-22","group":"more_lagged","benchmark":0.659133625099722,"market":-0.8169934640522876,"sectors":[-1.7112052716266952,-0.9059322026258975,0.45296610131293075],"orders":0},{"date":"2025-08-26","as_of":"2025-08-25","group":"unavailable","benchmark":-0.0876632394751045,"market":null,"sectors":[1.3987727146473485,2.2979837454920724,-0.5994740205631494],"orders":0},{"date":"2025-08-27","as_of":"2025-08-26","group":"more_lagged","benchmark":0.30949978167877246,"market":1.088139281828074,"sectors":[-0.8024759982534393,0.0,-2.407427994760304],"orders":0}],"india":[{"date":"2025-08-20","as_of":"2025-08-19","group":"more_led","benchmark":1.2887293243894034,"market":1.0911074740861975,"sectors":[2.1270633158121592,-0.6077323759463501,1.2154647518926638],"orders":1},{"date":"2025-08-21","as_of":"2025-08-20","group":"more_lagged","benchmark":1.6257285189715154,"market":1.0905125408942202,"sectors":[0.8130058281517721,-1.4227601992656147,-0.3556900498164003],"orders":2},{"date":"2025-08-22","as_of":"2025-08-21","group":"market_only","benchmark":0.6008623853877827,"market":-0.8174386920980926,"sectors":[null,1.6096137981662044,-0.8048068990831022],"orders":1},{"date":"2025-08-25","as_of":"2025-08-22","group":"more_lagged","benchmark":0.4403885845290399,"market":-0.8169934640522876,"sectors":[-1.7074866059370026,-0.9039634972607749,0.45198174863036267],"orders":2},{"date":"2025-08-26","as_of":"2025-08-25","group":"unavailable","benchmark":-0.24507595552592218,"market":null,"sectors":[1.396568936622637,2.294363253022886,-0.5985295442668535],"orders":3},{"date":"2025-08-27","as_of":"2025-08-26","group":"more_lagged","benchmark":-1.6224545895975098,"market":1.088139281828074,"sectors":[-0.7870203632832199,0.0,-2.3610610898496733],"orders":3}]}</script>
+<script>
+"use strict";
+const $ = key => document.getElementById(key);
+const reduced = matchMedia("(prefers-reduced-motion: reduce)");
+const data = JSON.parse($("sector-data").textContent);
+const names = ["Materials", "Technology", "Utilities"];
+const markets = Array.from(document.querySelectorAll("button[data-market]"));
+const labels = {
+  more_led:["More sectors led","Led","More sector indices gained ground against the benchmark than lost ground."],
+  more_lagged:["More sectors lagged","Lagged","More sector indices fell behind the benchmark than moved ahead."],
+  balanced:["Even split","Even","The same number of sectors led and lagged."],
+  market_only:["Sector history incomplete","Gap","One sector close arrived late. The other sectors are visible, but the group has no vote."],
+  unavailable:["Second index unavailable","Gap","The second market index arrived late. This date stays separate even with three sector returns."]
+};
+let market = "us", index = 0, timer = null;
+const play = $("play"), step = $("step");
+function add(parent,tag,text,cls="") {
+  const element = document.createElement(tag);
+  element.textContent = text;
+  element.className = cls;
+  parent.append(element);
+  return element;
+}
+const bars = names.map((name,i) => {
+  const row = add($("chart"),"div","","series");
+  add(row,"span",name);
+  const track = add(row,"div","","track");
+  track.setAttribute("aria-hidden","true");
+  const bar = add(track,"div","","bar");
+  bar.style.setProperty("--wait",i*70+"ms");
+  return {row,bar,value:add(row,"strong","")};
+});
+const dates = Array.from({length:6},(_,i) => {
+  const button = add($("dates"),"button","");
+  button.addEventListener("click",() => { stop(); index=i; draw(); });
+  return {button,day:add(button,"b",""),group:add(button,"span","")};
+});
+function format(v,unit) {
+  if (v === null) return "Missing";
+  return (v>0 ? "+" : v<0 ? "−" : "") + Math.abs(v).toFixed(2) + unit;
+}
+function draw() {
+  const frames = data[market], current = frames[index];
+  $("signal").textContent = "Signal · August " + current.date.slice(-2);
+  $("cutoff").textContent = current.as_of;
+  $("benchmark").textContent = format(current.benchmark,"%");
+  $("market").textContent = format(current.market,"%");
+  $("group").textContent = labels[current.group][0];
+  $("note").textContent = labels[current.group][2];
+  $("count").textContent = current.orders === 0 ? "No orders sized at both costs."
+    : current.orders + (current.orders === 1 ? " order" : " orders") + " sized at both costs.";
+  bars.forEach(({row,bar,value},i) => {
+    const n = current.sectors[i];
+    row.className = "series " + (n===null ? "gap" : n<0 ? "behind" : n>0 ? "ahead" : "tied");
+    bar.style.transform = "scaleX(" + (n===null ? 0 : n/3) + ")";
+    value.textContent = format(n," pp");
+  });
+  dates.forEach(({button,day,group},i) => {
+    const frame=frames[i];
+    button.setAttribute("aria-current",String(i===index));
+    button.setAttribute("aria-label",frame.date + " · " + labels[frame.group][0]);
+    button.dataset.gap=String(labels[frame.group][1]==="Gap");
+    day.textContent=frame.date.slice(-2);
+    group.textContent=labels[frame.group][1];
+  });
+  step.value=index+1;
+  step.setAttribute("aria-valuetext",current.date);
+  $("position").textContent=(index+1)+" / 6";
+  play.textContent=timer!==null ? "Pause" : index===5 ? "Replay" : "Play";
+}
+function stop() {
+  clearInterval(timer);
+  timer=null;
+  play.textContent=index===5 ? "Replay" : "Play";
+}
+function start() {
+  if (timer!==null) return;
+  if (index===5) index=0;
+  timer=setInterval(() => {
+    index++;
+    if (index===5) stop();
+    draw();
+  },2300);
+  draw();
+}
+try {
+  for (const button of markets) {
+    const samples=data[button.dataset.market];
+    if (samples.length!==6 || !samples.every(s => Object.hasOwn(labels,s.group) && s.as_of<s.date
+        && s.sectors.length===3 && s.sectors.every(v=>v===null || (Number.isFinite(v) && Math.abs(v)<=3)))) throw Error();
+    button.addEventListener("click",() => {
+      market=button.dataset.market;
+      markets.forEach(b=>b.setAttribute("aria-pressed",String(b===button)));
+      draw();
+    });
+  }
+  play.disabled=step.disabled=false;
+  step.addEventListener("input",()=>{stop(); index=Number(step.value)-1; draw();});
+  play.addEventListener("click",()=>timer===null ? start() : stop());
+  document.addEventListener("visibilitychange",()=>{if(document.hidden)stop();});
+  reduced.addEventListener("change",()=>{if(reduced.matches)stop();});
+  if (reduced.matches || document.hidden) draw();
+  else start();
+} catch {
+  $("alert").textContent="Could not load the fictional sample. Open a fresh copy.";
+}
+</script>
+</body>
+</html>
