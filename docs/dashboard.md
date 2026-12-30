@@ -1,6 +1,38 @@
 # Compare a stock screen with its benchmark
 
-Use the [installation instructions](../README.md#open-your-first-dashboard) and a new output path.
+## Play the sector replay
+
+Open [sectors.html](sectors.html) in a browser. On GitHub, select **Download raw file** first,
+then open the saved file. The replay includes all four fictional markets and runs offline
+with JavaScript enabled. You can use it without installing StockLab.
+
+1. Choose **US**, **UK**, **India** or **Japan**. Switching markets keeps the selected date.
+2. Press **Pause** to inspect a signal. Select a date or focus the slider and use the arrow keys.
+3. Press **Play** to continue or **Replay** to start over. With reduced motion enabled, the replay starts paused and the bars update without sliding.
+
+Each bar shows the sector's 20-session return minus the benchmark's return in percentage
+points (pp). Both returns use 21 consecutive closes ending on the **Data through** date,
+before the signal. Bars extend right for a lead and left for a lag.
+
+| US signal in August 2025 | What to watch |
+| --- | --- |
+| 20 | Materials led by 2.10 pp and Utilities by 1.20 pp. Technology lagged by 0.60 pp. Two of three sectors led. |
+| 22 | The striped Materials bar means its close arrived late. The other two bars stay visible. |
+| 26 | All three bars have values, but the second market index is missing. The date still shows **Gap**. |
+| 27 | Technology shows **0.00 pp**. A tie counts toward neither side. |
+
+Four of the six dates have complete data. Each sector gets one vote. A missing close
+leaves the date unclassified even if some bars are visible. Later prices cannot change
+what was available for that signal.
+
+The order count shows how many simulated orders could be sized under both cost settings.
+Switch to Japan to see zero orders alongside sector returns. That count says nothing
+about profit. The replay uses a fixed example and never changes the picks.
+
+## Generate a benchmark dashboard
+
+The dashboard below uses a separate fictional example. To generate it, follow the
+[installation instructions](../README.md#open-your-first-dashboard) and choose a new output path.
 The report opens in your browser without a server, scripts, external fonts or tracking.
 On a phone the chart uses a compact legend and places results below the graph.
 Scroll the comparison table horizontally for matched dates and return differences.
@@ -10,7 +42,7 @@ The example rebuilds every series from generated daily prices.
 stocklab dashboard --demo us --output example.stocklab.html
 ```
 
-![Fictional top-three stock returns, eligible pool and index over 50 windows](assets/benchmark.svg)
+For a browser walkthrough of the 50 windows, try the [US benchmark challenge](https://dattadhebe.github.io/stocklab/).
 
 ## Read the comparison
 
